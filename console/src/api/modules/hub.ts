@@ -122,6 +122,7 @@ export interface HubHealth {
   mode: "hub";
   default_provisioner: string;
   runtime_available: boolean;
+  enterprise_integrations?: boolean;
   runtime_state: HubRuntime["state"] | null;
   runtime_desired_state: HubRuntime["desired_state"] | null;
   runtime_start_policy: HubRuntime["start_policy"] | null;
@@ -269,6 +270,59 @@ function listPath<T extends HubListParams>(path: string, params: T): string {
 
 export const hubApi = {
   getHealth: () => request<HubHealth>("/hub/healthz"),
+  enterpriseSettings: () =>
+    request<{
+      knowledge: boolean;
+      jira: boolean;
+      oa: boolean;
+      client_id: string;
+      issuer: string;
+    }>("/hub/enterprise"),
+  enterpriseKnowledgeBases: () =>
+    request<{ id: string; name: string; description: string }[]>(
+      "/hub/enterprise/knowledge/bases",
+    ),
+  enterpriseKnowledgeSearch: (question: string, base?: string) =>
+    request<{
+      results: {
+        base: { id: string; name: string };
+        chunks: Record<string, unknown>[];
+      }[];
+      unavailable: string[];
+    }>("/hub/enterprise/knowledge/search", {
+      method: "POST",
+      body: JSON.stringify({ question, base }),
+    }),
+  enterpriseJiraProjects: () =>
+    request<{ key: string; query: boolean; recent: boolean }[]>(
+      "/hub/enterprise/jira/projects",
+    ),
+  enterpriseJiraQuery: (project: string, issue?: string) =>
+    request<Record<string, unknown>>("/hub/enterprise/jira/query", {
+      method: "POST",
+      body: JSON.stringify({ project, issue: issue || undefined }),
+    }),
+  enterpriseWorkOrder: (id: string) =>
+    request<Record<string, unknown>>(
+      `/hub/enterprise/oa/work-orders/${encodeURIComponent(id)}`,
+    ),
+  enterpriseDecision: (
+    id: string,
+    input: {
+      action: "COMPLETE" | "RETURN";
+      expected_version: number;
+      comment: string;
+      request_key: string;
+    },
+  ) =>
+    request<Record<string, unknown>>(
+      `/hub/enterprise/oa/work-orders/${encodeURIComponent(id)}/decisions`,
+      { method: "POST", body: JSON.stringify(input) },
+    ),
+  enterpriseDecisionStatus: (key: string) =>
+    request<Record<string, unknown>>(
+      `/hub/enterprise/oa/requests/${encodeURIComponent(key)}`,
+    ),
   me: () => request<HubUser>("/hub/me"),
   changePassword: (newPassword: string) =>
     request<HubUser>("/hub/me/password", {

@@ -1,0 +1,620 @@
+"""Employee-scoped access to managed knowledge and business services."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+import ssl
+import time
+from pathlib import Path
+from typing import Annotated, Any, Literal
+from uuid import UUID, uuid4
+
+import httpx
+import jwt
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
+from fastapi import APIRouter, Depends, Header, HTTPException
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, UUID4
+from starlette.concurrency import run_in_threadpool
+
+from .auth import HubAuthService, HubSession, HubUser
+
+_MCP_VERSION = "2026-07-28"
+_LIMIT = 1024 * 1024
+_BASE = r"^KB_[A-Za-z0-9_-]{1,124}$"
+_ID = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+OrderId = Annotated[str, StringConstraints(pattern=_ID)]
+Project = Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]{1,49}$")]
+Comment = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)
+]
+
+
+class KnowledgeSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    origin: str
+    audience: str = Field(min_length=1, max_length=256)
+    api_key_file: Path
+    fixed_base: str | None = Field(default=None, pattern=_BASE)
+
+
+class EnterpriseSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    issuer: str
+    instance: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
+    signing_key_file: Path
+    workload_status_secret_file: Path | None = None
+    ca_file: Path | None = None
+    knowledge: KnowledgeSettings | None = None
+    jira_endpoint: str | None = None
+    oa_endpoint: str | None = None
+
+
+class KnowledgeQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    question: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True, min_length=1, max_length=2048
+        ),
+    ]
+    base: str | None = Field(default=None, pattern=_BASE)
+
+
+class JiraQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    project: Project
+    issue: str | None = Field(
+        default=None,
+        pattern=r"^[A-Z][A-Z0-9_]{1,49}-[1-9][0-9]{0,17}$",
+        max_length=51,
+    )
+
+
+class Decision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["COMPLETE", "RETURN"]
+    expected_version: Annotated[int, Field(strict=True, ge=1, le=999_999_999)]
+    comment: Comment
+    request_key: UUID4
+
+
+def _https(url: str, path: str) -> str:
+    target = httpx.URL(url)
+    if (
+        not target.is_absolute_url
+        or target.scheme != "https"
+        or not target.host
+        or target.userinfo
+        or target.query
+        or target.fragment
+        or not re.fullmatch(path, target.path)
+        or target.raw_path.decode("ascii") != target.path
+    ):
+        raise ValueError("Invalid enterprise HTTPS endpoint")
+    return str(target).rstrip("/")
+
+
+def _file_text(path: Path) -> str:
+    if not path.is_absolute():
+        raise ValueError("Enterprise secret paths must be absolute")
+    return path.read_text(encoding="utf-8").strip()
+
+
+def _client_id(user: HubUser) -> str:
+    return f"qwenpaw-{UUID(hex=user.user_id)}"
+
+
+def _terms(text: str) -> set[str]:
+    terms = set(re.findall(r"[a-z0-9]+", text.casefold()))
+    for word in re.findall(r"[\u3400-\u9fff]+", text):
+        terms.update(word[index : index + 2] for index in range(len(word) - 1))
+        if len(word) == 1:
+            terms.add(word)
+    return terms
+
+
+class EnterpriseAccess:
+    def __init__(
+        self,
+        settings: EnterpriseSettings,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ):
+        self.settings = settings
+        self.issuer = _https(
+            settings.issuer, r"/(?:[A-Za-z0-9._-]+/)*identity"
+        )
+        key = serialization.load_pem_private_key(
+            _file_text(settings.signing_key_file).encode(),
+            password=None,
+        )
+        if not isinstance(key, RSAPrivateKey) or key.key_size < 2048:
+            raise ValueError(
+                "Enterprise signing requires an RSA key of at least 2048 bits"
+            )
+        self.key = key
+        numbers = key.public_key().public_numbers()
+        self.kid = hashlib.sha256(
+            self.key.public_key().public_bytes(
+                serialization.Encoding.DER,
+                serialization.PublicFormat.SubjectPublicKeyInfo,
+            )
+        ).hexdigest()
+
+        def unsigned(value: int) -> str:
+            raw = value.to_bytes((value.bit_length() + 7) // 8, "big")
+            return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+        self.jwk = dict(
+            kty="RSA",
+            alg="RS256",
+            use="sig",
+            kid=self.kid,
+            n=unsigned(numbers.n),
+            e=unsigned(numbers.e),
+        )
+        self.status_secret = (
+            _file_text(settings.workload_status_secret_file)
+            if settings.workload_status_secret_file
+            else ""
+        )
+        self.endpoints = {
+            kind: _https(
+                endpoint, r"/mcp/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*/modern"
+            )
+            for kind, endpoint in (
+                ("jira", settings.jira_endpoint),
+                ("oa", settings.oa_endpoint),
+            )
+            if endpoint is not None
+        }
+        if self.endpoints and not re.fullmatch(
+            r"[A-Za-z0-9_-]{43,128}", self.status_secret
+        ):
+            raise ValueError("MCP requires a dedicated workload status secret")
+        self.knowledge = settings.knowledge
+        self.akb_origin = (
+            _https(self.knowledge.origin, r"/") if self.knowledge else None
+        )
+        self.akb_key = (
+            _file_text(self.knowledge.api_key_file) if self.knowledge else ""
+        )
+        if self.knowledge and not re.fullmatch(
+            r"[A-Za-z0-9_-]{1,256}", self.akb_key
+        ):
+            raise ValueError("Invalid AKB credential")
+        if not self.endpoints and self.knowledge is None:
+            raise ValueError("Configure an enterprise application")
+        self.verify = ssl.create_default_context(cafile=settings.ca_file)
+        self.transport = transport
+
+    @classmethod
+    def from_environment(
+        cls, transport: httpx.AsyncBaseTransport | None = None
+    ) -> EnterpriseAccess | None:
+        file = os.getenv("QWENPAW_HUB_ENTERPRISE_CONFIG_FILE", "").strip()
+        if not file:
+            return None
+        return cls(
+            EnterpriseSettings.model_validate_json(_file_text(Path(file))),
+            transport,
+        )
+
+    def generation(self, user: HubUser) -> str:
+        return hashlib.sha256(
+            f"{self.issuer}:{user.user_id}:{user.auth_source}:{user.token_version}".encode()
+        ).hexdigest()
+
+    def _token(
+        self, session: HubSession, audience: str, *, akb: bool = False
+    ) -> str:
+        now = int(time.time())
+        expires = min(now + 60, session.expires_at)
+        if expires <= now:
+            raise HTTPException(status_code=401, detail="Hub session expired")
+        if akb:
+            identity = dict(
+                sub=session.user.user_id,
+                agent_id="qwenpaw-hub",
+                qwenpaw_instance_id=self.settings.instance,
+            )
+        else:
+            client = _client_id(session.user)
+            identity = dict(
+                sub=client,
+                client_id=client,
+                subject_type="workload",
+                scope="mcp:access",
+                workload_generation=self.generation(session.user),
+            )
+        return jwt.encode(
+            dict(
+                iss=self.issuer,
+                aud=audience,
+                iat=now,
+                exp=expires,
+                jti=uuid4().hex,
+                **identity,
+            ),
+            self.key,
+            algorithm="RS256",
+            headers={"kid": self.kid, "typ": "JWT" if akb else "at+jwt"},
+        )
+
+    async def _json(
+        self, verb: str, url: str, headers: dict[str, str], payload=None
+    ) -> dict[str, Any]:
+        try:
+            async with httpx.AsyncClient(
+                verify=self.verify,
+                trust_env=False,
+                follow_redirects=False,
+                timeout=httpx.Timeout(15, connect=3),
+                transport=self.transport,
+            ) as client:
+                async with client.stream(
+                    verb, url, headers=headers, json=payload
+                ) as response:
+                    if response.status_code in (401, 403, 404):
+                        raise HTTPException(
+                            status_code=403, detail="Enterprise access denied"
+                        )
+                    if response.status_code == 429:
+                        raise HTTPException(
+                            status_code=429,
+                            detail="Enterprise service rate limit",
+                        )
+                    response.raise_for_status()
+                    raw = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        if len(raw) + len(chunk) > _LIMIT:
+                            raise ValueError(
+                                "Enterprise response exceeded limit"
+                            )
+                        raw.extend(chunk)
+            body = json.loads(raw)
+            if isinstance(body, dict):
+                return body
+        except (httpx.HTTPError, ValueError, UnicodeError) as error:
+            raise HTTPException(
+                status_code=502, detail="Enterprise service unavailable"
+            ) from error
+        raise HTTPException(
+            status_code=502, detail="Invalid enterprise response"
+        )
+
+    async def _akb(self, session: HubSession, path: str, payload=None):
+        if self.knowledge is None:
+            raise HTTPException(
+                status_code=404, detail="AKB is not configured"
+            )
+        response = await self._json(
+            "GET" if payload is None else "POST",
+            f"{self.akb_origin}/api/v1/external/employee/{path}",
+            {
+                "X-API-Key": self.akb_key,
+                "X-QwenPaw-Identity": self._token(
+                    session, self.knowledge.audience, akb=True
+                ),
+            },
+            payload,
+        )
+        if response.get("success") is not True:
+            raise HTTPException(status_code=502, detail="Invalid AKB response")
+        return response.get("data")
+
+    async def bases(self, session: HubSession):
+        entries = await self._akb(session, "bases")
+        if not isinstance(entries, list):
+            raise HTTPException(status_code=502, detail="Invalid AKB catalog")
+        return [
+            {
+                "id": entry["knowledgeBaseId"],
+                "name": str(entry.get("name") or entry["knowledgeBaseId"]),
+                "description": str(entry.get("description") or ""),
+            }
+            for entry in entries
+            if isinstance(entry, dict)
+            and isinstance(entry.get("knowledgeBaseId"), str)
+            and re.fullmatch(_BASE, entry["knowledgeBaseId"])
+            and (
+                not self.knowledge.fixed_base
+                or entry["knowledgeBaseId"] == self.knowledge.fixed_base
+            )
+        ]
+
+    async def search(self, session: HubSession, query: KnowledgeQuery):
+        entries = await self.bases(session)
+        if query.base:
+            entries = [entry for entry in entries if entry["id"] == query.base]
+            if not entries:
+                raise HTTPException(
+                    status_code=403, detail="Knowledge base unavailable"
+                )
+        else:
+            terms = _terms(query.question)
+            entries.sort(
+                key=lambda base: -len(
+                    terms & _terms(f"{base['name']} {base['description']}")
+                )
+            )
+
+        async def retrieve(entry):
+            data = await self._akb(
+                session,
+                "retrievals",
+                {
+                    "knowledgeBaseId": entry["id"],
+                    "question": query.question,
+                    "topK": 5,
+                },
+            )
+            if not isinstance(data, dict) or not isinstance(
+                data.get("chunks"), list
+            ):
+                raise HTTPException(
+                    status_code=502, detail="Invalid AKB retrieval"
+                )
+            return {"base": entry, "chunks": data["chunks"][:5]}
+
+        selected = entries[:4]
+        results = await asyncio.gather(
+            *(retrieve(entry) for entry in selected), return_exceptions=True
+        )
+        completed, unavailable = [], []
+        for entry, result in zip(selected, results):
+            if isinstance(result, HTTPException) and result.status_code in (
+                403,
+                429,
+                502,
+            ):
+                unavailable.append(entry["id"])
+            elif isinstance(result, BaseException):
+                raise result
+            else:
+                completed.append(result)
+        if unavailable and not completed:
+            raise results[0]
+        return {"results": completed, "unavailable": unavailable}
+
+    async def rpc(
+        self,
+        session: HubSession,
+        service: str,
+        method: str,
+        name: str | None,
+        params: dict,
+    ):
+        endpoint = self.endpoints.get(service)
+        if endpoint is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Enterprise application is not configured",
+            )
+        request_id = uuid4().hex
+        headers = {
+            "Authorization": "Bearer " + self._token(session, endpoint),
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": _MCP_VERSION,
+            "Mcp-Method": method,
+        }
+        if name is not None:
+            headers["Mcp-Name"] = name
+        reply = await self._json(
+            "POST",
+            endpoint,
+            headers,
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "method": method,
+                "params": {
+                    **params,
+                    "_meta": {
+                        **params.get("_meta", {}),
+                        "io.modelcontextprotocol/protocolVersion": _MCP_VERSION,
+                        "io.modelcontextprotocol/clientCapabilities": {},
+                    },
+                },
+            },
+        )
+        if reply.get("jsonrpc") != "2.0" or reply.get("id") != request_id:
+            raise HTTPException(status_code=502, detail="Invalid MCP response")
+        result = reply.get("result")
+        if isinstance(result, dict):
+            return result
+        if isinstance(reply.get("error"), dict):
+            raise HTTPException(
+                status_code=403, detail="Enterprise operation unavailable"
+            )
+        raise HTTPException(status_code=502, detail="Invalid MCP result")
+
+    async def tool(
+        self, session: HubSession, service: str, name: str, arguments: dict
+    ):
+        reply = await self.rpc(
+            session,
+            service,
+            "tools/call",
+            name,
+            {"name": name, "arguments": arguments},
+        )
+        data = reply.get("structuredContent")
+        if not isinstance(data, dict):
+            raise HTTPException(
+                status_code=502, detail="Invalid MCP tool result"
+            )
+        return data
+
+
+def enterprise_router(
+    access: EnterpriseAccess, auth: HubAuthService, require_session
+) -> APIRouter:
+    router = APIRouter()
+
+    @router.get("/api/hub/enterprise")
+    def settings(session: HubSession = Depends(require_session)):
+        return {
+            "knowledge": access.knowledge is not None,
+            "jira": "jira" in access.endpoints,
+            "oa": "oa" in access.endpoints,
+            "client_id": _client_id(session.user),
+            "issuer": access.issuer,
+        }
+
+    @router.get("/identity/.well-known/jwks.json", include_in_schema=False)
+    def jwks():
+        return {"keys": [access.jwk]}
+
+    @router.get(
+        "/identity/v1/workloads/{client_id}/{operation}",
+        include_in_schema=False,
+    )
+    async def policy(
+        client_id: str,
+        operation: Literal["policy", "revocation-state"],
+        authorization: str = Header(default=""),
+    ):
+        if not access.status_secret or not hmac.compare_digest(
+            authorization.encode(),
+            f"Bearer {access.status_secret}".encode(),
+        ):
+            raise HTTPException(
+                status_code=401, detail="Workload authentication required"
+            )
+        if not re.fullmatch(
+            r"qwenpaw-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", client_id
+        ):
+            return {"active": False}
+        user = await run_in_threadpool(
+            auth.current_workload_user, UUID(client_id[8:]).hex
+        )
+        return (
+            {"active": True, "generation": access.generation(user)}
+            if user
+            else {"active": False}
+        )
+
+    @router.get("/api/hub/enterprise/knowledge/bases")
+    async def knowledge_bases(session: HubSession = Depends(require_session)):
+        return await access.bases(session)
+
+    @router.post("/api/hub/enterprise/knowledge/search")
+    async def knowledge_search(
+        body: KnowledgeQuery, session: HubSession = Depends(require_session)
+    ):
+        return await access.search(session, body)
+
+    @router.post("/api/hub/enterprise/jira/query")
+    async def jira(
+        body: JiraQuery, session: HubSession = Depends(require_session)
+    ):
+        arguments = {"asset_id": body.project}
+        name = "list_jira_issues"
+        if body.issue:
+            if body.issue.rsplit("-", 1)[0] != body.project:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Issue must belong to the selected project",
+                )
+            name = "get_jira_issue"
+            arguments["issue_key"] = body.issue
+        return await access.tool(session, "jira", name, arguments)
+
+    @router.get("/api/hub/enterprise/jira/projects")
+    async def projects(session: HubSession = Depends(require_session)):
+        params: dict = {
+            "_meta": {"io.enterprisemcp/includeJiraProjectGrants": True}
+        }
+        found: dict[str, set[str]] = {}
+        seen: set[str] = set()
+        for _ in range(10):
+            page = await access.rpc(
+                session, "jira", "tools/list", None, params
+            )
+            for tool in page.get("tools", []):
+                if not isinstance(tool, dict) or tool.get("name") not in {
+                    "get_jira_issue",
+                    "list_jira_issues",
+                }:
+                    continue
+                grants = tool.get("_meta", {}).get(
+                    "io.enterprisemcp/jiraProjectGrants", []
+                )
+                if isinstance(grants, list):
+                    for grant in grants:
+                        if isinstance(grant, str) and re.fullmatch(
+                            r"[A-Z][A-Z0-9_]{1,49}", grant
+                        ):
+                            found.setdefault(grant, set()).add(tool["name"])
+            cursor = page.get("nextCursor")
+            if cursor is None:
+                return [
+                    {
+                        "key": key,
+                        "query": "get_jira_issue" in grants,
+                        "recent": "list_jira_issues" in grants,
+                    }
+                    for key, grants in sorted(found.items())
+                ]
+            if not isinstance(cursor, str) or cursor in seen:
+                break
+            seen.add(cursor)
+            params["cursor"] = cursor
+        raise HTTPException(
+            status_code=502, detail="Incomplete Jira project discovery"
+        )
+
+    @router.get("/api/hub/enterprise/oa/work-orders/{order_id}")
+    async def work_order(
+        order_id: OrderId, session: HubSession = Depends(require_session)
+    ):
+        return await access.tool(
+            session, "oa", "get_oa_work_order", {"asset_id": order_id}
+        )
+
+    @router.post("/api/hub/enterprise/oa/work-orders/{order_id}/decisions")
+    async def decide(
+        order_id: OrderId,
+        body: Decision,
+        session: HubSession = Depends(require_session),
+    ):
+        return await access.tool(
+            session,
+            "oa",
+            "process_oa_work_order",
+            {"asset_id": order_id, **body.model_dump(mode="json")},
+        )
+
+    @router.get("/api/hub/enterprise/oa/requests/{request_key}")
+    async def status(
+        request_key: UUID4, session: HubSession = Depends(require_session)
+    ):
+        uri = f"emp://write-requests/status?key={request_key}"
+        result = await access.rpc(
+            session, "oa", "resources/read", uri, {"uri": uri}
+        )
+        try:
+            status_data = json.loads(result["contents"][0]["text"])
+            if isinstance(status_data, dict):
+                return status_data
+        except (KeyError, IndexError, TypeError, ValueError) as error:
+            raise HTTPException(
+                status_code=502, detail="Invalid OA request status"
+            ) from error
+        raise HTTPException(
+            status_code=502, detail="Invalid OA request status"
+        )
+
+    return router

@@ -22,6 +22,7 @@ import {
   Box,
   BrainCircuit,
   Boxes,
+  BriefcaseBusiness,
   CircleStop,
   Gauge,
   HardDrive,
@@ -42,6 +43,7 @@ import {
 import { clearAuthToken } from "../../api/config";
 import { addRouterBasename } from "../../utils/navigationMode";
 import HubShell from "./components/HubShell";
+import EnterprisePanel from "./EnterprisePanel";
 import OverviewPanel from "./components/OverviewPanel";
 import { useTheme } from "../../contexts/ThemeContext";
 import {
@@ -78,6 +80,7 @@ export default function HubPage() {
   const { t, i18n } = useTranslation();
   const { isDark, toggleTheme } = useTheme();
   const [refreshing, setRefreshing] = useState(false);
+  const [enterpriseRevision, setEnterpriseRevision] = useState(0);
   const [me, setMe] = useState<HubUser | null>(null);
   const directoryManaged = me?.auth_source === "ad";
   const [health, setHealth] = useState<HubHealth | null>(null);
@@ -372,6 +375,7 @@ export default function HubPage() {
       if (section === "users") await loadUsers(users.page);
       if (section === "credentials") await loadCredentials(credentials.page);
       if (section === "audit") await loadAudit(audit.page);
+      if (section === "enterprise") setEnterpriseRevision((value) => value + 1);
       if (section === "settings") await loadSettings();
     } catch (error) {
       message.error((error as Error).message);
@@ -589,6 +593,15 @@ export default function HubPage() {
       label: t("hub.navigation.runtimes"),
       icon: Boxes,
     },
+    ...(health?.enterprise_integrations
+      ? [
+          {
+            id: "enterprise" as const,
+            label: t("hub.enterprise.title"),
+            icon: BriefcaseBusiness,
+          },
+        ]
+      : []),
     {
       id: "credentials" as const,
       label: t("hub.navigation.credentials"),
@@ -663,6 +676,9 @@ export default function HubPage() {
             )}
             {section === "overview" && overview && (
               <OverviewPanel overview={overview} onNavigate={navigate} />
+            )}
+            {section === "enterprise" && health?.enterprise_integrations && (
+              <EnterprisePanel revision={enterpriseRevision} />
             )}
             {section === "runtimes" && (
               <section>

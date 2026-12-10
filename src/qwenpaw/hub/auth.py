@@ -671,6 +671,16 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
             user.user_id, user.token_version, user.auth_source, session.expires_at,
         )
 
+    def current_workload_user(self, user_id: str) -> HubUser | None:
+        """Resolve a registered employee workload with the current directory policy."""
+        user = self.get_user(user_id)
+        if user is None:
+            return None
+        session = self._load_session(
+            user.user_id, user.token_version, user.auth_source, int(time.time()) + 60,
+        )
+        return session.user if session is not None else None
+
     def verify_session(self, token: str) -> HubSession | None:
         """Accept account tokens only, never scoped resource sessions."""
         payload = self.read_token_payload(token)

@@ -112,6 +112,7 @@ def _client(
     runtime_port: int = 0,
     runtime_provisioner: RuntimeProvisioner | None = None,
     client_address: tuple[str, int] = ("testclient", 50000),
+    enterprise_transport: httpx.AsyncBaseTransport | None = None,
 ) -> TestClient:
     database = tmp_path / "control.db"
     registry = RuntimeRegistry(database)
@@ -152,6 +153,7 @@ def _client(
             auth,
             proxy_transport=proxy_transport,
             hub_config=hub_config,
+            enterprise_transport=enterprise_transport,
         ),
         client=client_address,
     )
@@ -2598,3 +2600,136 @@ def test_ad_login_creates_identity_and_account_mutations_return_forbidden(
         "/api/hub/admin/settings", headers=admin_headers,
         json={"config": settings["config"], "revision": settings["revision"]},
     ).status_code == 403
+
+
+def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, monkeypatch):
+    import jwt
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    key_path = tmp_path / "issuer.pem"
+    key_path.write_bytes(private_key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption(),
+    ))
+    secret = "s" * 48
+    status_path = tmp_path / "status"
+    status_path.write_text(secret)
+    akb_path = tmp_path / "akb"
+    akb_path.write_text("test-employee-api-key")
+    config = tmp_path / "enterprise.json"
+    config.write_text(json.dumps({
+        "issuer": "https://hub.example.test/identity", "instance": "qwenpaw-test",
+        "signing_key_file": str(key_path), "workload_status_secret_file": str(status_path),
+        "knowledge": {"origin": "https://akb.example.test", "audience": "akb", "api_key_file": str(akb_path)},
+        "jira_endpoint": "https://mcp.example.test/mcp/acme/jira/modern",
+        "oa_endpoint": "https://mcp.example.test/mcp/acme/oa/modern",
+    }))
+    monkeypatch.setenv("QWENPAW_HUB_ENTERPRISE_CONFIG_FILE", str(config))
+    employees = {}
+    received_jtis = set()
+    pending = set()
+    order_payloads = []
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "akb.example.test":
+            assert request.headers["X-API-Key"] == "test-employee-api-key"
+            claims = jwt.decode(request.headers["X-QwenPaw-Identity"], private_key.public_key(),
+                                algorithms=["RS256"], audience="akb")
+            employee = employees[claims["sub"]]
+            assert claims["qwenpaw_instance_id"] == "qwenpaw-test"
+            assert claims["jti"] not in received_jtis
+            received_jtis.add(claims["jti"])
+            library = "KB_" + employee.upper()
+            if request.method == "GET":
+                data = [{"knowledgeBaseId": library, "name": "Procurement", "description": "Purchase policy"}]
+            else:
+                assert json.loads(request.content)["knowledgeBaseId"] == library
+                data = {"chunks": [{"content": employee + " policy"}]}
+            return httpx.Response(200, json={"success": True, "data": data})
+
+        encoded = request.headers["Authorization"].removeprefix("Bearer ")
+        assert jwt.get_unverified_header(encoded)["typ"] == "at+jwt"
+        claims = jwt.decode(encoded, private_key.public_key(), algorithms=["RS256"], audience=str(request.url))
+        employee = employees[claims["client_id"]]
+        assert claims["sub"] == claims["client_id"]
+        assert len(claims["workload_generation"]) == 64
+        call = json.loads(request.content)
+        assert request.headers["Mcp-Method"] == call["method"]
+        if call["method"] == "tools/list":
+            assert call["params"]["_meta"]["io.enterprisemcp/includeJiraProjectGrants"] is True
+            result = {"tools": [{"name": "get_jira_issue",
+                                 "_meta": {"io.enterprisemcp/jiraProjectGrants": ["OPS"]}}]}
+        elif call["method"] == "resources/read":
+            assert request.headers["Mcp-Name"] == call["params"]["uri"]
+            result = {"contents": [{"text": json.dumps({"state": "APPROVED"})}]}
+        else:
+            arguments = call["params"]["arguments"]
+            key = call["params"]["name"]
+            assert request.headers["Mcp-Name"] == key
+            if key == "get_jira_issue":
+                data = {"summary": employee + " Jira issue", "issue_key": arguments["issue_key"]}
+            elif key == "get_oa_work_order":
+                data = {"asset_id": "OA-1", "version": 1, "status": "PENDING"}
+            else:
+                assert key == "process_oa_work_order"
+                order_payloads.append(arguments)
+                request_key = arguments["request_key"]
+                if request_key in pending:
+                    data = {"outcome": "APPLIED", "receipt_id": "fixture"}
+                else:
+                    pending.add(request_key)
+                    data = {"code": "WRITE_APPROVAL_REQUIRED", "write_request_id": "fixture"}
+            result = {"structuredContent": data}
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": call["id"], "result": result})
+
+    with _client(tmp_path, enterprise_transport=httpx.MockTransport(upstream)) as client:
+        assert client.get("/api/hub/enterprise").status_code == 401
+        alice_token, lookup = _ad_session_with_reader(client, monkeypatch)
+        alice = client.get("/api/hub/me", headers=_headers(alice_token)).json()
+        bob_identity = DirectoryIdentity(uuid.uuid4(), "bob@example.test", False)
+        lookup.return_value = bob_identity
+        bob_token = _ad_session(client, monkeypatch, bob_identity)
+        bob = client.get("/api/hub/me", headers=_headers(bob_token)).json()
+        grants = {}
+        for name, user, token in [("alice", alice, alice_token), ("bob", bob, bob_token)]:
+            headers = _headers(token)
+            info = client.get("/api/hub/enterprise", headers=headers).json()
+            employees[user["user_id"]] = employees[info["client_id"]] = name
+            grants[name] = info["client_id"]
+
+        alice_headers = _headers(alice_token)
+        bob_headers = _headers(bob_token)
+        path = "/api/hub/enterprise"
+        assert client.post(path + "/knowledge/search", headers=alice_headers, json={
+            "question": "Purchase", "base": "KB_BOB",
+        }).status_code == 403
+        assert client.post(path + "/knowledge/search", headers=bob_headers, json={
+            "question": "Purchase",
+        }).json()["results"][0]["chunks"][0]["content"] == "bob policy"
+        assert client.get(path + "/jira/projects", headers=alice_headers).json() == [
+            {"key": "OPS", "query": True, "recent": False},
+        ]
+        assert client.post(path + "/jira/query", headers=alice_headers, json={
+            "project": "OPS", "issue": "OPS-1",
+        }).json()["summary"] == "alice Jira issue"
+        assert client.post(path + "/jira/query", headers=alice_headers, json={
+            "project": "OPS", "issue": "FIN-1",
+        }).status_code == 422
+
+        order = path + "/oa/work-orders/OA-1"
+        assert client.get(order, headers=alice_headers).json()["version"] == 1
+        data = {"action": "COMPLETE", "expected_version": 1, "comment": "Reviewed",
+                "request_key": str(uuid.uuid4())}
+        assert client.post(order + "/decisions", headers=alice_headers, json=data).json()["code"] == "WRITE_APPROVAL_REQUIRED"
+        assert client.get(path + "/oa/requests/" + data["request_key"], headers=alice_headers).json()["state"] == "APPROVED"
+        assert client.post(order + "/decisions", headers=alice_headers, json=data).json()["outcome"] == "APPLIED"
+        assert order_payloads[0] == order_payloads[1]
+
+        policy = f"/identity/v1/workloads/{grants['alice']}/policy"
+        assert client.get(policy, headers=alice_headers).status_code == 401
+        assert client.get(policy, headers=_headers(secret)).json()["active"] is True
+        lookup.return_value = None
+        time.sleep(0.3)
+        assert client.get(policy, headers=_headers(secret)).json() == {"active": False}
+        assert client.get(path + "/knowledge/bases", headers=alice_headers).status_code == 401

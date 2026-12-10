@@ -349,6 +349,10 @@ qwenpaw .                   # 在当前代码仓库中启动（Coding 模式）
 
 QwenPaw Hub 支持以 Active Directory 作为账号和管理员权限来源。域用户首次登录时自动关联个人工作区，账号开通、停用和密码管理均在域控完成。[部署与登录说明](HUB_AD_zh.md)
 
+## Hub 企业应用
+
+员工可在 Hub 检索 AKB 知识、查询获准的 Jira 项目，并提交由 enterprise-mcp 独立审批的 OA 工单处理。[部署与验收说明](HUB_ENTERPRISE_zh.md)
+
 ## API Key
 
 若使用**云端大模型 API**（如 DashScope / 通义千问、OpenAI、Anthropic、Google Gemini、DeepSeek、Kimi、OpenRouter 等），在开始对话前必须配置 API Key。未配置有效 Key 前，QwenPaw 无法正常工作。详情请参考 [官方文档](https://qwenpaw.agentscope.io/docs/models)。

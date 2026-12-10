@@ -76,6 +76,7 @@ from .platform_access import HubPlatformConnections, mount_platform_routes
 from .bootstrap import get_hub_root
 from .config import HubConfig, HubConfigStore
 from .credentials import TenantCredentialVault
+from .enterprise import EnterpriseAccess, enterprise_router
 from .provisioner import (
     RuntimeModelNetwork,
     RuntimeProvisionerUnavailableError,
@@ -178,6 +179,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
     root_dir: Path | None = None,
     public_bind: bool = False,
     model_transport: httpx.AsyncBaseTransport | None = None,
+    enterprise_transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
     """Create a Hub control-plane app with an injectable runtime service."""
     runtime_service = service or build_runtime_service(
@@ -198,6 +200,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
         runtime_service.registry.database_path,
         credential_vault,
     )
+    enterprise = EnterpriseAccess.from_environment(enterprise_transport)
     platform_connections = HubPlatformConnections(
         runtime_service.root_dir,
         hub_auth,
@@ -378,6 +381,9 @@ def create_hub_app(  # pylint: disable=too-many-statements
 
     def require_user(session: HubSession = Depends(require_session)) -> HubUser:
         return session.user
+
+    if enterprise is not None:
+        app.include_router(enterprise_router(enterprise, hub_auth, require_session))
 
     avatar_store = AvatarStore(
         runtime_service.root_dir / "profile" / "avatars.sqlite3",
@@ -715,6 +721,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
             "provisioner_statuses": runtime_service.provisioner_statuses(),
             "default_provisioner": runtime_service.default_provisioner,
             "runtime_available": runtime_available,
+            **({"enterprise_integrations": True} if enterprise is not None else {}),
             "runtime_state": runtime_state.value if runtime_state else None,
             "runtime_desired_state": (
                 record.desired_state.value if record else None
