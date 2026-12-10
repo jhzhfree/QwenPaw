@@ -20,6 +20,18 @@ export interface HubOARequest {
   created_at: string;
 }
 
+export type HubOARequestState =
+  | "PENDING"
+  | "APPROVED"
+  | "REJECTED"
+  | "EXECUTING"
+  | "SUCCEEDED"
+  | "UNKNOWN"
+  | "RECONCILED"
+  | "EXPIRED"
+  | "UNAVAILABLE"
+  | "CHECK_FAILED";
+
 export interface HubRuntime {
   runtime_id: string;
   tenant_id: string;
@@ -440,6 +452,11 @@ export const hubApi = {
       `/hub/enterprise/oa/requests${
         before ? `?before=${encodeURIComponent(before)}` : ""
       }`,
+    ),
+  enterpriseOARequestStatuses: (keys: string[]) =>
+    request<{ items: { request_key: string; state: HubOARequestState }[] }>(
+      "/hub/enterprise/oa/requests/statuses",
+      { method: "POST", body: JSON.stringify({ request_keys: keys }) },
     ),
   enterpriseCreateOARequest: (
     body: Pick<

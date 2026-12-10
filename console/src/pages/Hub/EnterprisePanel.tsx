@@ -25,6 +25,7 @@ import { agentsApi } from "../../api/modules/agents";
 import {
   hubApi,
   type HubOARequest,
+  type HubOARequestState,
   type HubEnterpriseCheck,
   type HubEmployeeEnterpriseService,
   type HubEnterpriseQuerySummary,
@@ -322,10 +323,43 @@ type DecisionValues = {
   request_key?: string;
 };
 
-function OARequestHistory({ revision }: { revision: number }) {
+const oaStateColors: Record<HubOARequestState, string> = {
+  PENDING: "default",
+  APPROVED: "processing",
+  REJECTED: "error",
+  EXECUTING: "processing",
+  SUCCEEDED: "success",
+  UNKNOWN: "warning",
+  RECONCILED: "default",
+  EXPIRED: "default",
+  UNAVAILABLE: "default",
+  CHECK_FAILED: "warning",
+};
+
+async function readOARequestStates(keys: string[]) {
+  const states: Record<string, HubOARequestState> = Object.fromEntries(
+    keys.map((key) => [key, "CHECK_FAILED"]),
+  );
+  if (!keys.length) return states;
+  try {
+    const page = await hubApi.enterpriseOARequestStatuses(keys);
+    for (const item of page.items) {
+      if (Object.prototype.hasOwnProperty.call(states, item.request_key))
+        states[item.request_key] = item.state;
+    }
+  } catch {
+    // The list remains usable through the single-application status lookup.
+  }
+  return states;
+}
+
+function OARequestHistory() {
   const { t } = useTranslation();
   const { busy, error, run } = useAction();
   const [items, setItems] = useState<HubOARequest[]>([]);
+  const [states, setStates] = useState<Record<string, HubOARequestState>>({});
+  const [filter, setFilter] = useState<HubOARequestState | "all">("all");
+  const [loading, setLoading] = useState(true);
   const [cursor, setCursor] = useState<string | null>(null);
   const [listError, setListError] = useState("");
   const [refresh, setRefresh] = useState(0);
@@ -335,39 +369,78 @@ function OARequestHistory({ revision }: { revision: number }) {
 
   useEffect(() => {
     let current = true;
+    setLoading(true);
     setListError("");
-    void hubApi.enterpriseOARequests().then(
-      (page) => {
+    setStates({});
+    void (async () => {
+      try {
+        const page = await hubApi.enterpriseOARequests();
+        if (!current) return;
+        setItems(page.items);
+        setCursor(page.next_cursor);
+        const statuses = await readOARequestStates(
+          page.items.map((item) => item.request_key),
+        );
+        if (current) setStates(statuses);
+      } catch (failure) {
         if (current) {
-          setItems(page.items);
-          setCursor(page.next_cursor);
+          setListError(
+            failure instanceof Error ? failure.message : String(failure),
+          );
         }
-      },
-      (failure: Error) => {
-        if (current) setListError(failure.message);
-      },
-    );
+      } finally {
+        if (current) setLoading(false);
+      }
+    })();
     return () => {
       current = false;
     };
-  }, [revision, refresh]);
+  }, [refresh]);
 
   function inspect(request: HubOARequest) {
     setSelection(request);
     setStatus(undefined);
     setResult(undefined);
     void run(async () => {
-      setStatus(await hubApi.enterpriseDecisionStatus(request.request_key));
+      let state: HubOARequestState = "CHECK_FAILED";
+      try {
+        const current = await hubApi.enterpriseDecisionStatus(
+          request.request_key,
+        );
+        setStatus(current);
+        if (
+          typeof current.state === "string" &&
+          Object.prototype.hasOwnProperty.call(oaStateColors, current.state)
+        ) {
+          state = current.state as HubOARequestState;
+        }
+      } finally {
+        setStates((previous) => ({
+          ...previous,
+          [request.request_key]: state,
+        }));
+      }
     });
   }
+
+  const visible =
+    filter === "all"
+      ? items
+      : items.filter((item) => states[item.request_key] === filter);
 
   return (
     <Card
       title={t("hub.enterprise.myRequests")}
       extra={
         <Button
+          loading={loading}
           disabled={busy}
-          onClick={() => setRefresh((value) => value + 1)}
+          onClick={() => {
+            setSelection(undefined);
+            setStatus(undefined);
+            setResult(undefined);
+            setRefresh((value) => value + 1);
+          }}
         >
           {t("hub.enterprise.refreshRequests")}
         </Button>
@@ -375,16 +448,37 @@ function OARequestHistory({ revision }: { revision: number }) {
     >
       {listError && <Alert type="error" message={listError} />}
       {error && <Alert type="error" message={error} />}
+      {items.length > 0 && (
+        <Select<HubOARequestState | "all">
+          aria-label={t("hub.enterprise.filterRequests")}
+          value={filter}
+          onChange={setFilter}
+          options={[
+            { value: "all", label: t("hub.enterprise.allRequests") },
+            ...(["APPROVED", "PENDING", "SUCCEEDED"] as const).map((state) => ({
+              value: state,
+              label: t(`hub.enterprise.oaStates.${state}`),
+            })),
+          ]}
+        />
+      )}
       <List
-        dataSource={items}
+        loading={loading && !items.length}
+        dataSource={visible}
         rowKey="request_key"
-        locale={{ emptyText: t("hub.enterprise.noRequests") }}
+        locale={{
+          emptyText: t(
+            items.length
+              ? "hub.enterprise.noFilteredRequests"
+              : "hub.enterprise.noRequests",
+          ),
+        }}
         renderItem={(request) => (
           <List.Item
             actions={[
               <Button
                 key="status"
-                disabled={busy}
+                disabled={busy || loading}
                 onClick={() => inspect(request)}
                 aria-label={t("hub.enterprise.inspectOrder", {
                   id: request.order_id,
@@ -395,7 +489,20 @@ function OARequestHistory({ revision }: { revision: number }) {
             ]}
           >
             <List.Item.Meta
-              title={request.order_id}
+              title={
+                <Space wrap>
+                  {request.order_id}
+                  <Tag color={oaStateColors[states[request.request_key]]}>
+                    {states[request.request_key]
+                      ? t(
+                          `hub.enterprise.oaStates.${
+                            states[request.request_key]
+                          }`,
+                        )
+                      : t("hub.enterprise.checkingRequests")}
+                  </Tag>
+                </Space>
+              }
               description={t("hub.enterprise.requestSummary", {
                 action: t(
                   request.action === "COMPLETE"
@@ -411,7 +518,7 @@ function OARequestHistory({ revision }: { revision: number }) {
       />
       {cursor && (
         <Button
-          disabled={busy}
+          disabled={busy || loading}
           onClick={() =>
             void run(async () => {
               const page = await hubApi.enterpriseOARequests(cursor);
@@ -425,6 +532,10 @@ function OARequestHistory({ revision }: { revision: number }) {
                 ),
               ]);
               setCursor(page.next_cursor);
+              const olderStates = await readOARequestStates(
+                page.items.map((item) => item.request_key),
+              );
+              setStates((previous) => ({ ...previous, ...olderStates }));
             })
           }
         >
@@ -452,9 +563,18 @@ function OARequestHistory({ revision }: { revision: number }) {
               void run(async () => {
                 setStatus(undefined);
                 setResult(undefined);
-                setResult(
-                  await hubApi.enterpriseResumeOARequest(selection.request_key),
-                );
+                try {
+                  setResult(
+                    await hubApi.enterpriseResumeOARequest(
+                      selection.request_key,
+                    ),
+                  );
+                } finally {
+                  const latest = await readOARequestStates([
+                    selection.request_key,
+                  ]);
+                  setStates((previous) => ({ ...previous, ...latest }));
+                }
               })
             }
           >
@@ -620,7 +740,7 @@ function WorkOrders() {
       )}
       <Result data={submission} />
       <Result data={status} />
-      <OARequestHistory revision={revision} />
+      <OARequestHistory key={revision} />
     </Space>
   );
 }

@@ -3022,17 +3022,27 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
     payloads = {}
     states = {}
     executed = []
+    reads = []
+    read_failures = {}
+    mismatched_assets = set()
     receipt = {"status": "COMPLETED", "outcome": "APPLIED"}
 
     def gateway(incoming):
         call = json.loads(incoming.content)
         if call["method"] == "resources/read":
             request_key = call["params"]["uri"].split("=")[1]
+            reads.append(request_key)
+            if request_key in read_failures:
+                return httpx.Response(read_failures[request_key])
             if request_key not in payloads:
                 return httpx.Response(403)
             data = {
                 "tool": "process_oa_work_order",
-                "asset": payloads[request_key]["asset_id"],
+                "asset": (
+                    "OA-OTHER"
+                    if request_key in mismatched_assets
+                    else payloads[request_key]["asset_id"]
+                ),
                 "state": states[request_key],
             }
             if data["state"] == "SUCCEEDED":
@@ -3057,6 +3067,7 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
 
     transport = httpx.MockTransport(gateway)
     collection = "/api/hub/enterprise/oa/requests"
+    batches = f"{collection}/statuses"
     request_key = str(uuid.uuid4())
     detail = f"{collection}/{request_key}"
     command = {
@@ -3079,6 +3090,29 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
         assert rows[0]["order_id"] == "OA-42"
         assert "comment" not in rows[0]
         assert client.get(collection, headers=bob).json()["items"] == []
+        before = len(reads)
+        foreign = client.post(
+            batches, headers=bob, json={"request_keys": [request_key]}
+        )
+        assert foreign.json() == {
+            "items": [{"request_key": request_key, "state": "UNAVAILABLE"}]
+        }
+        assert len(reads) == before
+        current = client.post(
+            batches,
+            headers=alice,
+            json={"request_keys": [request_key, request_key]},
+        )
+        assert current.status_code == 200
+        assert "no-store" in current.headers["Cache-Control"]
+        assert current.json() == {
+            "items": [{"request_key": request_key, "state": "PENDING"}]
+        }
+        assert reads[before:] == [request_key]
+        oversized = client.post(
+            batches, headers=alice, json={"request_keys": [request_key] * 21}
+        )
+        assert oversized.status_code == 422
         assert client.post(detail + "/resume", headers=bob).status_code == 404
         assert (
             client.post(detail + "/resume", headers=alice).status_code == 409
@@ -3123,6 +3157,30 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
             collection, headers=alice, params={"before": new_key}
         ).json()
         assert [row["request_key"] for row in page["items"]] == [request_key]
+        read_failures[new_key] = 502
+        unknown = str(uuid.uuid4())
+        before = len(reads)
+        statuses = client.post(
+            batches,
+            headers=alice,
+            json={"request_keys": [new_key, unknown, request_key]},
+        )
+        assert statuses.json() == {
+            "items": [
+                {"request_key": new_key, "state": "CHECK_FAILED"},
+                {"request_key": unknown, "state": "UNAVAILABLE"},
+                {"request_key": request_key, "state": "APPROVED"},
+            ]
+        }
+        assert sorted(reads[before:]) == sorted([request_key, new_key])
+        read_failures.clear()
+        mismatched_assets.add(new_key)
+        states[new_key] = "APPROVED"
+        mismatched = client.post(
+            batches, headers=alice, json={"request_keys": [new_key]}
+        )
+        assert mismatched.json()["items"][0]["state"] == "CHECK_FAILED"
+        assert executed == []
     with closing(sqlite3.connect(tmp_path / "control.db")) as db:
         (ciphertext,) = db.execute(
             "SELECT encrypted_payload FROM hub_oa_requests WHERE request_key=?",
@@ -3140,6 +3198,12 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
             and completed["receipt"] == receipt
         )
         assert executed == [request_key]
+        completed_status = restarted.post(
+            batches, headers=alice, json={"request_keys": [request_key]}
+        )
+        assert completed_status.json() == {
+            "items": [{"request_key": request_key, "state": "SUCCEEDED"}]
+        }
 
     config_file.write_text(
         json.dumps(
@@ -3154,6 +3218,12 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
             changed_service.get(collection, headers=alice).json()["items"]
             == []
         )
+        before = len(reads)
+        previous_status = changed_service.post(
+            batches, headers=alice, json={"request_keys": [request_key]}
+        )
+        assert previous_status.json()["items"][0]["state"] == "UNAVAILABLE"
+        assert len(reads) == before
         assert (
             changed_service.post(detail + "/resume", headers=alice).status_code
             == 404

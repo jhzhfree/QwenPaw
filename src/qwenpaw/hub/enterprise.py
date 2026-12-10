@@ -21,7 +21,7 @@ import jwt
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 from cryptography.fernet import Fernet
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, UUID4
 from starlette.concurrency import run_in_threadpool
 
@@ -33,6 +33,16 @@ _MCP_VERSION = "2026-07-28"
 _LIMIT = 1024 * 1024
 _BASE = r"^KB_[A-Za-z0-9_-]{1,124}$"
 _ID = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+_OA_STATES = (
+    "PENDING",
+    "APPROVED",
+    "REJECTED",
+    "EXECUTING",
+    "SUCCEEDED",
+    "UNKNOWN",
+    "RECONCILED",
+    "EXPIRED",
+)
 OrderId = Annotated[str, StringConstraints(pattern=_ID)]
 Project = Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]{1,49}$")]
 Comment = Annotated[
@@ -97,6 +107,19 @@ class Decision(BaseModel):
 
 class OARequest(Decision):
     order_id: OrderId
+
+
+class OAStatusQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request_keys: list[UUID4] = Field(min_length=1, max_length=20)
+
+
+def _matching_oa_status(status: dict, order_id: str) -> bool:
+    return (
+        status.get("tool") == "process_oa_work_order"
+        and status.get("asset") == order_id
+    )
 
 
 def _https(url: str, path: str) -> str:
@@ -514,6 +537,7 @@ def enterprise_router(
     vault: TenantCredentialVault,
 ) -> APIRouter:
     router = APIRouter()
+    oa_status_slots = asyncio.Semaphore(4)
     oa = access.endpoints.get("oa")
     history = (
         OARequestStore(
@@ -699,6 +723,57 @@ def enterprise_router(
     ):
         return await oa_status(str(request_key), session)
 
+    @router.post("/api/hub/enterprise/oa/requests/statuses")
+    async def request_statuses(
+        body: OAStatusQuery,
+        response: Response,
+        session: HubSession = Depends(require_session),
+    ) -> dict:
+        response.headers["Cache-Control"] = "private, no-store"
+        keys = list(dict.fromkeys(str(key) for key in body.request_keys))
+        owned = await run_in_threadpool(
+            request_store().order_ids,
+            session.user.user_id,
+            keys,
+        )
+        states: dict[str, str] = {}
+
+        async def check(key: str, order_id: str) -> None:
+            try:
+                async with oa_status_slots:
+                    current = await oa_status(key, session)
+            except HTTPException as error:
+                states[key] = (
+                    "UNAVAILABLE"
+                    if error.status_code in (401, 403, 404)
+                    else "CHECK_FAILED"
+                )
+                return
+            state = current.get("state")
+            if _matching_oa_status(current, order_id) and state in _OA_STATES:
+                states[key] = state
+
+        try:
+            async with asyncio.timeout(12):
+                await asyncio.gather(
+                    *(check(key, order_id) for key, order_id in owned.items())
+                )
+        except TimeoutError:
+            # Return completed reads. Pending ones stay unconfirmed.
+            pass
+        return {
+            "items": [
+                {
+                    "request_key": key,
+                    "state": states.get(
+                        key,
+                        "CHECK_FAILED" if key in owned else "UNAVAILABLE",
+                    ),
+                }
+                for key in keys
+            ],
+        }
+
     @router.post("/api/hub/enterprise/oa/requests/{request_key}/resume")
     async def resume(
         request_key: UUID4, session: HubSession = Depends(require_session)
@@ -715,10 +790,7 @@ def enterprise_router(
                 status_code=404, detail="OA request unavailable"
             )
         current = await oa_status(key, session)
-        if (
-            current.get("tool") != "process_oa_work_order"
-            or current.get("asset") != arguments["asset_id"]
-        ):
+        if not _matching_oa_status(current, arguments["asset_id"]):
             raise HTTPException(
                 status_code=409,
                 detail="OA request does not match the original order",

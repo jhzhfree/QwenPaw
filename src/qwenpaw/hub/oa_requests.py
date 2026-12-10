@@ -95,6 +95,20 @@ class OARequestStore:
             return None
         return self._open(identity, row["encrypted_payload"])
 
+    def order_ids(self, owner: str, keys: list[str]) -> dict[str, str]:
+        """Resolve owned references without opening encrypted arguments."""
+        placeholders = ",".join("?" for _ in keys)
+        with connect_hub_database(self.database) as db:
+            rows = db.execute(
+                f"""
+                SELECT request_key, order_id FROM hub_oa_requests
+                WHERE owner_user_id=? AND service_scope=?
+                  AND request_key IN ({placeholders})
+                """,
+                (owner, self.service_scope, *keys),
+            ).fetchall()
+        return {row["request_key"]: row["order_id"] for row in rows}
+
     def list(self, owner: str, before: str | None, limit: int) -> dict:
         with connect_hub_database(self.database) as db:
             rows = db.execute(

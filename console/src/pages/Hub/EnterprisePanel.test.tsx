@@ -22,6 +22,7 @@ vi.mock("../../api/modules/hub", () => ({
     enterpriseDecision: vi.fn(),
     enterpriseDecisionStatus: vi.fn(),
     enterpriseOARequests: vi.fn(),
+    enterpriseOARequestStatuses: vi.fn(),
     enterpriseCreateOARequest: vi.fn(),
     enterpriseResumeOARequest: vi.fn(),
   },
@@ -203,6 +204,11 @@ it("restores a saved request after reopening and enables continuation only after
     items: saved ? [saved] : [],
     next_cursor: null,
   }));
+  vi.mocked(hubApi.enterpriseOARequestStatuses).mockImplementation(
+    async (keys) => ({
+      items: keys.map((request_key) => ({ request_key, state: "PENDING" })),
+    }),
+  );
   vi.mocked(hubApi.enterpriseCreateOARequest).mockImplementation(
     async (request) => {
       saved = {
@@ -274,3 +280,49 @@ it("restores a saved request after reopening and enables continuation only after
   expect(hubApi.enterpriseCreateOARequest).toHaveBeenCalledTimes(1);
   expect(hubApi.enterpriseDecision).not.toHaveBeenCalled();
 }, 20000);
+
+it("filters a batch to approved work and leaves failed status checks visible in the full list", async () => {
+  vi.mocked(hubApi.enterpriseResumeOARequest).mockClear();
+  vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({
+    knowledge: false,
+    jira: false,
+    oa: true,
+    client_id: "qwenpaw-fixture",
+    issuer: "https://hub.example.test/identity",
+  });
+  const approved = "11111111-1111-4111-8111-111111111111";
+  const failed = "22222222-2222-4222-8222-222222222222";
+  vi.mocked(hubApi.enterpriseOARequests).mockResolvedValue({
+    items: [
+      [approved, "OA-APPROVED"],
+      [failed, "OA-CHECK-FAILED"],
+    ].map(([request_key, order_id]) => ({
+      request_key,
+      order_id,
+      action: "COMPLETE",
+      expected_version: 1,
+      created_at: "2026-12-10T08:31:00Z",
+    })),
+    next_cursor: null,
+  });
+  vi.mocked(hubApi.enterpriseOARequestStatuses).mockResolvedValue({
+    items: [
+      { request_key: approved, state: "APPROVED" },
+      { request_key: failed, state: "CHECK_FAILED" },
+    ],
+  });
+  render(<EnterprisePanel revision={0} />);
+  await screen.findByText("hub.enterprise.oaStates.CHECK_FAILED");
+  expect(hubApi.enterpriseOARequestStatuses).toHaveBeenCalledWith([
+    approved,
+    failed,
+  ]);
+  fireEvent.mouseDown(
+    screen.getByRole("combobox", { name: "hub.enterprise.filterRequests" }),
+  );
+  const option = await screen.findByTitle("hub.enterprise.oaStates.APPROVED");
+  fireEvent.click(option);
+  expect(screen.getByText("OA-APPROVED")).toBeInTheDocument();
+  expect(screen.queryByText("OA-CHECK-FAILED")).toBeNull();
+  expect(hubApi.enterpriseResumeOARequest).not.toHaveBeenCalled();
+});
