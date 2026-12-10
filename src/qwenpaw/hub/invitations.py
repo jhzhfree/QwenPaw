@@ -48,6 +48,7 @@ class InvitationService:
 
     def create(self, actor_id: str, body) -> dict:
         """Return newly generated codes exactly once."""
+        self.auth.require_local_accounts()
         batch_id = uuid.uuid4().hex
         now = utc_now()
         expires = (
@@ -114,6 +115,7 @@ class InvitationService:
 
     def revoke(self, batch_id: str) -> None:
         """Revoke only unused invitations, leaving accounts intact."""
+        self.auth.require_local_accounts()
         with self.store.connect() as db:
             db.execute(
                 "UPDATE hub_invites SET revoked_at = ? "

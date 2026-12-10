@@ -79,6 +79,7 @@ export default function HubPage() {
   const { isDark, toggleTheme } = useTheme();
   const [refreshing, setRefreshing] = useState(false);
   const [me, setMe] = useState<HubUser | null>(null);
+  const directoryManaged = me?.auth_source === "ad";
   const [health, setHealth] = useState<HubHealth | null>(null);
   const [overview, setOverview] = useState<HubOverview | null>(null);
   const [section, setSection] = useState<Section>("overview");
@@ -388,10 +389,9 @@ export default function HubPage() {
         control_plane: {
           ...settings.config.control_plane,
           public_base_url: values.publicBaseUrl?.trim() || null,
-          registration: {
-            mode: values.registrationMode,
-            default_role: "user",
-          },
+          registration: directoryManaged
+            ? settings.config.control_plane.registration
+            : { mode: values.registrationMode, default_role: "user" },
           security: {
             ip_blacklist: values.ipBlacklist,
             trusted_proxy_ips: values.trustedProxyIps,
@@ -401,12 +401,14 @@ export default function HubPage() {
               window_seconds: values.loginWindowSeconds,
               block_seconds: values.loginBlockSeconds,
             },
-            registration_rate_limit: {
-              enabled: values.registrationRateEnabled,
-              max_attempts: values.registrationMaxAttempts,
-              window_seconds: values.registrationWindowSeconds,
-              block_seconds: values.registrationBlockSeconds,
-            },
+            registration_rate_limit: directoryManaged
+              ? settings.config.control_plane.security.registration_rate_limit
+              : {
+                  enabled: values.registrationRateEnabled,
+                  max_attempts: values.registrationMaxAttempts,
+                  window_seconds: values.registrationWindowSeconds,
+                  block_seconds: values.registrationBlockSeconds,
+                },
           },
         },
         runtime: {
@@ -511,7 +513,7 @@ export default function HubPage() {
     role: HubUser["role"];
   }) => {
     try {
-      await hubApi.createUser(values.username, values.password, values.role);
+      await hubApi.createUser(values);
       setUserModalOpen(false);
       userForm.resetFields();
       await loadUsers(1);
@@ -568,7 +570,11 @@ export default function HubPage() {
           },
           {
             id: "users" as const,
-            label: t("hub.navigation.users"),
+            label: t(
+              directoryManaged
+                ? "hub.governance.users.members"
+                : "hub.navigation.users",
+            ),
             icon: Users,
           },
           {
@@ -1153,6 +1159,7 @@ export default function HubPage() {
                   initialTab={sectionTarget}
                   form={settingsForm}
                   settings={settings}
+                  directoryManaged={directoryManaged}
                   dockerImages={dockerImages}
                   dockerImagesLoading={dockerImagesLoading}
                   dockerPulls={dockerPulls}
@@ -1211,7 +1218,7 @@ export default function HubPage() {
 
       <Modal
         title={t("hub.userForm.title")}
-        open={userModalOpen}
+        open={userModalOpen && !directoryManaged}
         onCancel={() => setUserModalOpen(false)}
         footer={null}
         destroyOnHidden
@@ -1227,7 +1234,7 @@ export default function HubPage() {
             name="username"
             rules={[{ required: true, message: t("hub.validation.required") }]}
           >
-            <Input autoFocus />
+            <Input autoFocus maxLength={64} />
           </Form.Item>
           <Form.Item
             label={t("hub.userForm.temporaryPassword")}
@@ -1236,6 +1243,7 @@ export default function HubPage() {
               { required: true, message: t("hub.validation.required") },
               { min: 8, message: t("hub.validation.passwordMin") },
             ]}
+            preserve={false}
           >
             <Input.Password />
           </Form.Item>
@@ -1328,6 +1336,7 @@ function SettingsPanel({
   initialTab,
   form,
   settings,
+  directoryManaged,
   dockerImages,
   dockerImagesLoading,
   dockerPulls,
@@ -1341,6 +1350,7 @@ function SettingsPanel({
   initialTab?: string;
   form: FormInstance<SettingsFormValues>;
   settings: HubSettings;
+  directoryManaged: boolean;
   dockerImages: HubDockerImageCatalog | null;
   dockerImagesLoading: boolean;
   dockerPulls: HubDockerImagePull[];
@@ -1447,20 +1457,24 @@ function SettingsPanel({
                     >
                       <Input placeholder="https://hub.example.com" />
                     </Form.Item>
-                    <Form.Item
-                      name="registrationMode"
-                      label={t("hub.governance.settings.registration")}
-                    >
-                      <Radio.Group className={styles.registrationChoices}>
-                        {(["open", "invite", "closed"] as const).map((mode) => (
-                          <Radio key={mode} value={mode}>
-                            <strong>
-                              {t(`hub.governance.settings.${mode}`)}
-                            </strong>
-                          </Radio>
-                        ))}
-                      </Radio.Group>
-                    </Form.Item>
+                    {!directoryManaged && (
+                      <Form.Item
+                        name="registrationMode"
+                        label={t("hub.governance.settings.registration")}
+                      >
+                        <Radio.Group className={styles.registrationChoices}>
+                          {(["open", "invite", "closed"] as const).map(
+                            (mode) => (
+                              <Radio key={mode} value={mode}>
+                                <strong>
+                                  {t(`hub.governance.settings.${mode}`)}
+                                </strong>
+                              </Radio>
+                            ),
+                          )}
+                        </Radio.Group>
+                      </Form.Item>
+                    )}
                   </article>
                 </div>
               ),
@@ -1501,12 +1515,16 @@ function SettingsPanel({
                         form={form}
                         t={t}
                       />
-                      <RateLimitFields
-                        prefix="registration"
-                        title={t("hub.settings.security.registrationRateLimit")}
-                        form={form}
-                        t={t}
-                      />
+                      {!directoryManaged && (
+                        <RateLimitFields
+                          prefix="registration"
+                          title={t(
+                            "hub.settings.security.registrationRateLimit",
+                          )}
+                          form={form}
+                          t={t}
+                        />
+                      )}
                     </div>
                   </article>
                 </div>

@@ -7,6 +7,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .auth import HubAuthSource
 from .config import HubConfig
 from .user_profile import HubUserProfile
 
@@ -35,9 +36,20 @@ class CredentialsBody(BaseModel):
     invite_code: str | None = Field(default=None, max_length=128)
 
 
-class AdminUserCreateBody(CredentialsBody):
-    """Administrator request for a managed account."""
+class LoginBody(BaseModel):
+    """Authenticate a local account or an AD user principal name."""
 
+    username: str = Field(min_length=1, max_length=256)
+    password: str = Field(min_length=1, max_length=1024)
+    auth_source: HubAuthSource | None = None
+
+
+class AdminUserCreateBody(BaseModel):
+    """Administrator request for a local account."""
+
+    model_config = ConfigDict(extra="forbid")
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=8, max_length=1024)
     role: str = "user"
 
 

@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterable, AsyncIterator
+from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable
 from contextlib import suppress
 
 import httpx
@@ -74,3 +74,45 @@ async def send_with_response_header_timeout(
             send_task.cancel()
             with suppress(asyncio.CancelledError):
                 await send_task
+
+
+async def stream_until_session_end(
+    body: AsyncIterator[bytes],
+    *,
+    deadline: float,
+    wait_for_end: Callable[[], Awaitable[int]] | None,
+) -> AsyncIterator[bytes]:
+    """Stop an unbounded response at expiry or when the session is revoked."""
+    loop = asyncio.get_running_loop()
+    watch = asyncio.ensure_future(wait_for_end()) if wait_for_end else None
+    try:
+        while loop.time() < deadline:
+            read_timeout = asyncio.timeout_at(deadline)
+            try:
+                async with read_timeout:
+                    if watch is None:
+                        chunk = await anext(body)
+                    else:
+                        read = asyncio.ensure_future(anext(body))
+                        try:
+                            done, _ = await asyncio.wait(
+                                (read, watch), return_when=asyncio.FIRST_COMPLETED,
+                            )
+                            if watch in done:
+                                return
+                            chunk = read.result()
+                        finally:
+                            if not read.done():
+                                read.cancel()
+                            await asyncio.gather(read, return_exceptions=True)
+            except StopAsyncIteration:
+                return
+            except TimeoutError:
+                if not read_timeout.expired():
+                    raise
+                return
+            yield chunk
+    finally:
+        if watch is not None:
+            watch.cancel()
+            await asyncio.gather(watch, return_exceptions=True)

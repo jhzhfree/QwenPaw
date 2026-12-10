@@ -5,6 +5,7 @@ import LoginPage from ".";
 
 const navigate = vi.fn();
 const changeLanguage = vi.fn();
+const searchParams = new URLSearchParams();
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -19,7 +20,7 @@ vi.mock("react-i18next", () => ({
 
 vi.mock("react-router-dom", () => ({
   useNavigate: () => navigate,
-  useSearchParams: () => [new URLSearchParams()],
+  useSearchParams: () => [searchParams],
 }));
 
 vi.mock("../../api/modules/auth", () => ({
@@ -44,10 +45,27 @@ vi.mock("../../hooks/useAppMessage", () => ({
   }),
 }));
 
+async function acceptHubTerms() {
+  const agree = await screen.findByRole("button", {
+    name: "login.hubTermsAgree",
+  });
+  expect(agree).toBeDisabled();
+  const terms = screen.getByText("login.hubTermsLead").parentElement!;
+  Object.defineProperties(terms, {
+    scrollHeight: { configurable: true, value: 1000 },
+    clientHeight: { configurable: true, value: 400 },
+    scrollTop: { configurable: true, value: 600 },
+  });
+  fireEvent.scroll(terms);
+  expect(agree).toBeEnabled();
+  fireEvent.click(agree);
+}
+
 describe("LoginPage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    searchParams.delete("auth_source");
   });
 
   it("resumes login after accepting terms in Hub mode", async () => {
@@ -94,24 +112,10 @@ describe("LoginPage", () => {
     fireEvent.click(submit);
 
     expect(authApi.login).not.toHaveBeenCalled();
-    const agree = await screen.findByRole("button", {
-      name: "login.hubTermsAgree",
-    });
-    expect(agree).toBeDisabled();
-    const terms = screen.getByText("login.hubTermsLead").parentElement;
-    expect(terms).not.toBeNull();
-    Object.defineProperties(terms, {
-      scrollHeight: { configurable: true, value: 1000 },
-      clientHeight: { configurable: true, value: 400 },
-      scrollTop: { configurable: true, value: 600 },
-    });
-    fireEvent.scroll(terms!);
-
-    expect(agree).toBeEnabled();
-    fireEvent.click(agree);
+    await acceptHubTerms();
 
     await waitFor(() =>
-      expect(authApi.login).toHaveBeenCalledWith("ray", "password"),
+      expect(authApi.login).toHaveBeenCalledWith("ray", "password", undefined),
     );
     expect(
       screen.getByRole("checkbox", {
@@ -124,6 +128,104 @@ describe("LoginPage", () => {
     );
   });
 
+  it("clears local credentials and uses the selected domain source", async () => {
+    vi.mocked(authApi.getStatus).mockResolvedValue({
+      enabled: true,
+      has_users: true,
+      mode: "hub",
+      auth_sources: ["local", "ad"],
+    });
+    vi.mocked(authApi.login).mockResolvedValue({
+      token: "domain-token",
+      username: "ray@example.test",
+    });
+    render(<LoginPage />);
+
+    const domainOption = await screen.findByRole("radio", {
+      name: "login.domainAccount",
+    });
+    fireEvent.change(screen.getByPlaceholderText("login.usernamePlaceholder"), {
+      target: { value: "operator" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("login.passwordPlaceholder"), {
+      target: { value: "local-password" },
+    });
+    fireEvent.click(domainOption);
+    expect(domainOption).toBeChecked();
+    expect(screen.getByLabelText("login.domainUsername")).toHaveValue("");
+    expect(screen.getByLabelText("login.domainPassword")).toHaveValue("");
+
+    fireEvent.change(screen.getByLabelText("login.domainUsername"), {
+      target: { value: "ray@example.test" },
+    });
+    fireEvent.change(screen.getByLabelText("login.domainPassword"), {
+      target: { value: "domain-password" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "login.submit" }));
+    expect(authApi.login).not.toHaveBeenCalled();
+    await acceptHubTerms();
+    await waitFor(() =>
+      expect(authApi.login).toHaveBeenCalledWith(
+        "ray@example.test",
+        "domain-password",
+        "ad",
+      ),
+    );
+    expect(localStorage.getItem("qwenpaw_auth_token")).toBe("domain-token");
+  });
+
+  it("preselects AD for a Hub domain sign-in shortcut", async () => {
+    searchParams.set("auth_source", "ad");
+    vi.mocked(authApi.getStatus).mockResolvedValue({
+      enabled: true,
+      has_users: true,
+      mode: "hub",
+      auth_sources: ["local", "ad"],
+    });
+    render(<LoginPage />);
+
+    expect(
+      await screen.findByRole("radio", { name: "login.domainAccount" }),
+    ).toBeChecked();
+  });
+
+  it("uses domain sign-in on an empty AD-managed Hub", async () => {
+    vi.mocked(authApi.getStatus).mockResolvedValue({
+      enabled: true,
+      has_users: false,
+      bootstrap_required: false,
+      registration_enabled: false,
+      registration_mode: "closed",
+      mode: "hub",
+      auth_sources: ["ad"],
+    });
+    vi.mocked(authApi.login).mockResolvedValue({
+      token: "domain-token",
+      username: "member@example.test",
+    });
+    render(<LoginPage />);
+
+    fireEvent.change(await screen.findByLabelText("login.domainUsername"), {
+      target: { value: "member@example.test" },
+    });
+    fireEvent.change(screen.getByLabelText("login.domainPassword"), {
+      target: { value: "domain-password" },
+    });
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+    expect(screen.queryByText("login.firstUserHint")).not.toBeInTheDocument();
+    expect(screen.queryByText("login.createAccount")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "login.submit" }));
+    await acceptHubTerms();
+    await waitFor(() =>
+      expect(authApi.login).toHaveBeenCalledWith(
+        "member@example.test",
+        "domain-password",
+        "ad",
+      ),
+    );
+    expect(authApi.register).not.toHaveBeenCalled();
+  });
+
   it("does not change the standard app login", async () => {
     vi.mocked(authApi.getStatus).mockResolvedValue({
       enabled: true,
@@ -132,7 +234,14 @@ describe("LoginPage", () => {
 
     render(<LoginPage />);
 
-    await waitFor(() => expect(authApi.getStatus).toHaveBeenCalledOnce());
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "login.submit" }),
+      ).toBeEnabled(),
+    );
+    expect(
+      screen.queryByRole("radio", { name: "login.domainAccount" }),
+    ).not.toBeInTheDocument();
     expect(
       screen.queryByText("login.hubDisclaimerTitle"),
     ).not.toBeInTheDocument();

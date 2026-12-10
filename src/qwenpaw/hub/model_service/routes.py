@@ -31,6 +31,7 @@ def governance_router(
     auth,
     require_user,
     require_admin,
+    require_local_accounts,
     audit,
 ):
     """Build routes without expanding the control application closure."""
@@ -195,6 +196,7 @@ def governance_router(
         body: PasswordChangeBody,
         user=Depends(require_admin),
     ):
+        require_local_accounts()
         target = await run_in_threadpool(auth.get_user, user_id)
         if target is None:
             raise HTTPException(404, "User not found")
@@ -203,6 +205,8 @@ def governance_router(
                 403,
                 "Only ordinary member passwords can reset",
             )
+        if target.auth_source == "ad":
+            raise HTTPException(409, "Change passwords in Active Directory.")
         await mutation(
             user,
             "user.password_reset",
@@ -214,10 +218,12 @@ def governance_router(
 
     @router.get("/admin/invite-batches")
     def batches(_admin=Depends(require_admin)):
+        require_local_accounts()
         return invitations.list_batches()
 
     @router.post("/admin/invite-batches")
     async def create_batch(body: InviteBatchBody, user=Depends(require_admin)):
+        require_local_accounts()
         return await mutation(
             user,
             "invitation.create",
@@ -229,6 +235,7 @@ def governance_router(
 
     @router.post("/admin/invite-batches/{batch_id}/revoke", status_code=204)
     async def revoke(batch_id: str, user=Depends(require_admin)):
+        require_local_accounts()
         await mutation(
             user,
             "invitation.revoke",

@@ -44,6 +44,18 @@ describe("authApi.login", () => {
     expect(body).toEqual({ username: "alice", password: "secret" });
   });
 
+  it("includes the selected source for Hub domain login", async () => {
+    const username = "alice@example.test";
+    mockFetch(200, { token: "tok", username });
+    await authApi.login(username, "secret", "ad");
+    const [, init] = vi.mocked(fetch).mock.calls[0];
+    expect(JSON.parse(String(init?.body))).toEqual({
+      username,
+      password: "secret",
+      auth_source: "ad",
+    });
+  });
+
   it("throws error with detail on login failure", async () => {
     mockFetch(401, { detail: "Invalid username or password" });
     await expect(authApi.login("alice", "wrong")).rejects.toThrow(

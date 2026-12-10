@@ -69,7 +69,15 @@ def initialize_hub_database(database_path: Path) -> None:
             )
         _validate_existing_columns(connection)
         connection.executescript(_SCHEMA_SQL)
+        migrate_usernames = _has_global_username_constraint(connection)
+        if migrate_usernames:
+            # Replacing the parent table requires keeping its referring rows.
+            connection.execute("PRAGMA foreign_keys = OFF")
         connection.execute("BEGIN IMMEDIATE")
+        if migrate_usernames and _has_global_username_constraint(connection):
+            _migrate_usernames(connection)
+        for index in _HUB_USER_INDEXES:
+            connection.execute(index)
         migrated = migrate_hub_settings(connection, utc_now())
         connection.execute(
             "INSERT OR IGNORE INTO hub_schema(key, value) VALUES (?, ?)",
@@ -173,6 +181,30 @@ def _table_columns(
     return {str(row["name"]) for row in rows}
 
 
+def _has_global_username_constraint(connection: sqlite3.Connection) -> bool:
+    return connection.execute(
+        "SELECT 1 FROM pragma_index_list('hub_users') AS idx "
+        "JOIN pragma_index_info(idx.name) AS col "
+        "WHERE idx.origin = 'u' AND col.name = 'username'",
+    ).fetchone() is not None
+
+
+def _migrate_usernames(connection: sqlite3.Connection) -> None:
+    """Preserve user IDs and foreign keys while changing name uniqueness."""
+    connection.execute(f"CREATE TABLE hub_users_new {_HUB_USER_COLUMNS}")
+    new_columns = _table_columns(connection, "hub_users_new")
+    if new_columns != _table_columns(connection, "hub_users"):
+        raise RuntimeError("Hub user migration found unexpected columns.")
+    columns = ", ".join(sorted(new_columns))
+    connection.execute(
+        f"INSERT INTO hub_users_new ({columns}) SELECT {columns} FROM hub_users",
+    )
+    connection.execute("DROP TABLE hub_users")
+    connection.execute("ALTER TABLE hub_users_new RENAME TO hub_users")
+    if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+        raise RuntimeError("Hub user migration would break a foreign key.")
+
+
 class HubExtensionStore:
     """Store namespaced, non-secret extensions outside core tables."""
 
@@ -259,6 +291,34 @@ class HubExtensionStore:
         }
 
 
+_HUB_USER_COLUMNS = """(
+    user_id TEXT PRIMARY KEY,
+    username TEXT NOT NULL COLLATE NOCASE,
+    password_hash TEXT NOT NULL,
+    password_salt TEXT NOT NULL,
+    role TEXT NOT NULL CHECK(role IN ('admin', 'user')),
+    disabled INTEGER NOT NULL DEFAULT 0,
+    token_version INTEGER NOT NULL DEFAULT 1,
+    profile_json TEXT NOT NULL CHECK(json_valid(profile_json)),
+    preferences_json TEXT NOT NULL CHECK(json_valid(preferences_json)),
+    metadata_json TEXT NOT NULL CHECK(json_valid(metadata_json)),
+    revision INTEGER NOT NULL DEFAULT 1,
+    last_login_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    deleted_at TEXT
+)"""
+
+_HUB_USER_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_users_role_disabled "
+    "ON hub_users(role, disabled)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_local_usernames "
+    "ON hub_users(username) WHERE password_hash != ''",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_active_directory_usernames "
+    "ON hub_users(username) WHERE password_hash = '' "
+    "AND disabled = 0 AND deleted_at IS NULL",
+)
+
 _SCHEMA_SQL = f"""
 CREATE TABLE IF NOT EXISTS hub_schema (
     key TEXT PRIMARY KEY,
@@ -279,22 +339,11 @@ CREATE TABLE IF NOT EXISTS hub_tenants (
     deleted_at TEXT
 );
 
-CREATE TABLE IF NOT EXISTS hub_users (
-    user_id TEXT PRIMARY KEY,
-    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
-    password_hash TEXT NOT NULL,
-    password_salt TEXT NOT NULL,
-    role TEXT NOT NULL CHECK(role IN ('admin', 'user')),
-    disabled INTEGER NOT NULL DEFAULT 0,
-    token_version INTEGER NOT NULL DEFAULT 1,
-    profile_json TEXT NOT NULL CHECK(json_valid(profile_json)),
-    preferences_json TEXT NOT NULL CHECK(json_valid(preferences_json)),
-    metadata_json TEXT NOT NULL CHECK(json_valid(metadata_json)),
-    revision INTEGER NOT NULL DEFAULT 1,
-    last_login_at TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    deleted_at TEXT
+CREATE TABLE IF NOT EXISTS hub_users {_HUB_USER_COLUMNS};
+
+CREATE TABLE IF NOT EXISTS hub_ad_identities (
+    user_id TEXT PRIMARY KEY REFERENCES hub_users(user_id),
+    object_guid TEXT NOT NULL UNIQUE
 );
 
 CREATE TABLE IF NOT EXISTS runtimes (
@@ -379,8 +428,6 @@ CREATE TABLE IF NOT EXISTS hub_resource_extensions (
 
 CREATE INDEX IF NOT EXISTS idx_tenants_type_status
 ON hub_tenants(tenant_type, status);
-CREATE INDEX IF NOT EXISTS idx_users_role_disabled
-ON hub_users(role, disabled);
 CREATE INDEX IF NOT EXISTS idx_runtimes_owner_created
 ON runtimes(owner_user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_runtimes_tenant_created
@@ -412,6 +459,7 @@ _REQUIRED_COLUMNS = {
         "revision",
         "deleted_at",
     },
+    "hub_ad_identities": {"user_id", "object_guid"},
     "hub_users": {
         "user_id",
         "profile_json",

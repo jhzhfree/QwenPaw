@@ -12,10 +12,13 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections import OrderedDict
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import NoReturn
+from typing import Literal, NoReturn
 
+from .ad_auth import ActiveDirectory, DirectoryIdentity, DirectoryUnavailable
 from .user_profile import HubUserProfile
 from .credentials import TenantCredentialVault
 from .database import (
@@ -27,6 +30,12 @@ from .database import (
 
 _PASSWORD_ITERATIONS = 600_000
 _TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60
+_AD_TOKEN_TTL_SECONDS = 15 * 60
+_AD_SESSION_RECHECK_SECONDS = 30
+_AD_SESSION_RETRY_SECONDS = 2
+_AD_SESSION_CACHE_SIZE = 4096
+
+HubAuthSource = Literal["local", "ad"]
 
 
 class HubDatabaseBusyError(RuntimeError):
@@ -49,6 +58,7 @@ class HubUser:
     last_login_at: str | None
     created_at: str
     updated_at: str
+    auth_source: HubAuthSource = "local"
 
     @property
     def is_admin(self) -> bool:
@@ -59,6 +69,7 @@ class HubUser:
             "user_id": self.user_id,
             "username": self.username,
             "role": self.role,
+            "auth_source": self.auth_source,
             "disabled": self.disabled,
             "profile": self.profile,
             "preferences": self.preferences,
@@ -71,14 +82,33 @@ class HubUser:
 
 
 @dataclass(frozen=True)
+class HubSession:
+    """An authenticated account and the expiry of its signed grant."""
+
+    user: HubUser
+    expires_at: int
+    directory_checked_until: float | None = None
+
+    @property
+    def directory_expires_at(self) -> int | None:
+        return self.expires_at if self.user.auth_source == "ad" else None
+
+
+@dataclass(frozen=True)
 class _PreparedUser:
-    """Password material prepared before opening a write transaction."""
+    """Initial identity and credential fields for a new Hub record."""
 
     user_id: str
     username: str
     password_hash: str
     password_salt: str
     created_at: str
+
+
+@dataclass(frozen=True)
+class _DirectoryCheck:
+    checked_until: float
+    available: bool
 
 
 class HubAuthService:  # pylint: disable=too-many-public-methods
@@ -92,6 +122,11 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
         self.database_path = database_path
         self.credential_vault = credential_vault
         self._registration_lock = threading.Lock()
+        self._directory_check_locks = tuple(threading.Lock() for _ in range(32))
+        self._directory_cache_lock = threading.Lock()
+        self._directory_cache: OrderedDict[tuple[str, int], _DirectoryCheck] = (
+            OrderedDict()
+        )
         initialize_hub_database(database_path)
         with self._connect() as connection:
             connection.execute(
@@ -107,16 +142,27 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
     def _connect(self) -> sqlite3.Connection:
         return connect_hub_database(self.database_path)
 
+    @property
+    def directory_managed(self) -> bool:
+        return ActiveDirectory.is_enabled()
+
+    def require_local_accounts(self) -> None:
+        """Reject account changes when the directory owns Hub identity."""
+        if self.directory_managed:
+            raise PermissionError("Manage accounts in Active Directory.")
+
     def status(self) -> dict[str, object]:
-        """Return public bootstrap and registration state."""
+        """Return public bootstrap, registration, and login options."""
         has_users = self.user_count() > 0
         mode = self.registration_mode()
+        directory_managed = self.directory_managed
         return {
             "enabled": True,
             "has_users": has_users,
-            "bootstrap_required": not has_users,
+            "bootstrap_required": not directory_managed and not has_users,
             "registration_enabled": mode != "closed",
             "registration_mode": mode,
+            "auth_sources": ["ad" if directory_managed else "local"],
             "mode": "hub",
         }
 
@@ -130,7 +176,7 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
             row = connection.execute(
                 "SELECT 1 FROM hub_users "
                 "WHERE role = 'admin' AND disabled = 0 "
-                "AND deleted_at IS NULL LIMIT 1",
+                "AND password_hash != '' AND deleted_at IS NULL LIMIT 1",
             ).fetchone()
         return row is not None
 
@@ -139,17 +185,19 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
         connection: sqlite3.Connection | None = None,
     ) -> str:
         """Return the single authoritative self-registration policy."""
+        if self.directory_managed:
+            return "closed"
         if connection is not None:
             return self._registration_mode(connection)
         with self._connect() as current:
             return self._registration_mode(current)
 
     def registration_enabled(self) -> bool:
-        with self._connect() as connection:
-            return self._registration_enabled(connection)
+        return self.registration_mode() == "open"
 
     def register(self, username: str, password: str) -> tuple[HubUser, str]:
         """Bootstrap the first admin or register a user when enabled."""
+        self.require_local_accounts()
         with self._connect() as connection:
             has_users = self._user_count(connection) > 0
             if has_users and not self._registration_enabled(connection):
@@ -218,10 +266,10 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
         password: str,
         role: str = "user",
     ) -> HubUser:
-        """Create an account with a stable ID and PBKDF2 password hash."""
-        prepared = self.prepare_user(username, password)
+        """Create a local Hub account."""
         if role not in {"admin", "user"}:
             raise ValueError(f"Invalid role: {role}")
+        prepared = self.prepare_user(username, password)
         try:
             with self._connect() as connection:
                 return self._insert_user(connection, prepared, role)
@@ -240,6 +288,7 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
 
     def prepare_user(self, username: str, password: str) -> _PreparedUser:
         """Validate and hash credentials before a database write lock."""
+        self.require_local_accounts()
         normalized_username = username.strip()
         self._validate_credentials(normalized_username, password)
         salt = secrets.token_bytes(16)
@@ -330,32 +379,116 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
         self,
         username: str,
         password: str,
+        *,
+        auth_source: HubAuthSource | None = None,
     ) -> tuple[HubUser, str]:
         """Verify credentials and return a fresh bearer token."""
+        expected_source = "ad" if self.directory_managed else "local"
+        if auth_source is not None and auth_source != expected_source:
+            raise PermissionError("Invalid username or password.")
+        if expected_source == "ad":
+            directory = ActiveDirectory()
+            identity = directory.authenticate(username.strip(), password)
+            if identity is None:
+                raise PermissionError("Invalid username or password.")
+            if directory.session_checks_enabled():
+                with self._directory_lock(identity.object_guid):
+                    verified = directory.lookup_identity(identity.object_guid)
+                    if (
+                        verified is None
+                        or verified.upn.casefold() != identity.upn.casefold()
+                    ):
+                        raise PermissionError("Invalid username or password.")
+                    user = self._record_directory_login(verified)
+                    self._remember_directory_check(user, available=True)
+            else:
+                user = self._record_directory_login(identity)
+            return user, self.create_token(user)
+
         with self._connect() as connection:
             row = connection.execute(
                 "SELECT * FROM hub_users WHERE username = ? COLLATE NOCASE "
-                "AND deleted_at IS NULL",
+                "AND password_hash != '' AND deleted_at IS NULL",
                 (username.strip(),),
             ).fetchone()
         if row is None or bool(row["disabled"]):
             raise PermissionError("Invalid username or password.")
+        user = self._user_from_row(row)
         salt = bytes.fromhex(str(row["password_salt"]))
         actual_hash = self._hash_password(password, salt)
         if not hmac.compare_digest(actual_hash, str(row["password_hash"])):
             raise PermissionError("Invalid username or password.")
-        user = self._user_from_row(row)
         login_time = utc_now()
         with self._connect() as connection:
-            connection.execute(
+            refreshed = connection.execute(
                 "UPDATE hub_users SET last_login_at = ?, updated_at = ?, "
-                "revision = revision + 1 WHERE user_id = ?",
-                (login_time, login_time, user.user_id),
-            )
-        refreshed = self.get_user(user.user_id)
-        if refreshed is not None:
-            user = refreshed
+                "revision = revision + 1 WHERE user_id = ? AND disabled = 0 "
+                "AND deleted_at IS NULL AND token_version = ? RETURNING *",
+                (login_time, login_time, user.user_id, user.token_version),
+            ).fetchone()
+        if refreshed is None:
+            raise PermissionError("Invalid username or password.")
+        user = self._user_from_row(refreshed)
         return user, self.create_token(user)
+
+    def _record_directory_login(self, identity: DirectoryIdentity) -> HubUser:
+        """Bind the personal workspace to AD's immutable identity."""
+        role = "admin" if identity.is_admin else "user"
+        login_time = utc_now()
+        guid = str(identity.object_guid)
+        try:
+            with self._connect() as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                row = connection.execute(
+                    "SELECT u.* FROM hub_users u JOIN hub_ad_identities a "
+                    "ON a.user_id = u.user_id WHERE a.object_guid = ? "
+                    "AND u.password_hash = '' AND u.deleted_at IS NULL",
+                    (guid,),
+                ).fetchone()
+                user_id = uuid.uuid4().hex if row is None else row["user_id"]
+                # A verified UPN can move to another GUID. Revoke the former
+                # owner's sessions and retain that identity's workspace.
+                connection.execute(
+                    "UPDATE hub_users SET disabled = 1, "
+                    "token_version = token_version + 1, revision = revision + 1, "
+                    "updated_at = ? WHERE username = ? AND user_id != ? "
+                    "AND password_hash = '' AND disabled = 0 "
+                    "AND deleted_at IS NULL",
+                    (login_time, identity.upn, user_id),
+                )
+                if row is None:
+                    prepared = _PreparedUser(
+                        user_id, identity.upn, "", "", login_time,
+                    )
+                    self._insert_user(connection, prepared, role)
+                    connection.execute(
+                        "INSERT INTO hub_ad_identities(user_id, object_guid) "
+                        "VALUES (?, ?)",
+                        (user_id, guid),
+                    )
+                    authorization_changed = False
+                else:
+                    authorization_changed = (
+                        row["role"] != role or bool(row["disabled"])
+                    )
+                refreshed = connection.execute(
+                    "UPDATE hub_users SET username = ?, role = ?, "
+                    "disabled = 0, token_version = token_version + ?, "
+                    "last_login_at = ?, "
+                    "updated_at = ?, revision = revision + 1 "
+                    "WHERE user_id = ? RETURNING *",
+                    (
+                        identity.upn, role, int(authorization_changed),
+                        login_time, login_time, user_id,
+                    ),
+                ).fetchone()
+                return self._user_from_row(refreshed)
+        except sqlite3.IntegrityError as exc:
+            raise PermissionError(
+                "Directory identity conflicts with a Hub record.",
+            ) from exc
+        except sqlite3.OperationalError as exc:
+            self._raise_database_busy(exc)
 
     def create_token(self, user: HubUser) -> str:
         """Issue a signed token tied to the user's current token version."""
@@ -364,7 +497,11 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
             "sub": user.user_id,
             "ver": user.token_version,
             "iat": now,
-            "exp": now + _TOKEN_TTL_SECONDS,
+            "exp": now + (
+                _AD_TOKEN_TTL_SECONDS if user.auth_source == "ad"
+                else _TOKEN_TTL_SECONDS
+            ),
+            "auth_source": user.auth_source,
         }
         return self.sign_token_payload(payload)
 
@@ -400,24 +537,150 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
         except (KeyError, TypeError, ValueError):
             return None
 
-    def token_user(self, payload: dict[str, object]) -> HubUser | None:
-        """Apply account revocation to every signed token purpose."""
+    def _directory_lock(self, guid: uuid.UUID) -> AbstractContextManager[bool]:
+        locks = self._directory_check_locks
+        return locks[guid.int % len(locks)]
+
+    def _cached_directory_check(self, user: HubUser) -> float | None:
+        key = (user.user_id, user.token_version)
+        with self._directory_cache_lock:
+            cached = self._directory_cache.get(key)
+            if cached is None or cached.checked_until <= time.monotonic():
+                return None
+            if not cached.available:
+                raise DirectoryUnavailable("Active Directory is unavailable.")
+            self._directory_cache.move_to_end(key)
+            return cached.checked_until
+
+    def _remember_directory_check(
+        self, user: HubUser, *, available: bool,
+    ) -> float:
+        interval = (
+            _AD_SESSION_RECHECK_SECONDS if available else _AD_SESSION_RETRY_SECONDS
+        )
+        checked_until = time.monotonic() + interval
+        key = (user.user_id, user.token_version)
+        with self._directory_cache_lock:
+            self._directory_cache[key] = _DirectoryCheck(checked_until, available)
+            self._directory_cache.move_to_end(key)
+            if len(self._directory_cache) > _AD_SESSION_CACHE_SIZE:
+                self._directory_cache.popitem(last=False)
+        return checked_until
+
+    def _check_directory_session(self, user: HubUser) -> float | None:
+        checked_until = self._cached_directory_check(user)
+        if checked_until is not None:
+            return checked_until
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT object_guid FROM hub_ad_identities WHERE user_id = ?",
+                (user.user_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        guid = uuid.UUID(row["object_guid"])
+        with self._directory_lock(guid):
+            # Another request or a fresh login may have checked while we waited.
+            checked_until = self._cached_directory_check(user)
+            if checked_until is not None:
+                return checked_until
+            current = self.get_user(user.user_id)
+            if (
+                current is None or current.disabled
+                or current.token_version != user.token_version
+            ):
+                return None
+            try:
+                identity = ActiveDirectory().lookup_identity(guid)
+            except DirectoryUnavailable:
+                self._remember_directory_check(user, available=False)
+                raise
+            if identity is None or identity.is_admin != user.is_admin:
+                self._revoke_directory_session(user, identity)
+                return None
+            current = self.get_user(user.user_id)
+            if (
+                current is None or current.disabled
+                or current.token_version != user.token_version
+            ):
+                return None
+            return self._remember_directory_check(user, available=True)
+
+    def _revoke_directory_session(
+        self, user: HubUser, identity: DirectoryIdentity | None,
+    ) -> None:
+        """Persist a confirmed directory change against the observed version."""
+        role = (
+            user.role if identity is None
+            else "admin" if identity.is_admin else "user"
+        )
         try:
-            user = self.get_user(str(payload["sub"]))
-            if user is None or user.disabled:
+            with self._connect() as connection:
+                connection.execute(
+                    "UPDATE hub_users SET disabled = ?, role = ?, "
+                    "token_version = token_version + 1, revision = revision + 1, "
+                    "updated_at = ? WHERE user_id = ? AND token_version = ? "
+                    "AND password_hash = '' AND deleted_at IS NULL",
+                    (
+                        int(identity is None), role, utc_now(),
+                        user.user_id, user.token_version,
+                    ),
+                )
+        except sqlite3.OperationalError as exc:
+            self._raise_database_busy(exc)
+
+    def _load_session(
+        self, user_id: str, version: int, source: object, expires_at: int,
+    ) -> HubSession | None:
+        if expires_at <= time.time():
+            return None
+        expected_source = "ad" if self.directory_managed else "local"
+        if source != expected_source:
+            return None
+        user = self.get_user(user_id)
+        if (
+            user is None or user.disabled or user.token_version != version
+            or user.auth_source != expected_source
+        ):
+            return None
+        checked_until = None
+        if user.auth_source == "ad" and ActiveDirectory.session_checks_enabled():
+            checked_until = self._check_directory_session(user)
+            if checked_until is None:
                 return None
-            if user.token_version != int(str(payload["ver"])):
-                return None
-            return user
+        if expires_at <= time.time():
+            return None
+        return HubSession(user, expires_at, checked_until)
+
+    def session_from_payload(self, payload: dict[str, object]) -> HubSession | None:
+        """Validate the subject of an already verified signed payload."""
+        try:
+            user_id = str(payload["sub"])
+            version = int(str(payload["ver"]))
+            expires_at = int(payload["exp"])
         except (KeyError, TypeError, ValueError):
             return None
+        return self._load_session(
+            user_id, version, payload.get("auth_source", "local"), expires_at,
+        )
 
-    def verify_token(self, token: str) -> HubUser | None:
+    def refresh_session(self, session: HubSession) -> HubSession | None:
+        """Recheck access for an already authenticated runtime connection."""
+        user = session.user
+        return self._load_session(
+            user.user_id, user.token_version, user.auth_source, session.expires_at,
+        )
+
+    def verify_session(self, token: str) -> HubSession | None:
         """Accept account tokens only, never scoped resource sessions."""
         payload = self.read_token_payload(token)
         if payload is None or "purpose" in payload:
             return None
-        return self.token_user(payload)
+        return self.session_from_payload(payload)
+
+    def verify_token(self, token: str) -> HubUser | None:
+        session = self.verify_session(token)
+        return session.user if session is not None else None
 
     def list_users(self) -> list[HubUser]:
         with self._connect() as connection:
@@ -438,6 +701,10 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
     ) -> tuple[list[HubUser], int]:
         """Return one filtered account page and the matching total."""
         clauses: list[str] = ["deleted_at IS NULL"]
+        if self.directory_managed:
+            clauses.append("password_hash = ''")
+            if disabled is None:
+                disabled = False
         parameters: list[object] = []
         if query:
             clauses.append("(username LIKE ? OR user_id LIKE ?)")
@@ -502,6 +769,7 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
         profile: dict[str, object] | None = None,
     ) -> HubUser:
         """Update authorization state and invalidate all existing tokens."""
+        self.require_local_accounts()
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
@@ -566,9 +834,12 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
 
     def change_password(self, user_id: str, password: str) -> HubUser:
         """Replace a user's password and invalidate existing sessions."""
+        self.require_local_accounts()
         current = self.get_user(user_id)
         if current is None:
             raise KeyError(user_id)
+        if current.auth_source == "ad":
+            raise ValueError("Change your password in Active Directory.")
         self._validate_credentials(current.username, password)
         salt = secrets.token_bytes(16)
         password_hash = self._hash_password(password, salt)
@@ -617,6 +888,7 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
             user_id=str(row["user_id"]),
             username=str(row["username"]),
             role=str(row["role"]),
+            auth_source="local" if row["password_hash"] else "ad",
             disabled=bool(row["disabled"]),
             token_version=int(row["token_version"]),
             profile=HubUserProfile.model_validate_json(

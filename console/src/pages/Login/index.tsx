@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { Button, Checkbox, Form, Input, Modal } from "antd";
+import { Button, Checkbox, Form, Input, Modal, Segmented } from "antd";
 import { useAppMessage } from "../../hooks/useAppMessage";
 import {
   Github,
@@ -11,32 +11,74 @@ import {
   ShieldAlert,
   UserRound,
 } from "lucide-react";
-import { authApi } from "../../api/modules/auth";
+import {
+  authApi,
+  type AuthStatusResponse,
+  type HubAuthSource,
+} from "../../api/modules/auth";
 import { setAuthToken } from "../../api/config";
 import { useTheme } from "../../contexts/ThemeContext";
 import { getPostLoginHref } from "../../utils/navigationMode";
 import styles from "./index.module.less";
 
+interface LoginFields {
+  username: string;
+  password: string;
+  invite_code?: string;
+}
+
+type LoginSubmission = LoginFields & { authSource?: HubAuthSource };
+
+function isDirectoryOnly(status?: AuthStatusResponse) {
+  return (
+    status?.mode === "hub" &&
+    status.auth_sources?.length === 1 &&
+    status.auth_sources[0] === "ad"
+  );
+}
+
 export default function LoginPage() {
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const [form] = Form.useForm<LoginFields>();
   const { isDark } = useTheme();
   const [loading, setLoading] = useState(false);
   const [isRegister, setIsRegister] = useState(false);
-  const [hasUsers, setHasUsers] = useState(true);
-  const [registrationEnabled, setRegistrationEnabled] = useState(false);
-  const [invitationEnabled, setInvitationEnabled] = useState(false);
-  const [isHub, setIsHub] = useState(false);
+  const [authStatus, setAuthStatus] = useState<AuthStatusResponse>();
+  const [checkingStatus, setCheckingStatus] = useState(true);
+  const [selectedSource, setSelectedSource] = useState<HubAuthSource>(() =>
+    searchParams.get("auth_source") === "ad" ? "ad" : "local",
+  );
   const [disclaimerAccepted, setDisclaimerAccepted] = useState(false);
   const [termsOpen, setTermsOpen] = useState(false);
   const [termsRead, setTermsRead] = useState(false);
-  const [pendingCredentials, setPendingCredentials] = useState<{
-    username: string;
-    password: string;
-    invite_code?: string;
-  } | null>(null);
+  const [pendingCredentials, setPendingCredentials] =
+    useState<LoginSubmission | null>(null);
   const { message } = useAppMessage();
+  const isHub = authStatus?.mode === "hub";
+  const directoryOnly = isDirectoryOnly(authStatus);
+  const hasUsers = authStatus?.has_users ?? true;
+  const registrationEnabled = authStatus?.registration_enabled;
+  const invitationEnabled = authStatus?.registration_mode === "invite";
+  const canSelectSource =
+    isHub &&
+    !directoryOnly &&
+    hasUsers &&
+    !isRegister &&
+    authStatus.auth_sources?.includes("ad");
+  const authSource = directoryOnly
+    ? "ad"
+    : canSelectSource
+    ? selectedSource
+    : undefined;
+  const domainLogin = authSource === "ad";
+  const usernameLabel = t(
+    domainLogin ? "login.domainUsername" : "login.usernamePlaceholder",
+  );
+  const passwordLabel = t(
+    domainLogin ? "login.domainPassword" : "login.passwordPlaceholder",
+  );
   const rawRedirect = searchParams.get("redirect") || "/chat";
   const redirect =
     rawRedirect.startsWith("/") && !rawRedirect.startsWith("//")
@@ -63,22 +105,16 @@ export default function LoginPage() {
           finishNavigation(redirect);
           return;
         }
-        setHasUsers(res.has_users);
-        setRegistrationEnabled(Boolean(res.registration_enabled));
-        setIsHub(res.mode === "hub");
-        setInvitationEnabled(res.registration_mode === "invite");
-        if (!res.has_users) {
-          setIsRegister(true);
-        }
+        setAuthStatus(res);
+        setIsRegister(
+          !isDirectoryOnly(res) && (res.bootstrap_required ?? !res.has_users),
+        );
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => setCheckingStatus(false));
   }, [finishNavigation, redirect]);
 
-  const submitCredentials = async (values: {
-    username: string;
-    password: string;
-    invite_code?: string;
-  }) => {
+  const submitCredentials = async (values: LoginSubmission) => {
     setLoading(true);
     try {
       if (isRegister) {
@@ -93,7 +129,11 @@ export default function LoginPage() {
           finishNavigation(redirect);
         }
       } else {
-        const res = await authApi.login(values.username, values.password);
+        const res = await authApi.login(
+          values.username,
+          values.password,
+          values.authSource,
+        );
         if (res.token) {
           setAuthToken(res.token);
           finishNavigation(redirect);
@@ -119,17 +159,15 @@ export default function LoginPage() {
     }
   };
 
-  const onFinish = async (values: {
-    username: string;
-    password: string;
-    invite_code?: string;
-  }) => {
+  const onFinish = async (values: LoginFields) => {
+    if (checkingStatus || loading) return;
+    const submission = { ...values, authSource };
     if (isHub && !disclaimerAccepted) {
-      setPendingCredentials(values);
+      setPendingCredentials(submission);
       openTerms();
       return;
     }
-    await submitCredentials(values);
+    await submitCredentials(submission);
   };
 
   const openTerms = () => {
@@ -203,17 +241,35 @@ export default function LoginPage() {
           <h2 className={styles.loginTitle}>
             {t(isRegister ? "login.registerTitle" : "login.title")}
           </h2>
-          {!hasUsers && (
+          {isRegister && !hasUsers && (
             <p className={styles.loginHint}>{t("login.firstUserHint")}</p>
           )}
         </div>
 
         <Form
+          form={form}
           layout="vertical"
           onFinish={onFinish}
           autoComplete="off"
           size="large"
         >
+          {canSelectSource && (
+            <Segmented<HubAuthSource>
+              className={styles.authSource}
+              aria-label={t("login.authSource")}
+              block
+              value={selectedSource}
+              disabled={loading}
+              options={[
+                { value: "local", label: t("login.localAccount") },
+                { value: "ad", label: t("login.domainAccount") },
+              ]}
+              onChange={(source) => {
+                form.resetFields(["username", "password"]);
+                setSelectedSource(source);
+              }}
+            />
+          )}
           <Form.Item
             name="username"
             rules={[{ required: true, message: t("login.usernameRequired") }]}
@@ -227,7 +283,8 @@ export default function LoginPage() {
                   }}
                 />
               }
-              placeholder={t("login.usernamePlaceholder")}
+              aria-label={usernameLabel}
+              placeholder={usernameLabel}
               autoFocus
             />
           </Form.Item>
@@ -245,7 +302,8 @@ export default function LoginPage() {
                   }}
                 />
               }
-              placeholder={t("login.passwordPlaceholder")}
+              aria-label={passwordLabel}
+              placeholder={passwordLabel}
             />
           </Form.Item>
 
@@ -294,6 +352,7 @@ export default function LoginPage() {
               type="primary"
               htmlType="submit"
               loading={loading}
+              disabled={checkingStatus}
               block
               style={{ height: 44, borderRadius: 8, fontWeight: 500 }}
             >
@@ -301,7 +360,7 @@ export default function LoginPage() {
             </Button>
           </Form.Item>
         </Form>
-        {hasUsers && registrationEnabled && (
+        {hasUsers && registrationEnabled && !domainLogin && (
           <Button
             type="link"
             block

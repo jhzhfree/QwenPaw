@@ -1,6 +1,8 @@
 import { getApiToken, getApiUrl } from "../config";
 import { responseErrorMessage } from "../error";
 
+export type HubAuthSource = "local" | "ad";
+
 export interface LoginResponse {
   token: string;
   username: string;
@@ -14,6 +16,7 @@ export interface AuthStatusResponse {
   bootstrap_required?: boolean;
   registration_enabled?: boolean;
   registration_mode?: "open" | "invite" | "closed";
+  auth_sources?: HubAuthSource[];
 }
 
 export interface AuthUserResponse {
@@ -22,11 +25,15 @@ export interface AuthUserResponse {
 }
 
 export const authApi = {
-  login: async (username: string, password: string): Promise<LoginResponse> => {
+  login: async (
+    username: string,
+    password: string,
+    auth_source?: HubAuthSource,
+  ): Promise<LoginResponse> => {
     const res = await fetch(getApiUrl("/auth/login"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username, password }),
+      body: JSON.stringify({ username, password, auth_source }),
     });
     if (!res.ok) {
       throw new Error(await responseErrorMessage(res, "Login failed"));

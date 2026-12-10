@@ -4,12 +4,16 @@
 import json
 import sqlite3
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
+from uuid import uuid4
 
 import pytest
 
+from qwenpaw.hub.ad_auth import DirectoryIdentity
 from qwenpaw.hub.auth import HubAuthService, HubDatabaseBusyError
 from qwenpaw.hub.credentials import TenantCredentialVault
 
@@ -295,3 +299,149 @@ def test_workspace_profile_backfills_old_users_and_preserves_custom_values(
                 member.user_id,
                 profile={"workspace_dir": invalid},
             )
+
+
+def test_ad_logins_keep_one_workspace_and_update_directory_role(tmp_path, monkeypatch):
+    monkeypatch.setenv("QWENPAW_HUB_AD_URL", "ldaps://dc.example.test")
+    auth = _auth_service(tmp_path)
+    guid = uuid4()
+    upn = "member@example.test"
+    with patch(
+        "qwenpaw.hub.auth.ActiveDirectory.authenticate",
+        return_value=DirectoryIdentity(guid, upn, True),
+    ), ThreadPoolExecutor(max_workers=3) as executor:
+        logins = list(executor.map(lambda _: auth.authenticate(upn, "password"), range(3)))
+
+    user, token = logins[0]
+    assert {item.user_id for item, _ in logins} == {user.user_id}
+    assert auth.user_count() == 1
+    assert user.is_admin
+    assert user.auth_source == "ad"
+    payload = auth.read_token_payload(token)
+    assert payload["exp"] - payload["iat"] == 15 * 60
+    assert auth.verify_token(token).is_admin
+    # Tokens issued by the original pre-authorized AD implementation lack this claim.
+    payload.pop("auth_source")
+    assert auth.verify_token(auth.sign_token_payload(payload)) is None
+    with sqlite3.connect(auth.database_path) as connection:
+        assert connection.execute(
+            "SELECT password_hash, password_salt FROM hub_users",
+        ).fetchone() == ("", "")
+        assert connection.execute(
+            "SELECT tenant_id FROM hub_tenants WHERE tenant_type = 'personal'",
+        ).fetchall() == [(f"personal-{user.user_id}",)]
+
+    renamed = "renamed@example.test"
+    with patch(
+        "qwenpaw.hub.auth.ActiveDirectory.authenticate",
+        return_value=DirectoryIdentity(guid, renamed, False),
+    ):
+        member, _ = auth.authenticate(renamed, "password")
+    assert member.user_id == user.user_id
+    assert member.username == renamed
+    assert not member.is_admin
+    assert auth.verify_token(token) is None
+
+
+def test_ad_login_never_links_an_existing_local_username(tmp_path, monkeypatch):
+    auth = _auth_service(tmp_path)
+    user = auth.initialize_admin("member@example.test", "safe-password")
+    token = auth.create_token(user)
+    monkeypatch.setenv("QWENPAW_HUB_AD_URL", "ldaps://dc.example.test")
+    assert auth.verify_token(token) is None
+    with patch(
+        "qwenpaw.hub.auth.ActiveDirectory.authenticate",
+        return_value=DirectoryIdentity(uuid4(), user.username, False),
+    ):
+        member, member_token = auth.authenticate(user.username, "password")
+    assert member.user_id != user.user_id
+    assert not member.is_admin
+    assert auth.verify_token(member_token) == member
+    assert auth.get_user(user.user_id) == user
+
+    monkeypatch.delenv("QWENPAW_HUB_AD_URL")
+    local, _ = auth.authenticate(user.username, "safe-password")
+    assert local.user_id == user.user_id
+    assert auth.verify_token(member_token) is None
+
+
+@pytest.mark.parametrize("disabled", [False, True])
+def test_directory_recheck_revokes_old_role_or_disabled_account(tmp_path, monkeypatch, disabled):
+    monkeypatch.setenv("QWENPAW_HUB_AD_READER_UPN", "reader@example.test")
+    clock = SimpleNamespace(now=100.0)
+    monkeypatch.setattr(
+        "qwenpaw.hub.auth.time",
+        SimpleNamespace(time=time.time, monotonic=lambda: clock.now),
+    )
+    auth = _auth_service(tmp_path)
+    guid = uuid4()
+    upn = "member@example.test"
+    admin = DirectoryIdentity(guid, upn, True)
+    member = DirectoryIdentity(guid, upn, False)
+    with (
+        patch("qwenpaw.hub.auth.ActiveDirectory.authenticate", return_value=admin),
+        patch(
+            "qwenpaw.hub.auth.ActiveDirectory.lookup_identity",
+            side_effect=[admin, admin, None if disabled else member, member],
+        ) as lookup,
+    ):
+        user, token = auth.authenticate(upn, "password")
+        assert auth.verify_token(token) == user
+        assert lookup.call_count == 1
+        clock.now += 31
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            active_users = list(executor.map(auth.verify_token, [token] * 4))
+        assert active_users == [user] * 4
+        assert lookup.call_count == 2
+
+        clock.now += 31
+        assert auth.verify_token(token) is None
+        changed = auth.get_user(user.user_id)
+        assert changed.disabled == disabled
+        assert changed.token_version == user.token_version + 1
+        if not disabled:
+            assert not changed.is_admin
+
+        returned, new_token = auth.authenticate(upn, "password")
+        assert returned.user_id == user.user_id
+        assert returned.role == "user"
+        assert auth.verify_token(new_token) == returned
+        assert auth.verify_token(token) is None
+        assert lookup.call_count == 4
+
+
+def test_ad_reassigned_upn_keeps_workspaces_separate(tmp_path, monkeypatch):
+    monkeypatch.setenv("QWENPAW_HUB_AD_URL", "ldaps://dc.example.test")
+    auth = _auth_service(tmp_path)
+    old_guid = uuid4()
+    upn = "member@example.test"
+    renamed = "former-member@example.test"
+    with patch(
+        "qwenpaw.hub.auth.ActiveDirectory.authenticate",
+        side_effect=[
+            DirectoryIdentity(old_guid, upn, False),
+            DirectoryIdentity(uuid4(), upn.upper(), False),
+            DirectoryIdentity(old_guid, renamed, False),
+        ],
+    ):
+        old, old_token = auth.authenticate(upn, "password")
+        current, current_token = auth.authenticate(upn, "password")
+        assert current.user_id != old.user_id
+        assert auth.verify_token(old_token) is None
+        assert auth.get_user(old.user_id).disabled
+        assert auth.list_users_page(page=1, page_size=10) == ([current], 1)
+        restored, restored_token = auth.authenticate(renamed, "password")
+
+    assert restored.user_id == old.user_id
+    assert restored.username == renamed
+    assert auth.verify_token(restored_token) == restored
+    assert auth.verify_token(current_token) == current
+    assert auth.verify_token(old_token) is None
+    with sqlite3.connect(auth.database_path) as connection:
+        tenants = connection.execute(
+            "SELECT tenant_id FROM hub_tenants WHERE tenant_type = 'personal'",
+        ).fetchall()
+    assert set(tenants) == {
+        (f"personal-{old.user_id}",),
+        (f"personal-{current.user_id}",),
+    }

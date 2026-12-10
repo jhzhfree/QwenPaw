@@ -169,6 +169,7 @@ export default function Sidebar({
   const [authEnabled, setAuthEnabled] = useState(false);
   const [hubAdmin, setHubAdmin] = useState(false);
   const [hubUsername, setHubUsername] = useState("");
+  const [hubDirectoryAccount, setHubDirectoryAccount] = useState(false);
   const [authUsername, setAuthUsername] = useState("");
   usePlatformIdentity({ hubMode, localAccount: hubUsername || authUsername });
   const [accountModalOpen, setAccountModalOpen] = useState(false);
@@ -324,9 +325,13 @@ export default function Sidebar({
       .then(async (res) => {
         setAuthEnabled(res.enabled);
         if (res.mode === "hub") {
+          if (res.auth_sources?.length === 1 && res.auth_sources[0] === "ad") {
+            setHubDirectoryAccount(true);
+          }
           const user = await hubApi.me();
           setHubAdmin(user.role === "admin");
           setHubUsername(user.username);
+          if (user.auth_source === "ad") setHubDirectoryAccount(true);
           setAuthUsername(user.username);
         } else if (res.enabled) {
           const user = await authApi.getCurrentUser();
@@ -1174,7 +1179,11 @@ export default function Sidebar({
                   onOpenDesktopMode={handleOpenDesktopMode}
                   onOpenSettings={handleOpenSettings}
                   authEnabled={authEnabled}
-                  onOpenAccount={handleOpenAccount}
+                  onOpenAccount={
+                    hubMode && hubDirectoryAccount
+                      ? undefined
+                      : handleOpenAccount
+                  }
                   onLogout={handleLogout}
                 />
               </div>

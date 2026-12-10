@@ -30,10 +30,7 @@ from .app_cmd import configure_server_process
 @click.option(
     "--force-public",
     is_flag=True,
-    help=(
-        "Allow Hub to bind beyond loopback after an administrator "
-        "has been initialized."
-    ),
+    help="Allow Hub to bind beyond loopback with administrator access configured.",
 )
 @click.option(
     "--init-admin",
@@ -91,7 +88,7 @@ def hub_cmd(
     ):
         raise click.ClickException(
             "QwenPaw Hub refuses a non-loopback host by default. "
-            "Use --force-public after initializing an administrator.",
+            "Use --force-public after configuring administrator access.",
         )
 
     if init_admin_username is not None:

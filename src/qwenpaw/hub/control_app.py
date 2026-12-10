@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from contextlib import asynccontextmanager
+import time
+from contextlib import aclosing, asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator
 from urllib.parse import quote, unquote
@@ -21,6 +22,7 @@ from fastapi import (
     Request,
     WebSocket,
 )
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import (
     FileResponse,
@@ -32,7 +34,10 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
 from ..__version__ import __version__
-from ..app.exception_handlers import register_exception_handlers
+from ..app.exception_handlers import (
+    register_exception_handlers,
+    request_validation_error_handler,
+)
 from ..constant import CORS_ORIGINS
 from ..utils.http import is_loopback_host
 from ..utils.oauth_callback import HUB_OAUTH_CALLBACK_URL_HEADER
@@ -51,6 +56,7 @@ from .api_models import (
     AdminUserPatchBody,
     CredentialBody,
     CredentialsBody,
+    LoginBody,
     DockerImagePullBody,
     HubSettingsBody,
     PasswordChangeBody,
@@ -58,7 +64,14 @@ from .api_models import (
 )
 from ..user_assets.avatars import AvatarStore
 from ..user_assets.avatar_routes import avatar_router
-from .auth import HubAuthService, HubDatabaseBusyError, HubUser
+from .ad_auth import ActiveDirectory, DirectoryUnavailable
+from .auth import (
+    HubAuthService,
+    HubAuthSource,
+    HubDatabaseBusyError,
+    HubSession,
+    HubUser,
+)
 from .platform_access import HubPlatformConnections, mount_platform_routes
 from .bootstrap import get_hub_root
 from .config import HubConfig, HubConfigStore
@@ -87,6 +100,7 @@ from .proxy_limits import (
     ProxyRequestTooLargeError,
     limited_request_stream,
     send_with_response_header_timeout,
+    stream_until_session_end,
 )
 from .registry import RuntimeRegistry
 from .service import RuntimeOperationConflictError, RuntimeService
@@ -276,6 +290,36 @@ def create_hub_app(  # pylint: disable=too-many-statements
 
     app = FastAPI(title="QwenPaw Hub", lifespan=lifespan)
     register_exception_handlers(app)
+
+    @app.exception_handler(DirectoryUnavailable)
+    @app.exception_handler(HubDatabaseBusyError)
+    async def session_check_unavailable(
+        _request: Request,
+        exc: DirectoryUnavailable | HubDatabaseBusyError,
+    ) -> JSONResponse:
+        detail = (
+            "Active Directory is unavailable."
+            if isinstance(exc, DirectoryUnavailable)
+            else str(exc)
+        )
+        return JSONResponse(
+            status_code=503, content={"detail": detail}, headers={"Retry-After": "2"},
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def hub_validation_error(
+        request: Request,
+        exc: RequestValidationError,
+    ) -> JSONResponse:
+        # Validation errors can contain the rejected body, including passwords.
+        route = request.scope.get("route")
+        if getattr(route, "path", None) == "/api/auth/login":
+            return JSONResponse(
+                status_code=422,
+                content={"detail": "Invalid login request."},
+            )
+        return await request_validation_error_handler(request, exc)
+
     if CORS_ORIGINS:
         origins = [item.strip() for item in CORS_ORIGINS.split(",")]
         if "*" in origins:
@@ -318,19 +362,22 @@ def create_hub_app(  # pylint: disable=too-many-statements
             query=query,
         )
 
-    def require_user(
+    def require_session(
         authorization: str | None = Header(default=None),
-    ) -> HubUser:
+    ) -> HubSession:
         prefix = "Bearer "
         token = (
             authorization[len(prefix) :]
             if authorization and authorization.startswith(prefix)
             else ""
         )
-        user = hub_auth.verify_token(token) if token else None
-        if user is None:
+        session = hub_auth.verify_session(token) if token else None
+        if session is None:
             raise HTTPException(status_code=401, detail="Not authenticated")
-        return user
+        return session
+
+    def require_user(session: HubSession = Depends(require_session)) -> HubUser:
+        return session.user
 
     avatar_store = AvatarStore(
         runtime_service.root_dir / "profile" / "avatars.sqlite3",
@@ -344,17 +391,17 @@ def create_hub_app(  # pylint: disable=too-many-statements
         prefix="/api",
     )
 
-    def require_personal_runtime_user(
+    def require_personal_runtime_session(
         path: str,
         request: Request,
         authorization: str | None = Header(default=None),
-    ) -> HubUser:
+    ) -> HubSession:
         if authorization is None:
             session = read_session(hub_auth, request, path)
             if session is not None:
-                user, payload = session
+                authenticated, payload = session
                 request.state.pawapp_session = payload
-                return user
+                return authenticated
         # Match decoding by the Runtime ASGI server and file preview router.
         normalized_path = unquote(unquote(path)).replace("\\", "/")
         # Native file previews cannot attach an Authorization header.
@@ -366,7 +413,21 @@ def create_hub_app(  # pylint: disable=too-many-statements
         ):
             token = request.query_params.get("token", "")
             authorization = f"Bearer {token}"
-        return require_user(authorization)
+        return require_session(authorization)
+
+    async def wait_for_directory_session_end(session: HubSession) -> int:
+        """Watch directory access for an already connected client."""
+        current = session
+        while current.directory_checked_until is not None:
+            await asyncio.sleep(max(0, current.directory_checked_until - time.monotonic()))
+            try:
+                refreshed = await run_in_threadpool(hub_auth.refresh_session, current)
+            except (DirectoryUnavailable, HubDatabaseBusyError):
+                return 1013
+            if refreshed is None:
+                break
+            current = refreshed
+        return 4401
 
     def require_admin(user: HubUser = Depends(require_user)) -> HubUser:
         if not user.is_admin:
@@ -375,6 +436,12 @@ def create_hub_app(  # pylint: disable=too-many-statements
                 detail="Administrator permission required",
             )
         return user
+
+    def require_local_accounts() -> None:
+        try:
+            hub_auth.require_local_accounts()
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
 
     def require_auth_access(request: Request, action: str) -> str:
         client_ip = access_security.client_ip(request)
@@ -442,6 +509,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
         outcome: str,
         user: HubUser | None = None,
         reason: str | None = None,
+        requested_auth_source: HubAuthSource | None = None,
     ) -> None:
         """Persist one authentication attempt on a best-effort basis.
 
@@ -451,6 +519,11 @@ def create_hub_app(  # pylint: disable=too-many-statements
         real rejection status of a failed attempt, so store failures are
         logged instead of propagated.
         """
+        detail = {"reason": reason} if reason else {}
+        if user is not None:
+            detail["auth_source"] = user.auth_source
+        elif requested_auth_source is not None:
+            detail["requested_auth_source"] = requested_auth_source
         try:
             await run_in_threadpool(
                 operations.record,
@@ -461,7 +534,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
                 action=action,
                 resource_type="user",
                 resource_id=(user.user_id if user is not None else username),
-                detail={"reason": reason} if reason else None,
+                detail=detail or None,
                 outcome=outcome,
                 remote_address=remote_address,
             )
@@ -584,6 +657,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
             hub_auth,
             require_user,
             require_admin,
+            require_local_accounts,
             record_audit,
         ),
     )
@@ -666,6 +740,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
         body: CredentialsBody,
         request: Request,
     ) -> dict[str, object]:
+        require_local_accounts()
         client_ip = require_auth_access(request, "registration")
         access_security.record_attempt("registration", client_ip)
         try:
@@ -737,7 +812,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
 
     @app.post("/api/auth/login")
     async def login(
-        body: CredentialsBody,
+        body: LoginBody,
         request: Request,
     ) -> dict[str, object]:
         client_ip = require_auth_access(request, "login")
@@ -746,7 +821,27 @@ def create_hub_app(  # pylint: disable=too-many-statements
                 hub_auth.authenticate,
                 body.username,
                 body.password,
+                auth_source=body.auth_source,
             )
+        except DirectoryUnavailable as exc:
+            await record_auth_event(
+                "auth.login",
+                body.username,
+                client_ip,
+                outcome="failure",
+                requested_auth_source=body.auth_source,
+                reason="directory_unavailable",
+            )
+            raise HTTPException(
+                status_code=503,
+                detail="Active Directory is unavailable.",
+            ) from exc
+        except HubDatabaseBusyError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=str(exc),
+                headers={"Retry-After": "1"},
+            ) from exc
         except PermissionError as exc:
             access_security.record_attempt("login", client_ip)
             await record_auth_event(
@@ -754,9 +849,13 @@ def create_hub_app(  # pylint: disable=too-many-statements
                 body.username,
                 client_ip,
                 outcome="failure",
+                requested_auth_source=body.auth_source,
                 reason=str(exc),
             )
-            raise HTTPException(status_code=401, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid username or password.",
+            ) from exc
         access_security.clear("login", client_ip)
         await record_auth_event(
             "auth.login",
@@ -792,6 +891,9 @@ def create_hub_app(  # pylint: disable=too-many-statements
         body: PasswordChangeBody,
         user: HubUser = Depends(require_user),
     ) -> dict[str, object]:
+        require_local_accounts()
+        if user.auth_source == "ad":
+            raise HTTPException(409, "Change your password in Active Directory.")
         updated = await run_in_threadpool(
             hub_auth.change_password,
             user.user_id,
@@ -867,6 +969,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
         body: AdminUserCreateBody,
         admin: HubUser = Depends(require_admin),
     ) -> dict[str, object]:
+        require_local_accounts()
         try:
             user = await run_in_threadpool(
                 hub_auth.create_user,
@@ -881,7 +984,11 @@ def create_hub_app(  # pylint: disable=too-many-statements
             "user.create",
             "user",
             user.user_id,
-            {"role": user.role, "username": user.username},
+            {
+                "role": user.role,
+                "username": user.username,
+                "auth_source": user.auth_source,
+            },
         )
         return user.to_dict()
 
@@ -891,6 +998,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
         body: AdminUserPatchBody,
         admin: HubUser = Depends(require_admin),
     ) -> dict[str, object]:
+        require_local_accounts()
         try:
             user = await run_in_threadpool(
                 hub_auth.update_user,
@@ -945,6 +1053,18 @@ def create_hub_app(  # pylint: disable=too-many-statements
                 status_code=422,
                 detail="Public Hub binding requires public_base_url",
             )
+        if hub_auth.directory_managed:
+            current, _, _ = await run_in_threadpool(config_store.snapshot)
+            requested = body.config.control_plane
+            stored = current.control_plane
+            if (
+                requested.registration.mode is not None
+                and requested.registration.mode != stored.registration.mode
+            ) or (
+                requested.security.registration_rate_limit
+                != stored.security.registration_rate_limit
+            ):
+                require_local_accounts()
         try:
             config, revision, updated_at = await run_in_threadpool(
                 config_store.update,
@@ -1160,8 +1280,9 @@ def create_hub_app(  # pylint: disable=too-many-statements
         state: RuntimeState | None = Query(default=None),
         provisioner: str | None = Query(default=None, max_length=64),
         owner: str | None = Query(default=None, max_length=128),
+        owner_id: str | None = Query(default=None, max_length=64),
     ) -> dict[str, object]:
-        owner_user_id = None if user.is_admin else user.user_id
+        owner_user_id = owner_id if user.is_admin else user.user_id
         records, total = await run_in_threadpool(
             runtime_service.list_page,
             page=page,
@@ -1546,9 +1667,10 @@ def create_hub_app(  # pylint: disable=too-many-statements
     async def prepare_pawapp_session(
         app_id: str,
         request: Request,
-        user: HubUser = Depends(require_user),
+        session: HubSession = Depends(require_session),
     ) -> Response:
         validate_app_id(app_id)
+        user = session.user
         record = await ensure_personal_runtime(user)
         internal_token = await run_in_threadpool(
             credential_vault.get_runtime_secret,
@@ -1581,7 +1703,11 @@ def create_hub_app(  # pylint: disable=too-many-statements
             )
         if upstream.json().get("id") != app_id:
             raise HTTPException(status_code=502, detail="Invalid PawApp")
-        response = JSONResponse({"expires_in": SESSION_SECONDS})
+        expires_in = SESSION_SECONDS
+        parent_expires_at = session.directory_expires_at
+        if parent_expires_at is not None:
+            expires_in = min(expires_in, parent_expires_at - int(time.time()))
+        response = JSONResponse({"expires_in": expires_in})
         issue_session(
             hub_auth,
             user,
@@ -1590,6 +1716,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
             response,
             secure=request.url.scheme == "https",
             prefixes=upstream.json().get("browser_prefixes", []),
+            parent_expires_at=parent_expires_at,
         )
         return response
 
@@ -1608,7 +1735,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
     async def personal_runtime_proxy(
         path: str,
         request: Request,
-        user: HubUser = Depends(require_personal_runtime_user),
+        session: HubSession = Depends(require_personal_runtime_session),
     ) -> Response:
         if path.startswith("remote-access/"):
             raise HTTPException(
@@ -1616,7 +1743,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
                 detail="Unknown Hub operation",
             )
         require_model_route(path, request.method)
-        record = await ensure_personal_runtime(user)
+        record = await ensure_personal_runtime(session.user)
         require_session_runtime(request, record)
         target = runtime_url(
             record,
@@ -1667,14 +1794,9 @@ def create_hub_app(  # pylint: disable=too-many-statements
             if name.lower() not in excluded_request_headers
         }
         headers["X-QwenPaw-Runtime-Token"] = internal_token
-        session = getattr(request.state, "pawapp_session", None)
-        headers.update(
-            (
-                {PAWAPP_SCOPE_HEADER: quote(str(session["app"]), safe="")}
-                if session is not None
-                else {}
-            ),
-        )
+        app_session = getattr(request.state, "pawapp_session", None)
+        if app_session is not None:
+            headers[PAWAPP_SCOPE_HEADER] = quote(str(app_session["app"]), safe="")
         callback_route = oauth_callback_route(request.method, path)
         if callback_route:
             public_base_url = (
@@ -1691,6 +1813,15 @@ def create_hub_app(  # pylint: disable=too-many-statements
             write=proxy_config.request_idle_timeout_seconds,
             pool=proxy_config.connect_timeout_seconds,
         )
+        loop = asyncio.get_running_loop()
+        expires_at = session.directory_expires_at
+        deadline = None
+        if expires_at is not None:
+            remaining = expires_at - time.time()
+            if remaining <= 0:
+                raise HTTPException(status_code=401, detail="Not authenticated")
+            deadline = loop.time() + remaining
+        session_timeout = asyncio.timeout_at(deadline)
         client = httpx.AsyncClient(
             timeout=timeout,
             transport=proxy_transport,
@@ -1710,12 +1841,13 @@ def create_hub_app(  # pylint: disable=too-many-statements
                     completion_event=request_complete,
                 ),
             )
-            upstream = await send_with_response_header_timeout(
-                client,
-                upstream_request,
-                request_complete=request_complete,
-                timeout_seconds=(proxy_config.response_header_timeout_seconds),
-            )
+            async with session_timeout:
+                upstream = await send_with_response_header_timeout(
+                    client,
+                    upstream_request,
+                    request_complete=request_complete,
+                    timeout_seconds=(proxy_config.response_header_timeout_seconds),
+                )
         except ClientDisconnect:
             await client.aclose()
             # The caller is gone; end the proxy without an ASGI error.
@@ -1737,6 +1869,10 @@ def create_hub_app(  # pylint: disable=too-many-statements
             ) from exc
         except TimeoutError as exc:
             await client.aclose()
+            if session_timeout.expired():
+                raise HTTPException(
+                    status_code=401, detail="Not authenticated",
+                ) from exc
             raise HTTPException(
                 status_code=504,
                 detail="Personal runtime response headers timed out",
@@ -1777,9 +1913,25 @@ def create_hub_app(  # pylint: disable=too-many-statements
         response_headers["cache-control"] = "private, no-store"
 
         async def stream_upstream() -> AsyncIterator[bytes]:
+            body = upstream.aiter_raw()
             try:
-                async for chunk in upstream.aiter_raw():
-                    yield chunk
+                # Let length-delimited downloads finish as a complete HTTP
+                # representation. Unbounded streams end with the AD grant.
+                if deadline is None or "content-length" in response_headers:
+                    async for chunk in body:
+                        yield chunk
+                    return
+                async with aclosing(
+                    stream_until_session_end(
+                        body,
+                        deadline=deadline,
+                        wait_for_end=(
+                            lambda: wait_for_directory_session_end(session)
+                        ) if session.directory_checked_until is not None else None,
+                    ),
+                ) as stream:
+                    async for chunk in stream:
+                        yield chunk
             finally:
                 await upstream.aclose()
                 await client.aclose()
@@ -1805,12 +1957,16 @@ def create_hub_app(  # pylint: disable=too-many-statements
         if not token:
             await websocket.close(code=4401)
             return
-        user = await run_in_threadpool(hub_auth.verify_token, token)
-        if user is None:
+        try:
+            session = await run_in_threadpool(hub_auth.verify_session, token)
+        except (DirectoryUnavailable, HubDatabaseBusyError):
+            await websocket.close(code=1013)
+            return
+        if session is None:
             await websocket.close(code=4401)
             return
         try:
-            record = await ensure_personal_runtime(user)
+            record = await ensure_personal_runtime(session.user)
             target = runtime_url(
                 record,
                 scheme="ws",
@@ -1834,6 +1990,10 @@ def create_hub_app(  # pylint: disable=too-many-statements
                     "X-QwenPaw-Runtime-Token": internal_token,
                 },
                 max_size=(proxy_config.websocket_max_message_size_bytes),
+                expires_at=session.directory_expires_at,
+                wait_for_end=(
+                    lambda: wait_for_directory_session_end(session)
+                ) if session.directory_checked_until is not None else None,
             )
         except Exception:  # pylint: disable=broad-exception-caught
             logging.exception("Personal runtime WebSocket proxy failed")
@@ -1927,7 +2087,7 @@ def run_hub_app(
     if public_bind and not force_public:
         raise ValueError(
             "QwenPaw Hub refuses a non-loopback host by default. "
-            "Use --force-public after initializing an administrator.",
+            "Use --force-public after configuring administrator access.",
         )
     root_dir = get_hub_root()
     hub_config = HubConfigStore(
@@ -1940,7 +2100,9 @@ def run_hub_app(
             root_dir / "secrets" / ".vault_key",
         )
         hub_auth = HubAuthService(database_path, credential_vault)
-        if not hub_auth.has_enabled_admin():
+        if hub_auth.directory_managed:
+            ActiveDirectory.validate_public_configuration()
+        elif not hub_auth.has_enabled_admin():
             raise ValueError(
                 "Public Hub binding requires an initialized, enabled "
                 "administrator. Start on loopback first and create the "

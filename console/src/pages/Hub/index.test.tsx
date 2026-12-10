@@ -86,6 +86,7 @@ vi.mock("../../api/modules/hub", async () => {
       updateSettings: vi.fn(),
       listRuntimes: vi.fn(),
       listUsers: vi.fn(),
+      createUser: vi.fn(),
       listCredentials: vi.fn(),
       listAuditEvents: vi.fn(),
       startRuntime: vi.fn(),
@@ -119,6 +120,80 @@ describe("HubPage", () => {
     vi.mocked(hubApi.listDockerImagePulls).mockResolvedValue([]);
     vi.mocked(hubApi.listCredentials).mockResolvedValue(page());
     vi.mocked(hubApi.listAuditEvents).mockResolvedValue(page());
+  });
+
+  it("still creates a local user in a local Hub", async () => {
+    const operator = userEvent.setup();
+    vi.mocked(hubApi.createUser).mockResolvedValue(hubUser());
+    renderHubPage();
+    await operator.click(await screen.findByText("hub.navigation.users"));
+    await operator.click(
+      await screen.findByRole("button", {
+        name: "hub.governance.users.create",
+      }),
+    );
+    const dialog = within(await screen.findByRole("dialog"));
+    await operator.type(
+      dialog.getByLabelText("hub.userForm.username"),
+      "member",
+    );
+    await operator.type(
+      dialog.getByLabelText("hub.userForm.temporaryPassword"),
+      "temp-password",
+    );
+    await operator.click(
+      dialog.getByRole("button", { name: "hub.userForm.submit" }),
+    );
+    await waitFor(() =>
+      expect(hubApi.createUser).toHaveBeenCalledWith({
+        username: "member",
+        role: "user",
+        password: "temp-password",
+      }),
+    );
+  });
+
+  it("shows AD members and their resources without account management", async () => {
+    const operator = userEvent.setup();
+    vi.mocked(hubApi.me).mockResolvedValue(hubUser({ auth_source: "ad" }));
+    vi.mocked(hubApi.listUsers).mockResolvedValue(
+      page([
+        hubUser({
+          user_id: "directory-member-id",
+          username: "member@example.test",
+          auth_source: "ad",
+          role: "user",
+        }),
+      ]),
+    );
+    renderHubPage();
+    await operator.click(
+      await screen.findByRole("button", {
+        name: "hub.governance.users.members",
+      }),
+    );
+    expect(
+      screen.queryByText("hub.governance.users.create"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("hub.governance.invitations.navigation"),
+    ).not.toBeInTheDocument();
+    await operator.click(await screen.findByText("member@example.test"));
+    expect(hubApi.listRuntimes).toHaveBeenCalledWith({
+      owner_id: "directory-member-id",
+      page: 1,
+      pageSize: 100,
+    });
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(
+      dialog.getByRole("tab", { name: "hub.governance.users.usageBudget" }),
+    ).toBeInTheDocument();
+    expect(
+      dialog.getByRole("tab", { name: "hub.governance.users.modelAccess" }),
+    ).toBeInTheDocument();
+    expect(
+      dialog.queryByRole("tab", { name: "hub.governance.users.account" }),
+    ).not.toBeInTheDocument();
   });
 
   describe("logout navigation", () => {

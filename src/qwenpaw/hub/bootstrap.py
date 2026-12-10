@@ -35,7 +35,9 @@ def _auth_service() -> HubAuthService:
 
 def ensure_admin_initialization_available() -> None:
     """Reject local initialization before requesting a password."""
-    if _auth_service().user_count() > 0:
+    auth = _auth_service()
+    auth.require_local_accounts()
+    if auth.user_count() > 0:
         raise PermissionError("Hub is already initialized.")
 
 

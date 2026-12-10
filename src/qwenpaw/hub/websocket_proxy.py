@@ -4,7 +4,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+import time
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
 
 from fastapi import WebSocket, WebSocketDisconnect
@@ -72,8 +73,13 @@ async def relay_websocket(
     *,
     headers: Mapping[str, str],
     max_size: int,
+    expires_at: int | None = None,
+    wait_for_end: Callable[[], Awaitable[int]] | None = None,
 ) -> None:
-    """Relay text, binary, and close frames until either peer disconnects."""
+    """Relay frames until either peer disconnects or the session expires."""
+    if expires_at is not None and expires_at <= time.time():
+        await client.close(code=4401, reason="Session expired")
+        return
     requested_protocols = [
         value.strip()
         for value in client.headers.get("sec-websocket-protocol", "").split(
@@ -89,16 +95,34 @@ async def relay_websocket(
         max_size=max_size,
     ) as upstream:
         await client.accept(subprotocol=upstream.subprotocol)
-        tasks = {
+        remaining = expires_at - time.time() if expires_at is not None else None
+        if remaining is not None and remaining <= 0:
+            await client.close(code=4401, reason="Session expired")
+            return
+        tasks: set[asyncio.Future[None] | asyncio.Future[int]] = {
             asyncio.create_task(_client_to_upstream(client, upstream)),
             asyncio.create_task(_upstream_to_client(client, upstream)),
         }
-        done, pending = await asyncio.wait(
-            tasks,
-            return_when=asyncio.FIRST_COMPLETED,
-        )
-        for task in pending:
-            task.cancel()
-        await asyncio.gather(*pending, return_exceptions=True)
+        watch = asyncio.ensure_future(wait_for_end()) if wait_for_end else None
+        if watch is not None:
+            tasks.add(watch)
+        try:
+            done, _ = await asyncio.wait(
+                tasks,
+                timeout=remaining,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        if not done:
+            with suppress(RuntimeError):
+                await client.close(code=4401, reason="Session expired")
+        if watch is not None and watch in done:
+            with suppress(RuntimeError):
+                await client.close(code=watch.result())
+            return
         for task in done:
             task.result()

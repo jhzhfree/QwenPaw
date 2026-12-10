@@ -56,6 +56,7 @@ type Props = {
 export default function UserManagement(props: Props) {
   const { t, i18n } = useTranslation();
   const { message } = App.useApp();
+  const directoryManaged = props.me.auth_source === "ad";
   const [report, setReport] = useState<UsageReport>();
   const [error, setError] = useState("");
   const [selected, setSelected] = useState<string>();
@@ -95,7 +96,7 @@ export default function UserManagement(props: Props) {
     try {
       const [m, r] = await Promise.all([
         request<ManagedModel[]>("admin/models"),
-        hubApi.listRuntimes({ owner: u.username, page: 1, pageSize: 100 }),
+        hubApi.listRuntimes({ owner_id: u.user_id, page: 1, pageSize: 100 }),
       ]);
       setModels(m);
       setRuntime(r.items);
@@ -161,10 +162,16 @@ export default function UserManagement(props: Props) {
     <section className={styles.panel}>
       <div className={styles.heading}>
         <div>
-          <h1>{t("hub.navigation.users")}</h1>
-          <p>{t("hub.governance.users.description")}</p>
+          <h1>
+            {t(
+              directoryManaged
+                ? "hub.governance.users.members"
+                : "hub.navigation.users",
+            )}
+          </h1>
+          {!directoryManaged && <p>{t("hub.governance.users.description")}</p>}
         </div>
-        {tab === "members" && (
+        {!directoryManaged && tab === "members" && (
           <Button
             type="primary"
             icon={<UserPlus size={15} />}
@@ -205,19 +212,21 @@ export default function UserManagement(props: Props) {
                         },
                       ]}
                     />
-                    <Select
-                      allowClear
-                      placeholder={t("hub.table.allStates")}
-                      value={props.state}
-                      onChange={props.onState}
-                      options={[
-                        { value: "active", label: t("hub.userStates.active") },
-                        {
-                          value: "disabled",
-                          label: t("common.disabled"),
-                        },
-                      ]}
-                    />
+                    {!directoryManaged && (
+                      <Select
+                        allowClear
+                        placeholder={t("hub.table.allStates")}
+                        value={props.state}
+                        onChange={props.onState}
+                        options={[
+                          {
+                            value: "active",
+                            label: t("hub.userStates.active"),
+                          },
+                          { value: "disabled", label: t("common.disabled") },
+                        ]}
+                      />
+                    )}
                   </div>
                   {error && (
                     <div role="alert" className={styles.notice}>
@@ -228,7 +237,13 @@ export default function UserManagement(props: Props) {
                   <div className={styles.userList}>
                     <div className={styles.userHead}>
                       <span>{t("hub.table.user")}</span>
-                      <span>{t("hub.governance.users.status")}</span>
+                      <span>
+                        {t(
+                          directoryManaged
+                            ? "hub.governance.users.instances"
+                            : "hub.governance.users.status",
+                        )}
+                      </span>
                       <span>{t("hub.governance.users.monthlyUsage")}</span>
                       <span>{t("hub.governance.users.monthlyLimit")}</span>
                       <span />
@@ -249,6 +264,9 @@ export default function UserManagement(props: Props) {
                             </span>
                             <span>
                               <strong>{u.username}</strong>
+                              {!directoryManaged && u.auth_source === "ad" && (
+                                <Tag>Active Directory</Tag>
+                              )}
                               <small>
                                 {u.role === "admin"
                                   ? t("hub.roles.admin")
@@ -260,14 +278,16 @@ export default function UserManagement(props: Props) {
                             </span>
                           </span>
                           <span>
-                            <Tag
-                              bordered={false}
-                              color={u.disabled ? "default" : "success"}
-                            >
-                              {u.disabled
-                                ? t("common.disabled")
-                                : t("hub.userStates.active")}
-                            </Tag>
+                            {!directoryManaged && (
+                              <Tag
+                                bordered={false}
+                                color={u.disabled ? "default" : "success"}
+                              >
+                                {u.disabled
+                                  ? t("common.disabled")
+                                  : t("hub.userStates.active")}
+                              </Tag>
+                            )}
                             <small className={styles.runtimeState}>
                               {m?.runtime_states?.length
                                 ? m.runtime_states.some(
@@ -332,11 +352,15 @@ export default function UserManagement(props: Props) {
               </>
             ),
           },
-          {
-            key: "invitations",
-            label: t("hub.governance.invitations.navigation"),
-            children: <Invitations />,
-          },
+          ...(!directoryManaged
+            ? [
+                {
+                  key: "invitations",
+                  label: t("hub.governance.invitations.navigation"),
+                  children: <Invitations />,
+                },
+              ]
+            : []),
         ]}
       />
       <Modal
@@ -449,38 +473,46 @@ export default function UserManagement(props: Props) {
               },
               {
                 key: "account",
-                label: t("hub.governance.users.account"),
+                label: t(
+                  directoryManaged
+                    ? "hub.governance.users.instances"
+                    : "hub.governance.users.account",
+                ),
                 children: (
                   <div className={styles.panel}>
-                    <div className={styles.card}>
-                      <h3>{t("hub.governance.users.accountSettings")}</h3>
-                      <div className={styles.field}>
-                        <label>{t("hub.table.role")}</label>
-                        <Select
-                          value={user.role}
-                          disabled={user.user_id === props.me.user_id}
-                          onChange={(role) => props.onUpdate(user, { role })}
-                          options={[
-                            { value: "admin", label: t("hub.roles.admin") },
-                            {
-                              value: "user",
-                              label: t("hub.governance.users.member"),
-                            },
-                          ]}
-                        />
+                    {!directoryManaged && (
+                      <div className={styles.card}>
+                        <h3>{t("hub.governance.users.accountSettings")}</h3>
+                        <div className={styles.field}>
+                          <label>{t("hub.table.role")}</label>
+                          <Select
+                            value={user.role}
+                            disabled={user.user_id === props.me.user_id}
+                            onChange={(role) => props.onUpdate(user, { role })}
+                            options={[
+                              { value: "admin", label: t("hub.roles.admin") },
+                              {
+                                value: "user",
+                                label: t("hub.governance.users.member"),
+                              },
+                            ]}
+                          />
+                        </div>
+                        <div className={styles.accessRow}>
+                          <span>{t("hub.governance.users.enabled")}</span>
+                          <Switch
+                            checked={!user.disabled}
+                            disabled={user.user_id === props.me.user_id}
+                            onChange={(v) =>
+                              props.onUpdate(user, { disabled: !v })
+                            }
+                          />
+                        </div>
+                        {user.auth_source !== "ad" && (
+                          <PasswordReset user={user} />
+                        )}
                       </div>
-                      <div className={styles.accessRow}>
-                        <span>{t("hub.governance.users.enabled")}</span>
-                        <Switch
-                          checked={!user.disabled}
-                          disabled={user.user_id === props.me.user_id}
-                          onChange={(v) =>
-                            props.onUpdate(user, { disabled: !v })
-                          }
-                        />
-                      </div>
-                      <PasswordReset user={user} />
-                    </div>
+                    )}
                     <div className={styles.card}>
                       <h3>{t("hub.governance.users.instances")}</h3>
                       {runtime.map((r) => (

@@ -508,14 +508,16 @@ export default function SidebarSettingsPanel({
       {authEnabled && (
         <>
           <div className={styles.divider} />
-          <button
-            type="button"
-            className={styles.menuItem}
-            onClick={() => onOpenAccount && finishAction(onOpenAccount)}
-          >
-            <UserRound size={16} />
-            <span>{t("account.title", "Account")}</span>
-          </button>
+          {onOpenAccount && (
+            <button
+              type="button"
+              className={styles.menuItem}
+              onClick={() => finishAction(onOpenAccount)}
+            >
+              <UserRound size={16} />
+              <span>{t("account.title", "Account")}</span>
+            </button>
+          )}
           <button
             type="button"
             className={`${styles.menuItem} ${styles.dangerItem}`}

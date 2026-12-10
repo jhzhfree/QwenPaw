@@ -155,6 +155,54 @@ def test_unpublished_legacy_schema_is_rejected_without_rewriting(
     assert row == ("one", "local")
 
 
+def test_migrate_usernames_preserves_existing_ids_and_references(tmp_path):
+    database = tmp_path / "control.db"
+    with connect_hub_database(database) as connection:
+        legacy_schema = database_module._SCHEMA_SQL.replace(
+            "username TEXT NOT NULL COLLATE NOCASE",
+            "username TEXT NOT NULL UNIQUE COLLATE NOCASE",
+        )
+        connection.executescript(legacy_schema)
+        connection.execute(
+            "INSERT INTO hub_schema VALUES ('schema_generation', 'hub-v1')",
+        )
+        insert = (
+            "INSERT INTO hub_users (user_id, username, password_hash, "
+            "password_salt, role, profile_json, preferences_json, "
+            "metadata_json, created_at, updated_at) "
+            "VALUES (?, 'member@example.test', ?, '', 'user', "
+            "'{\"workspace_dir\":\"private\"}', '{}', '{}', 'now', 'now')"
+        )
+        connection.execute(insert, ("legacy-ad", ""))
+        connection.execute(
+            "INSERT INTO hub_ad_identities VALUES ('legacy-ad', 'guid')",
+        )
+        previous = tuple(
+            connection.execute("SELECT * FROM hub_users").fetchone(),
+        )
+
+    initialize_hub_database(database)
+    initialize_hub_database(database)
+
+    with connect_hub_database(database) as connection:
+        users = connection.execute("SELECT * FROM hub_users").fetchone()
+        identities = connection.execute(
+            "SELECT * FROM hub_ad_identities",
+        ).fetchone()
+        assert tuple(users) == previous
+        assert tuple(identities) == ("legacy-ad", "guid")
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+        connection.execute(insert, ("local", "password-hash"))
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(insert, ("duplicate-local", "another-hash"))
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(insert, ("duplicate-active-ad", ""))
+        connection.execute(
+            "UPDATE hub_users SET disabled = 1 WHERE user_id = 'legacy-ad'",
+        )
+        connection.execute(insert, ("new-ad", ""))
+
+
 def test_runtime_revision_rejects_lost_updates(tmp_path: Path) -> None:
     registry = RuntimeRegistry(tmp_path / "control.db")
     record = registry.create(runtime_record(tmp_path, port=8001))

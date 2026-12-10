@@ -1254,6 +1254,11 @@
   },
   "login": {
     "title": "Đăng nhập",
+    "authSource": "Phương thức đăng nhập",
+    "localAccount": "Tài khoản cục bộ",
+    "domainAccount": "Tài khoản miền AD",
+    "domainUsername": "Tài khoản miền (ten@example.com)",
+    "domainPassword": "Mật khẩu miền",
     "description": "Nhập mật khẩu để truy cập QwenPaw Console.",
     "passwordLabel": "Mật khẩu",
     "passwordPlaceholder": "Nhập mật khẩu",

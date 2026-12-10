@@ -14,7 +14,7 @@ import threading
 import time
 from types import SimpleNamespace
 from urllib.parse import urlsplit
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import uuid
 
 import httpx
@@ -26,6 +26,7 @@ from starlette.websockets import WebSocketDisconnect
 from websockets.sync.server import ServerConnection, serve
 
 from qwenpaw.__version__ import __version__
+from qwenpaw.hub.ad_auth import DirectoryIdentity, DirectoryUnavailable
 from qwenpaw.hub.auth import HubAuthService, HubUser
 from qwenpaw.app.routers import files
 from qwenpaw.hub.config import (
@@ -165,6 +166,36 @@ def _register(client: TestClient, username: str) -> str:
     return str(response.json()["token"])
 
 
+def _ad_session(client, monkeypatch, identity: DirectoryIdentity) -> str:
+    monkeypatch.setenv("QWENPAW_HUB_AD_URL", "ldaps://dc.example.test")
+    with patch(
+        "qwenpaw.hub.auth.ActiveDirectory.authenticate",
+        return_value=identity,
+    ):
+        response = client.post(
+            "/api/auth/login",
+            json={"username": identity.upn, "password": "password"},
+        )
+    assert response.status_code == 200
+    return str(response.json()["token"])
+
+
+def _short_ad_session(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> str:
+    monkeypatch.setattr("qwenpaw.hub.auth._AD_TOKEN_TTL_SECONDS", 2)
+    return _ad_session(
+        client, monkeypatch, DirectoryIdentity(uuid.uuid4(), "member@example.test", False),
+    )
+
+
+def _ad_session_with_reader(client, monkeypatch, *, interval=0.25):
+    identity = DirectoryIdentity(uuid.uuid4(), "member@example.test", False)
+    lookup = Mock(return_value=identity)
+    monkeypatch.setenv("QWENPAW_HUB_AD_READER_UPN", "reader@example.test")
+    monkeypatch.setattr("qwenpaw.hub.auth._AD_SESSION_RECHECK_SECONDS", interval)
+    monkeypatch.setattr("qwenpaw.hub.auth.ActiveDirectory.lookup_identity", lookup)
+    return _ad_session(client, monkeypatch, identity), lookup
+
+
 def _create_user(client: TestClient, username: str) -> tuple[HubUser, str]:
     auth = client.app.state.auth_service
     user = auth.create_user(
@@ -229,8 +260,11 @@ def test_websocket_proxy_requires_hub_authentication(tmp_path: Path) -> None:
     assert caught.value.code == 4401
 
 
+@pytest.mark.parametrize("access", ["local", "expired", "revoked"])
 def test_websocket_proxy_relays_real_text_and_binary_frames(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    access: str,
 ) -> None:
     upstream_path = ""
     upstream_headers: dict[str, str] = {}
@@ -239,8 +273,13 @@ def test_websocket_proxy_relays_real_text_and_binary_frames(
         nonlocal upstream_path
         upstream_path = connection.request.path
         upstream_headers.update(connection.request.headers)
-        for message in connection:
-            connection.send(message)
+        watchdog = threading.Timer(5, connection.close)
+        watchdog.start()
+        try:
+            for message in connection:
+                connection.send(message)
+        finally:
+            watchdog.cancel()
 
     with serve(echo, "127.0.0.1", 0) as server:
         port = int(server.socket.getsockname()[1])
@@ -248,7 +287,12 @@ def test_websocket_proxy_relays_real_text_and_binary_frames(
         thread.start()
         try:
             with _client(tmp_path, runtime_port=port) as client:
-                token = _register(client, "owner")
+                if access == "local":
+                    token = _register(client, "owner")
+                elif access == "expired":
+                    token = _short_ad_session(client, monkeypatch)
+                else:
+                    token, lookup = _ad_session_with_reader(client, monkeypatch)
                 with client.websocket_connect(
                     "/api/ws/echo?mode=test",
                     headers=_headers(token),
@@ -257,6 +301,14 @@ def test_websocket_proxy_relays_real_text_and_binary_frames(
                     assert websocket.receive_text() == "hello"
                     websocket.send_bytes(b"binary")
                     assert websocket.receive_bytes() == b"binary"
+                    if access == "revoked":
+                        lookup.return_value = None
+                    if access != "local":
+                        with pytest.raises(WebSocketDisconnect) as caught:
+                            websocket.receive_text()
+                        assert caught.value.code == 4401
+                if access == "revoked":
+                    assert client.get("/api/hub/me", headers=_headers(token)).status_code == 401
         finally:
             server.shutdown()
             thread.join(timeout=2)
@@ -453,21 +505,30 @@ def test_public_bind_requires_initialized_admin(
         )
 
 
-def test_public_bind_starts_after_admin_initialization(
+@pytest.mark.parametrize("directory_managed", [False, True])
+def test_public_bind_starts_with_configured_administrator_access(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    directory_managed: bool,
 ) -> None:
     monkeypatch.setenv("QWENPAW_HUB_DIR", str(tmp_path))
-    database = tmp_path / "control.db"
-    vault = TenantCredentialVault(
-        database,
-        tmp_path / "secrets" / ".vault_key",
-    )
-    HubAuthService(database, vault).register("owner", "safe-password")
+    if directory_managed:
+        monkeypatch.setenv("QWENPAW_HUB_AD_URL", "ldaps://dc.example.test")
+        monkeypatch.setenv("QWENPAW_HUB_AD_BASE_DN", "DC=example,DC=test")
+        monkeypatch.setenv(
+            "QWENPAW_HUB_AD_ADMIN_GROUP_DN", "CN=Hub Admins,DC=example,DC=test",
+        )
+    else:
+        database = tmp_path / "control.db"
+        vault = TenantCredentialVault(
+            database,
+            tmp_path / "secrets" / ".vault_key",
+        )
+        HubAuthService(database, vault).register("owner", "safe-password")
     config_path = tmp_path / "hub.yaml"
     config_path.write_text(
         "version: 1\ncontrol_plane:\n"
-        "  public_base_url: http://qwenpaw.example.com",
+        "  public_base_url: https://qwenpaw.example.com",
         encoding="utf-8",
     )
 
@@ -1210,6 +1271,82 @@ def test_proxy_does_not_time_out_stream_after_response_headers(
     assert response.text == "event: complete\n\n"
 
 
+@pytest.mark.parametrize("wait_for_headers", [False, True])
+def test_proxy_stops_ad_requests_at_session_expiry(tmp_path, monkeypatch, wait_for_headers):
+    closed = False
+
+    class _DirectoryResponseStream(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield b"event: started\n\n"
+            await asyncio.sleep(3)
+            yield b"event: too-late\n\n"
+
+        async def aclose(self) -> None:
+            nonlocal closed
+            closed = True
+
+    async def proxy_handler(request: httpx.Request) -> httpx.Response:
+        await request.aread()
+        if wait_for_headers:
+            await asyncio.sleep(3)
+        return httpx.Response(
+            200,
+            stream=_DirectoryResponseStream(),
+            headers={"Content-Type": "text/event-stream"},
+        )
+
+    transport = httpx.MockTransport(proxy_handler)
+    with _client(tmp_path, transport) as client:
+        token = _short_ad_session(client, monkeypatch)
+        response = client.get("/api/runtime-events", headers=_headers(token))
+
+    if wait_for_headers:
+        assert response.status_code == 401
+    else:
+        assert response.status_code == 200
+        assert response.text == "event: started\n\n"
+        assert closed
+
+
+def test_directory_revocation_ends_open_event_stream(tmp_path, monkeypatch):
+    class _Events(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield b"event: started\n\n"
+            lookup.return_value = None
+            await asyncio.sleep(2)
+            yield b"event: after-revocation\n\n"
+
+    async def proxy_handler(request: httpx.Request) -> httpx.Response:
+        await request.aread()
+        return httpx.Response(
+            200, stream=_Events(), headers={"Content-Type": "text/event-stream"},
+        )
+
+    with _client(tmp_path, httpx.MockTransport(proxy_handler)) as client:
+        token, lookup = _ad_session_with_reader(client, monkeypatch)
+        response = client.get("/api/runtime-events", headers=_headers(token))
+        denied = client.get("/api/hub/me", headers=_headers(token))
+
+    assert response.status_code == 200
+    assert response.content == b"event: started\n\n"
+    assert denied.status_code == 401
+
+
+def test_directory_reader_outage_denies_access_without_revoking_session(tmp_path, monkeypatch):
+    monkeypatch.setattr("qwenpaw.hub.auth._AD_SESSION_RETRY_SECONDS", 0)
+    with _client(tmp_path) as client:
+        token, lookup = _ad_session_with_reader(client, monkeypatch, interval=0)
+        lookup.side_effect = DirectoryUnavailable("private endpoint details")
+        unavailable = client.get("/api/auth/verify", headers=_headers(token))
+        lookup.side_effect = None
+        recovered = client.get("/api/auth/verify", headers=_headers(token))
+
+    assert unavailable.status_code == 503
+    assert unavailable.json() == {"detail": "Active Directory is unavailable."}
+    assert unavailable.headers["Retry-After"] == "2"
+    assert recovered.status_code == 200
+
+
 def test_deleted_personal_runtime_is_recreated_on_next_proxy(
     tmp_path: Path,
 ) -> None:
@@ -1524,11 +1661,20 @@ def test_hub_lists_use_server_side_pagination_and_filters(
             "/api/hub/runtimes?owner=owner",
             headers=_headers(token),
         )
+        exact_owner = client.get(
+            "/api/hub/runtimes",
+            params={"owner_id": filtered.json()["items"][0]["owner_user_id"]},
+            headers=_headers(token),
+        )
 
         assert username_search.status_code == 200
         assert username_search.json()["total"] == 1
         assert username_filter.status_code == 200
         assert username_filter.json()["total"] == 1
+        assert exact_owner.status_code == 200
+        assert [item["runtime_id"] for item in exact_owner.json()["items"]] == [
+            "runtime-3",
+        ]
 
 
 def test_deleted_runtime_owner_returns_no_username(tmp_path: Path) -> None:
@@ -2337,3 +2483,118 @@ def test_community_password_through_authenticated_hub(
         )
         assert denied.status_code == 401
         assert service.connect_password.await_count == 1
+
+
+def test_auth_status_disables_local_bootstrap_when_ad_is_configured(
+    hub_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert hub_client.get("/api/auth/status").json()["auth_sources"] == ["local"]
+
+    monkeypatch.setenv("QWENPAW_HUB_AD_BASE_DN", "DC=example,DC=test")
+    monkeypatch.setenv("QWENPAW_HUB_AD_URL", "ldap://dc.example.test:389")
+    status = hub_client.get("/api/auth/status")
+    assert status.json()["auth_sources"] == ["ad"]
+    assert status.json()["has_users"] is False
+    assert status.json()["bootstrap_required"] is False
+    assert status.json()["registration_enabled"] is False
+    assert "dc.example.test" not in status.text
+    assert "DC=example" not in status.text
+    assert hub_client.post(
+        "/api/auth/register",
+        json={"username": "owner", "password": "safe-password"},
+    ).status_code == 403
+
+
+def test_hub_login_validation_does_not_return_password(
+    hub_client: TestClient,
+) -> None:
+    password = "test-value-for-credential-redaction"
+    response = hub_client.post("/api/auth/login", json={"password": password})
+    assert response.status_code == 422
+    assert password not in response.text
+
+
+def test_ad_login_creates_identity_and_account_mutations_return_forbidden(
+    admin_client, monkeypatch,
+):
+    client, local_token = admin_client
+    monkeypatch.setenv("QWENPAW_HUB_AD_URL", "ldaps://dc.example.test")
+    credentials = {
+        "username": "MEMBER@example.test",
+        "password": "secret",
+        "auth_source": "ad",
+    }
+    assert client.get(
+        "/api/hub/me", headers={"Authorization": f"Bearer {local_token}"},
+    ).status_code == 401
+    assert client.post(
+        "/api/auth/login", json={**credentials, "auth_source": "local"},
+    ).status_code == 401
+    with patch(
+        "qwenpaw.hub.auth.ActiveDirectory.authenticate",
+        side_effect=DirectoryUnavailable("sensitive connection details"),
+    ):
+        unavailable = client.post("/api/auth/login", json=credentials)
+    assert unavailable.status_code == 503
+    assert unavailable.json()["detail"] == "Active Directory is unavailable."
+    member = DirectoryIdentity(uuid.uuid4(), "member@example.test", False)
+    administrator = DirectoryIdentity(uuid.uuid4(), "admin@example.test", True)
+    with patch(
+        "qwenpaw.hub.auth.ActiveDirectory.authenticate",
+        side_effect=[member, administrator],
+    ) as verify:
+        result = client.post("/api/auth/login", json=credentials)
+        assert result.status_code == 200
+        verify.assert_called_once_with(
+            credentials["username"], credentials["password"],
+        )
+        admin_login = client.post(
+            "/api/auth/login",
+            json={**credentials, "username": administrator.upn},
+        )
+        assert admin_login.status_code == 200
+    user = result.json()["user"]
+    assert user["username"] == member.upn
+    assert user["auth_source"] == "ad"
+    assert user["role"] == "user"
+    assert admin_login.json()["user"]["role"] == "admin"
+    admin_headers = {"Authorization": f"Bearer {admin_login.json()['token']}"}
+    audit = client.get(
+        "/api/hub/admin/audit?action=auth.login", headers=admin_headers,
+    ).json()["items"]
+    assert any(
+        event["detail"].get("reason") == "directory_unavailable"
+        and event["detail"].get("requested_auth_source") == "ad"
+        for event in audit
+    )
+    assert any(
+        event["detail"].get("auth_source") == "ad" for event in audit
+    )
+    member_headers = {"Authorization": f"Bearer {result.json()['token']}"}
+    assert client.get("/api/hub/me", headers=member_headers).json()[
+        "user_id"
+    ] == user["user_id"]
+    assert client.post(
+        "/api/hub/me/password", headers=member_headers,
+        json={"new_password": "replacement"},
+    ).status_code == 403
+    account = f"/api/hub/admin/users/{user['user_id']}"
+    for method, path, body in (
+        ("POST", "/api/hub/admin/users", {"username": "local", "password": "12345678"}),
+        ("PATCH", account, {"disabled": True, "role": "admin"}),
+        ("POST", f"{account}/password", {"new_password": "replacement"}),
+        ("GET", "/api/hub/admin/invite-batches", None),
+        ("POST", "/api/hub/admin/invite-batches", {"request_id": "blocked-1"}),
+        ("POST", "/api/hub/admin/invite-batches/test/revoke", None),
+    ):
+        denied = client.request(method, path, json=body, headers=admin_headers)
+        assert denied.status_code == 403, (method, path, denied.text)
+    users = client.get("/api/hub/admin/users", headers=admin_headers).json()
+    assert {item["username"] for item in users["items"]} == {member.upn, administrator.upn}
+    settings = client.get("/api/hub/admin/settings", headers=admin_headers).json()
+    settings["config"]["control_plane"]["registration"]["mode"] = "open"
+    assert client.put(
+        "/api/hub/admin/settings", headers=admin_headers,
+        json={"config": settings["config"], "revision": settings["revision"]},
+    ).status_code == 403

@@ -9,7 +9,7 @@ from urllib.parse import unquote
 
 from fastapi import HTTPException, Request, Response
 
-from .auth import HubAuthService, HubUser
+from .auth import HubAuthService, HubSession, HubUser
 from .models import RuntimeRecord
 
 SESSION_SECONDS = 900
@@ -58,25 +58,33 @@ def issue_session(
     *,
     secure: bool,
     prefixes: list[str],
+    parent_expires_at: int | None = None,
 ) -> None:
     """Bind the browser grant to an installed app and runtime generation."""
     validate_app_id(app_id)
+    now = int(time.time())
+    expires_at = now + SESSION_SECONDS
+    if parent_expires_at is not None:
+        expires_at = min(expires_at, parent_expires_at)
+    if expires_at <= now:
+        raise HTTPException(status_code=401, detail="Not authenticated")
     token = auth.sign_token_payload(
         {
             "purpose": "pawapp-read",
             "sub": user.user_id,
             "ver": user.token_version,
+            "auth_source": user.auth_source,
             "runtime": record.runtime_id,
             "created": record.created_at,
             "app": app_id,
             "prefixes": prefixes,
-            "exp": int(time.time()) + SESSION_SECONDS,
+            "exp": expires_at,
         },
     )
     response.set_cookie(
         cookie_name(app_id),
         token,
-        max_age=SESSION_SECONDS,
+        max_age=expires_at - now,
         httponly=True,
         secure=secure,
         samesite="strict",
@@ -89,7 +97,7 @@ def read_session(
     auth: HubAuthService,
     request: Request,
     path: str,
-) -> tuple[HubUser, dict[str, object]] | None:
+) -> tuple[HubSession, dict[str, object]] | None:
     """Authorize native browser reads, never mutations or bearer fallback."""
     if request.method not in {"GET", "HEAD"}:
         return None
@@ -104,9 +112,9 @@ def read_session(
             continue
         if not _allows_path(payload, path):
             continue
-        user = auth.token_user(payload)
-        if user:
-            return user, payload
+        session = auth.session_from_payload(payload)
+        if session is not None:
+            return session, payload
     return None
 
 
