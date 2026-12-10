@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import re
 import time
+from dataclasses import dataclass
 from functools import partial
 from typing import Literal
-from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, ConfigDict
@@ -21,14 +23,22 @@ from ..enterprise_chat import (
 from .ad_auth import DirectoryUnavailable
 from .auth import HubAuthService, HubDatabaseBusyError, HubSession
 from .enterprise import EnterpriseAccess, JiraQuery, KnowledgeQuery, OrderId
+from .enterprise_operations import audit_enterprise_query
 from .model_service.catalog import ModelCatalog
 from .models import RuntimeRecord
+from .operations import HubOperationsStore
 
 
 class WorkOrderQuery(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     order_id: OrderId
+
+
+@dataclass(frozen=True)
+class _AuthorizedRead:
+    session: HubSession
+    query_id: str
 
 
 def _services(access: EnterpriseAccess) -> list[str]:
@@ -40,6 +50,7 @@ def issue_enterprise_turn(
     auth: HubAuthService,
     session: HubSession,
     record: RuntimeRecord,
+    query_id: str,
 ) -> str:
     user = session.user
     return auth.sign_token_payload(
@@ -50,7 +61,7 @@ def issue_enterprise_turn(
             "ver": user.token_version,
             "runtime_id": record.runtime_id,
             "services": _services(access),
-            "jti": uuid4().hex,
+            "jti": query_id,
             "exp": min(
                 session.expires_at, int(time.time()) + TURN_TTL_SECONDS
             ),
@@ -69,6 +80,7 @@ def enterprise_chat_router(
     access: EnterpriseAccess,
     auth: HubAuthService,
     catalog: ModelCatalog,
+    operations: HubOperationsStore,
 ) -> APIRouter:
     router = APIRouter(prefix=TOOL_PATH)
 
@@ -76,7 +88,7 @@ def enterprise_chat_router(
         service: Literal["knowledge", "jira", "oa"],
         authorization: str = Header(default=""),
         turn: str = Header(default="", alias=TURN_HEADER),
-    ) -> HubSession:
+    ) -> _AuthorizedRead:
         if not authorization.startswith("Bearer ") or not turn:
             raise HTTPException(401, "Enterprise chat authentication required")
         try:
@@ -106,33 +118,75 @@ def enterprise_chat_router(
             "services", []
         ) or service not in _services(access):
             raise HTTPException(403, "Enterprise chat tool is unavailable")
-        return session
+        query_id = claims.get("jti")
+        if not isinstance(query_id, str) or not re.fullmatch(
+            r"[0-9a-f]{32}", query_id
+        ):
+            raise HTTPException(401, "Invalid enterprise query grant")
+        return _AuthorizedRead(session, query_id)
+
+    async def read(authority: _AuthorizedRead, service: str, result):
+        status = 502
+        try:
+            data = _bounded_result(await result)
+            if data.get("code") == "ASSET_UNAVAILABLE":
+                status = 403
+            elif data.get("error"):
+                status = 422
+            elif data.get("code") or not data:
+                status = 502
+            else:
+                status = 200
+            return data
+        except HTTPException as error:
+            status = error.status_code
+            raise
+        except asyncio.CancelledError:
+            status = 499
+            raise
+        finally:
+            await audit_enterprise_query(
+                operations,
+                authority.session.user,
+                authority.query_id,
+                status,
+                service=service,
+            )
 
     @router.post("/knowledge")
     async def knowledge(
         body: KnowledgeQuery,
-        session: HubSession = Depends(partial(require_turn, "knowledge")),
+        authority: _AuthorizedRead = Depends(
+            partial(require_turn, "knowledge")
+        ),
     ):
-        return _bounded_result(await access.search(session, body))
+        return await read(
+            authority, "knowledge", access.search(authority.session, body)
+        )
 
     @router.post("/jira")
     async def jira(
         body: JiraQuery,
-        session: HubSession = Depends(partial(require_turn, "jira")),
+        authority: _AuthorizedRead = Depends(partial(require_turn, "jira")),
     ):
-        return _bounded_result(await access.query_jira(session, body))
+        return await read(
+            authority, "jira", access.query_jira(authority.session, body)
+        )
 
     @router.post("/oa")
     async def oa(
         body: WorkOrderQuery,
-        session: HubSession = Depends(partial(require_turn, "oa")),
+        authority: _AuthorizedRead = Depends(partial(require_turn, "oa")),
     ):
-        result = await access.tool(
-            session,
+        return await read(
+            authority,
             "oa",
-            "get_oa_work_order",
-            {"asset_id": body.order_id},
+            access.tool(
+                authority.session,
+                "oa",
+                "get_oa_work_order",
+                {"asset_id": body.order_id},
+            ),
         )
-        return _bounded_result(result)
 
     return router

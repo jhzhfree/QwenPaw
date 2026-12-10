@@ -11,6 +11,7 @@ import os
 import re
 import ssl
 import time
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
@@ -465,6 +466,32 @@ class EnterpriseAccess:
             )
         return data
 
+    async def listed_tools(
+        self,
+        session: HubSession,
+        service: str,
+        *,
+        metadata: dict[str, Any] | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        params: dict[str, Any] = {"_meta": metadata} if metadata else {}
+        seen: set[str] = set()
+        for _ in range(10):
+            page = await self.rpc(session, service, "tools/list", None, params)
+            tools = page.get("tools")
+            if not isinstance(tools, list):
+                raise HTTPException(502, "Invalid MCP tool listing")
+            for tool in tools:
+                if isinstance(tool, dict):
+                    yield tool
+            cursor = page.get("nextCursor")
+            if cursor is None:
+                return
+            if not isinstance(cursor, str) or cursor in seen:
+                break
+            seen.add(cursor)
+            params["cursor"] = cursor
+        raise HTTPException(502, "Incomplete MCP tool discovery")
+
     async def query_jira(self, session: HubSession, query: JiraQuery):
         arguments = {"asset_id": query.project}
         if query.issue:
@@ -582,47 +609,33 @@ def enterprise_router(
 
     @router.get("/api/hub/enterprise/jira/projects")
     async def projects(session: HubSession = Depends(require_session)):
-        params: dict = {
-            "_meta": {"io.enterprisemcp/includeJiraProjectGrants": True}
-        }
         found: dict[str, set[str]] = {}
-        seen: set[str] = set()
-        for _ in range(10):
-            page = await access.rpc(
-                session, "jira", "tools/list", None, params
-            )
-            for tool in page.get("tools", []):
-                if not isinstance(tool, dict) or tool.get("name") not in {
-                    "get_jira_issue",
-                    "list_jira_issues",
-                }:
-                    continue
-                grants = tool.get("_meta", {}).get(
-                    "io.enterprisemcp/jiraProjectGrants", []
-                )
-                if isinstance(grants, list):
-                    for grant in grants:
-                        if isinstance(grant, str) and re.fullmatch(
-                            r"[A-Z][A-Z0-9_]{1,49}", grant
-                        ):
-                            found.setdefault(grant, set()).add(tool["name"])
-            cursor = page.get("nextCursor")
-            if cursor is None:
-                return [
-                    {
-                        "key": key,
-                        "query": "get_jira_issue" in grants,
-                        "recent": "list_jira_issues" in grants,
-                    }
-                    for key, grants in sorted(found.items())
-                ]
-            if not isinstance(cursor, str) or cursor in seen:
-                break
-            seen.add(cursor)
-            params["cursor"] = cursor
-        raise HTTPException(
-            status_code=502, detail="Incomplete Jira project discovery"
-        )
+        async for tool in access.listed_tools(
+            session,
+            "jira",
+            metadata={"io.enterprisemcp/includeJiraProjectGrants": True},
+        ):
+            name = tool.get("name")
+            metadata = tool.get("_meta")
+            if name not in ("get_jira_issue", "list_jira_issues") or not isinstance(
+                metadata, dict,
+            ):
+                continue
+            grants = metadata.get("io.enterprisemcp/jiraProjectGrants")
+            if isinstance(grants, list):
+                for grant in grants:
+                    if isinstance(grant, str) and re.fullmatch(
+                        r"[A-Z][A-Z0-9_]{1,49}", grant,
+                    ):
+                        found.setdefault(grant, set()).add(name)
+        return [
+            {
+                "key": key,
+                "query": "get_jira_issue" in grants,
+                "recent": "list_jira_issues" in grants,
+            }
+            for key, grants in sorted(found.items())
+        ]
 
     @router.get("/api/hub/enterprise/oa/work-orders/{order_id}")
     async def work_order(

@@ -14,6 +14,7 @@ vi.mock("../../api/modules/hub", () => ({
   hubApi: {
     enterpriseSettings: vi.fn(),
     enterpriseQuery: vi.fn(),
+    enterpriseCheck: vi.fn(),
     enterpriseWorkOrder: vi.fn(),
     enterpriseDecision: vi.fn(),
     enterpriseDecisionStatus: vi.fn(),
@@ -50,7 +51,10 @@ it("clears live queries when switching tabs and shows a fresh access denial", as
   });
   vi.mocked(hubApi.enterpriseQuery)
     .mockResolvedValueOnce({ answer: "Visible while authorized" })
-    .mockRejectedValueOnce(new Error("Access removed"));
+    .mockImplementationOnce(async (_agent, _question, _signal, onQueryId) => {
+      onQueryId("record-id-fixture");
+      throw new Error("Access removed");
+    });
   render(<EnterprisePanel revision={0} />);
   const live = await screen.findByRole("tab", {
     name: "hub.enterprise.queryTab",
@@ -71,6 +75,7 @@ it("clears live queries when switching tabs and shows a fresh access denial", as
     "buyer",
     "Read OPS-7",
     expect.any(AbortSignal),
+    expect.any(Function),
   );
   fireEvent.click(screen.getByRole("tab", { name: "hub.enterprise.oa" }));
   await waitFor(() =>
@@ -82,7 +87,36 @@ it("clears live queries when switching tabs and shows a fresh access denial", as
   );
   await run();
   await screen.findByText("Access removed");
+  await screen.findByText(/record-id-fixture/);
   expect(screen.queryByText("Visible while authorized")).toBeNull();
+});
+
+it("lets an administrator check commissioning before integrations are configured", async () => {
+  vi.mocked(hubApi.enterpriseCheck).mockResolvedValue({
+    checked_at: "2026-12-10T00:00:00Z",
+    auth_source: "ad",
+    query_enabled: false,
+    checks: {
+      directory: { status: "ready" },
+      knowledge: { status: "not_configured" },
+      jira: { status: "partial", visible_tools: ["get_jira_issue"] },
+      oa: { status: "access_denied" },
+    },
+  });
+  const view = render(
+    <EnterprisePanel revision={0} configured={false} admin />,
+  );
+  expect(hubApi.enterpriseCheck).not.toHaveBeenCalled();
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.enterprise.runCheck" }),
+  );
+  await screen.findByText("hub.enterprise.checkStatus.ready");
+  await screen.findByText("hub.enterprise.checkStatus.access_denied");
+  await screen.findByText("hub.enterprise.checkTools.get_jira_issue");
+  view.rerender(<EnterprisePanel revision={0} configured={false} />);
+  expect(
+    screen.queryByRole("button", { name: "hub.enterprise.runCheck" }),
+  ).toBeNull();
 });
 
 it("restores a saved request after reopening and enables continuation only after approval", async () => {

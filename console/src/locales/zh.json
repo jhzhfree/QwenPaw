@@ -4777,6 +4777,31 @@
       "querySubmit": "查询企业资料",
       "clearQuery": "清除问答",
       "queryAnswer": "查询结果",
+      "queryId": "查询编号",
+      "connectionCheck": "接入检查",
+      "checkHelp": "使用当前管理员身份检查目录读取账号、可见知识库及 Jira 和 OA 工具权限。",
+      "runCheck": "运行接入检查",
+      "directory": "Active Directory 读取账号",
+      "queryOn": "即时查询已开启",
+      "queryOff": "即时查询未开启",
+      "authSource": { "ad": "AD 认证", "local": "本地认证" },
+      "visibleBases_other": "可见知识库 {{count}} 个",
+      "checkStatus": {
+        "ready": "通过",
+        "partial": "部分工具可用",
+        "not_configured": "未配置",
+        "not_granted": "当前账号无可见资源",
+        "access_denied": "授权被拒绝",
+        "rate_limited": "服务限流",
+        "timeout": "检查超时",
+        "unavailable": "服务不可用"
+      },
+      "checkTools": {
+        "get_jira_issue": "查看 Jira 工单",
+        "list_jira_issues": "列出近期 Jira 工单",
+        "get_oa_work_order": "查看 OA 工单",
+        "process_oa_work_order": "提交 OA 办理申请"
+      },
       "moreIssues": "Jira 还有更多近期工单。",
       "fields": {
         "issue_key": "工单编号",
@@ -5132,7 +5157,9 @@
       "invitation.create": "创建邀请",
       "invitation.revoke": "撤销邀请",
       "budget.update": "调整 Token 额度",
-      "user.password_reset": "重置用户密码"
+      "user.password_reset": "重置用户密码",
+      "enterprise.query": "员工即时查询",
+      "enterprise.read": "企业数据读取"
     },
     "auditOutcomes": {
       "success": "成功",

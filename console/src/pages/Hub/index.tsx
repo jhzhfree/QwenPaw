@@ -593,7 +593,7 @@ export default function HubPage() {
       label: t("hub.navigation.runtimes"),
       icon: Boxes,
     },
-    ...(health?.enterprise_integrations
+    ...(health && (health.enterprise_integrations || me?.role === "admin")
       ? [
           {
             id: "enterprise" as const,
@@ -677,9 +677,15 @@ export default function HubPage() {
             {section === "overview" && overview && (
               <OverviewPanel overview={overview} onNavigate={navigate} />
             )}
-            {section === "enterprise" && health?.enterprise_integrations && (
-              <EnterprisePanel revision={enterpriseRevision} />
-            )}
+            {section === "enterprise" &&
+              health &&
+              (health.enterprise_integrations || me?.role === "admin") && (
+                <EnterprisePanel
+                  revision={enterpriseRevision}
+                  admin={me?.role === "admin"}
+                  configured={health.enterprise_integrations === true}
+                />
+              )}
             {section === "runtimes" && (
               <section>
                 <PageHeader
@@ -1152,6 +1158,8 @@ export default function HubPage() {
                         "invitation.revoke",
                         "budget.update",
                         "user.password_reset",
+                        "enterprise.query",
+                        "enterprise.read",
                       ].map((action) => ({
                         value: action,
                         label: t(`hub.auditActions.${action}`),
@@ -2146,6 +2154,14 @@ function AuditTable({
                 <Tag color={event.outcome === "success" ? "success" : "error"}>
                   {t(`hub.auditOutcomes.${event.outcome}`)}
                 </Tag>
+                {event.resource_type === "enterprise_query" &&
+                  typeof event.detail.status === "number" && (
+                    <small>
+                      {typeof event.detail.service === "string" &&
+                        `${t(`hub.enterprise.${event.detail.service}`)} · `}
+                      HTTP {event.detail.status}
+                    </small>
+                  )}
               </td>
               <td>{formatDate(event.created_at, language)}</td>
             </tr>

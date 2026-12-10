@@ -4952,6 +4952,35 @@
       "querySubmit": "Query enterprise data",
       "clearQuery": "Clear question and answer",
       "queryAnswer": "Answer",
+      "queryId": "Query ID",
+      "connectionCheck": "Connection checks",
+      "checkHelp": "Check the directory reader, visible knowledge bases, and Jira and OA permissions for the signed-in administrator.",
+      "runCheck": "Run connection checks",
+      "directory": "Active Directory reader",
+      "queryOn": "Live query enabled",
+      "queryOff": "Live query disabled",
+      "authSource": {
+        "ad": "Active Directory",
+        "local": "Local authentication"
+      },
+      "visibleBases_one": "{{count}} visible knowledge base",
+      "visibleBases_other": "{{count}} visible knowledge bases",
+      "checkStatus": {
+        "ready": "Passed",
+        "partial": "Some tools available",
+        "not_configured": "Unconfigured",
+        "not_granted": "No resources visible to this account",
+        "access_denied": "Access denied",
+        "rate_limited": "Rate limited",
+        "timeout": "Timed out",
+        "unavailable": "Unavailable"
+      },
+      "checkTools": {
+        "get_jira_issue": "View Jira issues",
+        "list_jira_issues": "List recent Jira issues",
+        "get_oa_work_order": "View OA work orders",
+        "process_oa_work_order": "Submit OA approval requests"
+      },
       "moreIssues": "Jira has more recent issues.",
       "fields": {
         "issue_key": "Issue",
@@ -5307,7 +5336,9 @@
       "invitation.create": "Created invitations",
       "invitation.revoke": "Revoked invitations",
       "budget.update": "Adjusted token budget",
-      "user.password_reset": "Reset user password"
+      "user.password_reset": "Reset user password",
+      "enterprise.query": "Employee live query",
+      "enterprise.read": "Enterprise data read"
     },
     "auditOutcomes": {
       "success": "Success",

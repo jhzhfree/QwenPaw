@@ -163,6 +163,25 @@ class ActiveDirectory:
         )
 
     @staticmethod
+    def probe_session_reader() -> None:
+        """Verify the configured reader can bind and see the search base."""
+        settings = _directory_settings()
+        upn, password = _reader_credentials()
+        with _connection(settings, upn, password) as conn:
+            if not conn.bind():
+                raise DirectoryUnavailable("AD session reader bind failed.")
+            found = conn.search(
+                settings.base_dn,
+                "(objectClass=*)",
+                search_scope=BASE,
+                attributes=["1.1"],
+                size_limit=1,
+                time_limit=5,
+            )
+            if not found or not conn.entries:
+                raise DirectoryUnavailable("AD session reader check failed.")
+
+    @staticmethod
     def validate_public_configuration() -> None:
         """Require an explicit AD administrator group on public Hub binds."""
         try:

@@ -99,6 +99,30 @@ export interface HubAuditEvent {
   created_at: string;
 }
 
+export type HubEnterpriseService = "directory" | "knowledge" | "jira" | "oa";
+
+export interface HubEnterpriseCheck {
+  checked_at: string;
+  auth_source: "ad" | "local";
+  query_enabled: boolean;
+  checks: Record<
+    HubEnterpriseService,
+    {
+      status:
+        | "ready"
+        | "partial"
+        | "not_configured"
+        | "not_granted"
+        | "access_denied"
+        | "rate_limited"
+        | "timeout"
+        | "unavailable";
+      base_count?: number;
+      visible_tools?: string[];
+    }
+  >;
+}
+
 export interface HubOverview {
   runtime_counts: Record<HubRuntime["state"], number>;
   total_runtimes: number;
@@ -232,7 +256,11 @@ export interface HubSettings {
   available_provisioners: string[];
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function request<T>(
+  path: string,
+  init?: RequestInit,
+  onHeaders?: (headers: Headers) => void,
+): Promise<T> {
   const token = getApiToken();
   const response = await fetch(getApiUrl(path), {
     ...init,
@@ -242,6 +270,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       ...init?.headers,
     },
   });
+  onHeaders?.(response.headers);
   if (response.status === 401) {
     clearAuthToken();
     window.location.assign(
@@ -287,12 +316,28 @@ export const hubApi = {
       client_id: string;
       issuer: string;
     }>("/hub/enterprise"),
-  enterpriseQuery: (agentId: string, question: string, signal: AbortSignal) =>
-    request<{ answer: string }>("/console/enterprise-query", {
+  enterpriseCheck: () =>
+    request<HubEnterpriseCheck>("/hub/admin/enterprise/check", {
       method: "POST",
-      body: JSON.stringify({ agent_id: agentId, question }),
-      signal,
     }),
+  enterpriseQuery: (
+    agentId: string,
+    question: string,
+    signal: AbortSignal,
+    onQueryId: (id: string) => void,
+  ) =>
+    request<{ answer: string }>(
+      "/console/enterprise-query",
+      {
+        method: "POST",
+        body: JSON.stringify({ agent_id: agentId, question }),
+        signal,
+      },
+      (headers) => {
+        const id = headers.get("X-QwenPaw-Enterprise-Query-Id");
+        if (id) onQueryId(id);
+      },
+    ),
   enterpriseKnowledgeBases: () =>
     request<{ id: string; name: string; description: string }[]>(
       "/hub/enterprise/knowledge/bases",

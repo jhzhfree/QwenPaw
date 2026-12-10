@@ -10,6 +10,7 @@ from contextlib import aclosing, asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator
 from urllib.parse import quote, unquote
+from uuid import uuid4
 
 import httpx
 import uvicorn
@@ -39,7 +40,12 @@ from ..app.exception_handlers import (
     request_validation_error_handler,
 )
 from ..constant import CORS_ORIGINS
-from ..enterprise_chat import QUERY_PATH, TOOL_PATH, TURN_HEADER
+from ..enterprise_chat import (
+    QUERY_ID_HEADER,
+    QUERY_PATH,
+    TOOL_PATH,
+    TURN_HEADER,
+)
 from ..utils.http import is_loopback_host
 from ..utils.oauth_callback import HUB_OAUTH_CALLBACK_URL_HEADER
 from ..plugins.browser_access import PAWAPP_SCOPE_HEADER
@@ -79,6 +85,7 @@ from .config import HubConfig, HubConfigStore
 from .credentials import TenantCredentialVault
 from .enterprise import EnterpriseAccess, enterprise_router
 from .enterprise_chat import enterprise_chat_router, issue_enterprise_turn
+from .enterprise_operations import audit_enterprise_query, check_enterprise
 from .provisioner import (
     RuntimeModelNetwork,
     RuntimeProvisionerUnavailableError,
@@ -215,10 +222,6 @@ def create_hub_app(  # pylint: disable=too-many-statements
     model_gateway = ModelGateway(model_catalog, model_budgets, model_transport)
     invitations = InvitationService(governance, hub_auth)
     model_listener = ModelListener(governance, model_catalog, model_gateway)
-    if enterprise is not None and enterprise.settings.chat_tools_enabled:
-        model_listener.app.include_router(
-            enterprise_chat_router(enterprise, hub_auth, model_catalog),
-        )
     model_networks: dict[str, RuntimeModelNetwork] = {}
     original_credentials = runtime_service.credential_provider
 
@@ -241,6 +244,12 @@ def create_hub_app(  # pylint: disable=too-many-statements
         runtime_service.registry.database_path,
         runtime_service.root_dir,
     )
+    if enterprise is not None and enterprise.settings.chat_tools_enabled:
+        model_listener.app.include_router(
+            enterprise_chat_router(
+                enterprise, hub_auth, model_catalog, operations,
+            ),
+        )
     access_security = HubAccessSecurity(
         effective_config.control_plane.security,
     )
@@ -337,6 +346,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
             CORSMiddleware,
             allow_origins=[origin for origin in origins if origin],
             allow_credentials=True,
+            expose_headers=[QUERY_ID_HEADER],
             allow_methods=["*"],
             allow_headers=["*"],
         )
@@ -1596,6 +1606,20 @@ def create_hub_app(  # pylint: disable=too-many-statements
         )
         return _page_payload(events, page, page_size, total)
 
+    enterprise_check_lock = asyncio.Lock()
+
+    @app.post("/api/hub/admin/enterprise/check")
+    async def enterprise_check(
+        response: Response,
+        _: HubUser = Depends(require_admin),
+        session: HubSession = Depends(require_session),
+    ) -> dict:
+        if enterprise_check_lock.locked():
+            raise HTTPException(429, "An enterprise check is already running")
+        response.headers["Cache-Control"] = "private, no-store"
+        async with enterprise_check_lock:
+            return await check_enterprise(enterprise, session)
+
     @app.get(
         "/api/hub/oauth/callback/{runtime_id}/{callback_route:path}",
         include_in_schema=False,
@@ -1744,6 +1768,49 @@ def create_hub_app(  # pylint: disable=too-many-statements
         ensure_personal_runtime,
     )
 
+    @app.post(f"/api/{QUERY_PATH}", include_in_schema=False)
+    async def employee_enterprise_query(
+        request: Request,
+        session: HubSession = Depends(require_session),
+    ) -> Response:
+        query_id = uuid4().hex
+        request.state.enterprise_query_id = query_id
+        response_headers = {
+            QUERY_ID_HEADER: query_id,
+            "Cache-Control": "private, no-store",
+        }
+        status = 500
+        try:
+            response = await personal_runtime_proxy(
+                QUERY_PATH, request, session,
+            )
+            status = response.status_code
+            response.headers.update(response_headers)
+            return response
+        except HTTPException as error:
+            status = error.status_code
+            error.headers = {**(error.headers or {}), **response_headers}
+            raise
+        except (DirectoryUnavailable, HubDatabaseBusyError) as error:
+            status = 503
+            raise HTTPException(
+                503, "Employee verification unavailable", headers=response_headers,
+            ) from error
+        except asyncio.CancelledError:
+            status = 499
+            raise
+        except Exception as error:  # pylint: disable=broad-except
+            logging.getLogger(__name__).warning(
+                "Enterprise query failed (%s)", type(error).__name__,
+            )
+            raise HTTPException(
+                500, "Enterprise query failed", headers=response_headers,
+            ) from error
+        finally:
+            await audit_enterprise_query(
+                operations, session.user, query_id, status,
+            )
+
     @app.api_route(
         "/api/{path:path}",
         methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
@@ -1764,8 +1831,10 @@ def create_hub_app(  # pylint: disable=too-many-statements
             )
         require_model_route(path, request.method)
         app_session = getattr(request.state, "pawapp_session", None)
+        query_id = getattr(request.state, "enterprise_query_id", None)
         if path == QUERY_PATH and (
             app_session is not None
+            or query_id is None
             or enterprise is None
             or not enterprise.settings.chat_tools_enabled
         ):
@@ -1815,6 +1884,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
             "host",
             HUB_OAUTH_CALLBACK_URL_HEADER.lower(),
             TURN_HEADER.lower(),
+            QUERY_ID_HEADER.lower(),
         }
         headers = {
             name: value
@@ -1827,10 +1897,16 @@ def create_hub_app(  # pylint: disable=too-many-statements
         elif (
             request.method == "POST"
             and path == QUERY_PATH
+            and query_id is not None
             and enterprise is not None
         ):
             headers[TURN_HEADER] = await run_in_threadpool(
-                issue_enterprise_turn, enterprise, hub_auth, session, record,
+                issue_enterprise_turn,
+                enterprise,
+                hub_auth,
+                session,
+                record,
+                query_id,
             )
         callback_route = oauth_callback_route(request.method, path)
         if callback_route:

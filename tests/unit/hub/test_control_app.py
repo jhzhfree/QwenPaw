@@ -2658,9 +2658,18 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         call = json.loads(request.content)
         assert request.headers["Mcp-Method"] == call["method"]
         if call["method"] == "tools/list":
-            assert call["params"]["_meta"]["io.enterprisemcp/includeJiraProjectGrants"] is True
-            result = {"tools": [{"name": "get_jira_issue",
-                                 "_meta": {"io.enterprisemcp/jiraProjectGrants": ["OPS"]}}]}
+            if employee == "admin":
+                if str(request.url).endswith("/oa/modern"):
+                    return httpx.Response(429, json={"secret": secret})
+                if not call["params"].get("cursor"):
+                    result = {"tools": [{"name": "get_jira_issue"}], "nextCursor": "second"}
+                else:
+                    assert call["params"]["cursor"] == "second"
+                    result = {"tools": [{"name": "list_jira_issues"}]}
+            else:
+                assert call["params"]["_meta"]["io.enterprisemcp/includeJiraProjectGrants"] is True
+                result = {"tools": [{"name": "get_jira_issue",
+                                     "_meta": {"io.enterprisemcp/jiraProjectGrants": ["OPS"]}}]}
         elif call["method"] == "resources/read":
             assert request.headers["Mcp-Name"] == call["params"]["uri"]
             result = {"contents": [{"text": json.dumps({"state": "APPROVED"})}]}
@@ -2669,7 +2678,11 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
             key = call["params"]["name"]
             assert request.headers["Mcp-Name"] == key
             if key == "get_jira_issue":
-                data = {"summary": employee + " Jira issue", "issue_key": arguments["issue_key"]}
+                data = (
+                    {"code": "ASSET_UNAVAILABLE"}
+                    if arguments["issue_key"] == "OPS-9" else
+                    {"summary": employee + " Jira issue", "issue_key": arguments["issue_key"]}
+                )
             elif key == "get_oa_work_order":
                 data = {"asset_id": "OA-1", "version": 1, "status": "PENDING"}
             else:
@@ -2684,7 +2697,7 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
             result = {"structuredContent": data}
         return httpx.Response(200, json={"jsonrpc": "2.0", "id": call["id"], "result": result})
 
-    from qwenpaw.enterprise_chat import QUERY_PATH, TOOL_PATH, TURN_HEADER
+    from qwenpaw.enterprise_chat import QUERY_ID_HEADER, QUERY_PATH, TOOL_PATH, TURN_HEADER
 
     turn_headers = []
 
@@ -2749,9 +2762,12 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         }, json={}).status_code == 200
         assert turn_headers[-1] is None
         query_path = f"/api/{QUERY_PATH}"
-        assert client.post(query_path, headers={
-            **alice_headers, TURN_HEADER: "forged",
-        }, json={}).status_code == 200
+        query = client.post(query_path, headers={
+            **alice_headers, TURN_HEADER: "forged", QUERY_ID_HEADER: "spoofed",
+        }, json={"question": "confidential-query-marker"})
+        assert query.status_code == 200
+        query_id = query.headers[QUERY_ID_HEADER]
+        assert len(query_id) == 32
         turn = turn_headers[-1]
         assert turn and turn != "forged"
         assert client.get("/api/hub/me", headers=_headers(turn)).status_code == 401
@@ -2773,12 +2789,16 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
             }, {**alice_headers, TURN_HEADER: turn}):
                 assert internal.post(TOOL_PATH + "/jira", headers=denied, json=jira_query).status_code == 401
             assert internal.post(TOOL_PATH + "/jira", headers=authorized, json=jira_query).json()["summary"] == "alice Jira issue"
+            assert internal.post(TOOL_PATH + "/jira", headers=authorized, json={
+                "project": "OPS", "issue": "OPS-9",
+            }).json()["code"] == "ASSET_UNAVAILABLE"
             assert internal.post(TOOL_PATH + "/knowledge", headers=authorized, json={"question": "Purchase"}).json()["results"][0]["chunks"][0]["content"] == "alice policy"
             assert internal.post(TOOL_PATH + "/oa", headers=authorized, json={"order_id": "OA-1"}).json()["status"] == "PENDING"
             assert internal.post(TOOL_PATH + "/oa", headers=authorized, json={"order_id": "OA-1", "action": "COMPLETE"}).status_code == 422
             assert internal.post(TOOL_PATH + "/oa/decisions", headers=authorized, json=data).status_code == 404
             claims = state.auth_service.read_token_payload(turn)
             assert claims is not None
+            assert claims["jti"] == query_id
             old_turn = state.auth_service.sign_token_payload({**claims, "purpose": "enterprise-chat-turn"})
             assert internal.post(TOOL_PATH + "/jira", headers={
                 **authorized, TURN_HEADER: old_turn,
@@ -2801,6 +2821,55 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         assert client.get(path + "/knowledge/bases", headers=alice_headers).status_code == 401
         with TestClient(state.model_listener.app) as internal:
             assert internal.post(TOOL_PATH + "/jira", headers=authorized, json=jira_query).status_code == 401
+
+        check_path = "/api/hub/admin/enterprise/check"
+        lookup.return_value = bob_identity
+        assert client.post(check_path, headers=bob_headers).status_code == 403
+        admin_identity = DirectoryIdentity(uuid.uuid4(), "admin@example.test", True)
+        lookup.return_value = admin_identity
+        admin = _headers(_ad_session(client, monkeypatch, admin_identity))
+        administrator = client.get("/api/hub/me", headers=admin).json()
+        admin_config = client.get(path, headers=admin).json()
+        employees[administrator["user_id"]] = employees[admin_config["client_id"]] = "admin"
+        reader_probe = Mock()
+        monkeypatch.setattr("qwenpaw.hub.ad_auth.ActiveDirectory.probe_session_reader", reader_probe)
+        report = client.post(check_path, headers=admin)
+        assert report.status_code == 200 and "no-store" in report.headers["Cache-Control"]
+        assert report.json()["checks"] == {
+            "directory": {"status": "ready"},
+            "knowledge": {"status": "ready", "base_count": 1},
+            "jira": {"status": "ready", "visible_tools": ["get_jira_issue", "list_jira_issues"]},
+            "oa": {"status": "rate_limited"},
+        }
+        reader_probe.assert_called_once_with()
+        assert secret not in report.text and "KB_ADMIN" not in report.text
+        assert len(order_payloads) == 2
+
+        audit = client.get("/api/hub/admin/audit", headers=admin, params={"q": query_id})
+        assert audit.status_code == 200
+        assert "confidential-query-marker" not in audit.text
+        assert "OPS-9" not in audit.text and "alice Jira issue" not in audit.text
+        results = audit.json()["items"]
+        assert all(event["correlation_id"] == query_id for event in results)
+        assert sorted((event["action"], event["detail"].get("service", ""),
+                       event["detail"]["status"]) for event in results) == [
+            ("enterprise.query", "", 200),
+            ("enterprise.read", "jira", 200),
+            ("enterprise.read", "jira", 403),
+            ("enterprise.read", "knowledge", 200),
+            ("enterprise.read", "oa", 200),
+        ]
+
+
+def test_admin_can_check_without_enterprise_configuration(admin_client):
+    client, token = admin_client
+    path = "/api/hub/admin/enterprise/check"
+    assert client.post(path).status_code == 401
+    response = client.post(path, headers=_headers(token))
+    assert response.status_code == 200
+    assert response.json()["query_enabled"] is False
+    assert set(response.json()["checks"]) == {"directory", "knowledge", "jira", "oa"}
+    assert all(check["status"] == "not_configured" for check in response.json()["checks"].values())
 
 
 def test_oa_request_survives_timeout_and_restart_without_cross_employee_execution(

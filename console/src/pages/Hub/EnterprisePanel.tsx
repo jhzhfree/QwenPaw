@@ -17,11 +17,17 @@ import {
   Skeleton,
   Space,
   Tabs,
+  Tag,
   Typography,
 } from "antd";
 import { useTranslation } from "react-i18next";
 import { agentsApi } from "../../api/modules/agents";
-import { hubApi, type HubOARequest } from "../../api/modules/hub";
+import {
+  hubApi,
+  type HubOARequest,
+  type HubEnterpriseCheck,
+  type HubEnterpriseService,
+} from "../../api/modules/hub";
 
 function useAction() {
   const [busy, setBusy] = useState(false);
@@ -625,6 +631,7 @@ function EnterpriseQuery() {
   const [agent, setAgent] = useState<string>();
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState("");
+  const [queryId, setQueryId] = useState("");
   const inFlight = useRef<AbortController | null>(null);
   useEffect(() => {
     let active = true;
@@ -664,6 +671,7 @@ function EnterpriseQuery() {
         onFinish={() => {
           if (!agent || !question.trim() || busy) return;
           setAnswer("");
+          setQueryId("");
           const controller = new AbortController();
           inFlight.current?.abort();
           inFlight.current = controller;
@@ -672,6 +680,9 @@ function EnterpriseQuery() {
               agent,
               question.trim(),
               controller.signal,
+              (id) => {
+                if (!controller.signal.aborted) setQueryId(id);
+              },
             );
             if (!controller.signal.aborted) setAnswer(result.answer);
           });
@@ -689,6 +700,7 @@ function EnterpriseQuery() {
             onChange={(value) => {
               setAgent(value);
               setAnswer("");
+              setQueryId("");
             }}
             disabled={busy}
           />
@@ -720,6 +732,7 @@ function EnterpriseQuery() {
             onClick={() => {
               setQuestion("");
               setAnswer("");
+              setQueryId("");
             }}
           >
             {t("hub.enterprise.clearQuery")}
@@ -727,6 +740,11 @@ function EnterpriseQuery() {
         </Space>
       </Form>
       {error && <Alert type="error" message={error} />}
+      {queryId && (
+        <Typography.Text copyable={{ text: queryId }}>
+          {t("hub.enterprise.queryId")} {queryId}
+        </Typography.Text>
+      )}
       {answer && (
         <Card size="small" title={t("hub.enterprise.queryAnswer")}>
           <Typography.Paragraph style={{ whiteSpace: "pre-wrap" }}>
@@ -738,12 +756,102 @@ function EnterpriseQuery() {
   );
 }
 
-export default function EnterprisePanel({ revision }: { revision: number }) {
+function EnterpriseChecks() {
+  const { t } = useTranslation();
+  const { busy, error, run } = useAction();
+  const [report, setReport] = useState<HubEnterpriseCheck>();
+  const services: HubEnterpriseService[] = [
+    "directory",
+    "knowledge",
+    "jira",
+    "oa",
+  ];
+  return (
+    <Space direction="vertical" style={{ width: "100%" }}>
+      <Typography.Text>{t("hub.enterprise.checkHelp")}</Typography.Text>
+      <Button
+        loading={busy}
+        onClick={() =>
+          void run(async () => {
+            setReport(undefined);
+            setReport(await hubApi.enterpriseCheck());
+          })
+        }
+      >
+        {t("hub.enterprise.runCheck")}
+      </Button>
+      {error && <Alert type="error" message={error} />}
+      {report && (
+        <>
+          <Typography.Text type="secondary">
+            <time dateTime={report.checked_at}>
+              {new Date(report.checked_at).toLocaleString()}
+            </time>
+            {" · "}
+            {t(`hub.enterprise.authSource.${report.auth_source}`)}
+            {" · "}
+            {t(
+              report.query_enabled
+                ? "hub.enterprise.queryOn"
+                : "hub.enterprise.queryOff",
+            )}
+          </Typography.Text>
+          <List
+            dataSource={services}
+            renderItem={(service) => {
+              const item = report.checks[service];
+              return (
+                <List.Item>
+                  <Space wrap>
+                    <Typography.Text strong>
+                      {t(`hub.enterprise.${service}`)}
+                    </Typography.Text>
+                    <Tag
+                      color={
+                        item.status === "ready"
+                          ? "success"
+                          : item.status === "unavailable"
+                          ? "error"
+                          : "default"
+                      }
+                    >
+                      {t(`hub.enterprise.checkStatus.${item.status}`)}
+                    </Tag>
+                    {item.base_count !== undefined &&
+                      t("hub.enterprise.visibleBases", {
+                        count: item.base_count,
+                      })}
+                    {item.visible_tools?.map((tool) => (
+                      <Tag key={tool}>
+                        {t(`hub.enterprise.checkTools.${tool}`)}
+                      </Tag>
+                    ))}
+                  </Space>
+                </List.Item>
+              );
+            }}
+          />
+        </>
+      )}
+    </Space>
+  );
+}
+
+export default function EnterprisePanel({
+  revision,
+  admin = false,
+  configured = true,
+}: {
+  revision: number;
+  admin?: boolean;
+  configured?: boolean;
+}) {
   const { t } = useTranslation();
   const [settings, setSettings] =
     useState<Awaited<ReturnType<typeof hubApi.enterpriseSettings>>>();
   const [error, setError] = useState("");
   useEffect(() => {
+    if (!configured) return;
     let active = true;
     setError("");
     void hubApi.enterpriseSettings().then(
@@ -757,8 +865,17 @@ export default function EnterprisePanel({ revision }: { revision: number }) {
     return () => {
       active = false;
     };
-  }, [revision]);
+  }, [revision, configured]);
 
+  if (!configured)
+    return admin ? (
+      <section>
+        <Typography.Title level={3}>
+          {t("hub.enterprise.connectionCheck")}
+        </Typography.Title>
+        <EnterpriseChecks />
+      </section>
+    ) : null;
   if (error) return <Alert type="error" message={error} />;
   if (!settings) return <Skeleton active />;
   const panels: { key: "knowledge" | "jira" | "oa"; children: ReactNode }[] = [
@@ -791,6 +908,15 @@ export default function EnterprisePanel({ revision }: { revision: number }) {
                   label: t("hub.enterprise.queryTab"),
                   children: <EnterpriseQuery />,
                   destroyOnHidden: true,
+                },
+              ]
+            : []),
+          ...(admin
+            ? [
+                {
+                  key: "check",
+                  label: t("hub.enterprise.connectionCheck"),
+                  children: <EnterpriseChecks />,
                 },
               ]
             : []),
