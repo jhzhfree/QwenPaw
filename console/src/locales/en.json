@@ -4944,6 +4944,7 @@
   "hub": {
     "enterprise": {
       "clientId": "Employee workload ID",
+      "chatToolsEnabled": "Query configured enterprise services in personal agent chat. Use the enterprise workspace to process OA work orders.",
       "moreIssues": "Jira has more recent issues.",
       "fields": {
         "issue_key": "Issue",

@@ -283,6 +283,7 @@ export const hubApi = {
       knowledge: boolean;
       jira: boolean;
       oa: boolean;
+      chat_tools_enabled?: boolean;
       client_id: string;
       issuer: string;
     }>("/hub/enterprise"),

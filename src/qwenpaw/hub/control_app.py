@@ -39,6 +39,7 @@ from ..app.exception_handlers import (
     request_validation_error_handler,
 )
 from ..constant import CORS_ORIGINS
+from ..enterprise_chat import TOOL_PATH, TURN_HEADER
 from ..utils.http import is_loopback_host
 from ..utils.oauth_callback import HUB_OAUTH_CALLBACK_URL_HEADER
 from ..plugins.browser_access import PAWAPP_SCOPE_HEADER
@@ -77,6 +78,7 @@ from .bootstrap import get_hub_root
 from .config import HubConfig, HubConfigStore
 from .credentials import TenantCredentialVault
 from .enterprise import EnterpriseAccess, enterprise_router
+from .enterprise_chat import enterprise_chat_router, issue_enterprise_turn
 from .provisioner import (
     RuntimeModelNetwork,
     RuntimeProvisionerUnavailableError,
@@ -213,6 +215,10 @@ def create_hub_app(  # pylint: disable=too-many-statements
     model_gateway = ModelGateway(model_catalog, model_budgets, model_transport)
     invitations = InvitationService(governance, hub_auth)
     model_listener = ModelListener(governance, model_catalog, model_gateway)
+    if enterprise is not None and enterprise.settings.chat_tools_enabled:
+        model_listener.app.include_router(
+            enterprise_chat_router(enterprise, hub_auth, model_catalog),
+        )
     model_networks: dict[str, RuntimeModelNetwork] = {}
     original_credentials = runtime_service.credential_provider
 
@@ -1748,7 +1754,10 @@ def create_hub_app(  # pylint: disable=too-many-statements
         request: Request,
         session: HubSession = Depends(require_personal_runtime_session),
     ) -> Response:
-        if path.startswith("remote-access/"):
+        if path.startswith("remote-access/") or (
+            f"/api/{path}" == TOOL_PATH
+            or f"/api/{path}".startswith(f"{TOOL_PATH}/")
+        ):
             raise HTTPException(
                 status_code=404,
                 detail="Unknown Hub operation",
@@ -1798,6 +1807,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
             "content-length",
             "host",
             HUB_OAUTH_CALLBACK_URL_HEADER.lower(),
+            TURN_HEADER.lower(),
         }
         headers = {
             name: value
@@ -1808,6 +1818,15 @@ def create_hub_app(  # pylint: disable=too-many-statements
         app_session = getattr(request.state, "pawapp_session", None)
         if app_session is not None:
             headers[PAWAPP_SCOPE_HEADER] = quote(str(app_session["app"]), safe="")
+        elif (
+            request.method == "POST"
+            and path == "console/chat"
+            and enterprise is not None
+            and enterprise.settings.chat_tools_enabled
+        ):
+            headers[TURN_HEADER] = await run_in_threadpool(
+                issue_enterprise_turn, enterprise, hub_auth, session, record,
+            )
         callback_route = oauth_callback_route(request.method, path)
         if callback_route:
             public_base_url = (

@@ -651,6 +651,9 @@ export default function EnterprisePanel({ revision }: { revision: number }) {
         {t("hub.enterprise.clientId")}
       </Typography.Text>
       <Typography.Paragraph copyable>{settings.client_id}</Typography.Paragraph>
+      {settings.chat_tools_enabled && (
+        <Alert type="info" message={t("hub.enterprise.chatToolsEnabled")} />
+      )}
       <Tabs
         items={panels
           .filter(({ key }) => settings[key])

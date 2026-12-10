@@ -23,6 +23,7 @@ it("restores a saved request after reopening and enables continuation only after
     knowledge: false,
     jira: false,
     oa: true,
+    chat_tools_enabled: true,
     client_id: "qwenpaw-fixture",
     issuer: "https://hub.example.test/identity",
   });
@@ -61,6 +62,7 @@ it("restores a saved request after reopening and enables continuation only after
   });
 
   const first = render(<EnterprisePanel revision={0} />);
+  await screen.findByText("hub.enterprise.chatToolsEnabled");
   fireEvent.change(await screen.findByLabelText("hub.enterprise.orderId"), {
     target: { value: "OA-1001" },
   });

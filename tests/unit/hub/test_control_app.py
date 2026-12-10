@@ -2624,6 +2624,7 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         "knowledge": {"origin": "https://akb.example.test", "audience": "akb", "api_key_file": str(akb_path)},
         "jira_endpoint": "https://mcp.example.test/mcp/acme/jira/modern",
         "oa_endpoint": "https://mcp.example.test/mcp/acme/oa/modern",
+        "chat_tools_enabled": True,
     }))
     monkeypatch.setenv("QWENPAW_HUB_ENTERPRISE_CONFIG_FILE", str(config))
     employees = {}
@@ -2683,7 +2684,19 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
             result = {"structuredContent": data}
         return httpx.Response(200, json={"jsonrpc": "2.0", "id": call["id"], "result": result})
 
-    with _client(tmp_path, enterprise_transport=httpx.MockTransport(upstream)) as client:
+    from qwenpaw.enterprise_chat import TOOL_PATH, TURN_HEADER
+
+    turn_headers = []
+
+    async def runtime(request):
+        await request.aread()
+        turn_headers.append(request.headers.get(TURN_HEADER))
+        return httpx.Response(200, stream=_ProxyStream())
+
+    with _client(
+        tmp_path, httpx.MockTransport(runtime),
+        enterprise_transport=httpx.MockTransport(upstream),
+    ) as client:
         assert client.get("/api/hub/enterprise").status_code == 401
         alice_token, lookup = _ad_session_with_reader(client, monkeypatch)
         alice = client.get("/api/hub/me", headers=_headers(alice_token)).json()
@@ -2726,6 +2739,47 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         assert client.post(order + "/decisions", headers=alice_headers, json=data).json()["outcome"] == "APPLIED"
         assert order_payloads[0] == order_payloads[1]
 
+        # The browser cannot inject the grant into any proxied route.
+        assert client.get("/api/runtime-probe", headers={
+            **alice_headers, TURN_HEADER: "forged",
+        }).status_code == 200
+        assert turn_headers[-1] is None
+        assert client.post("/api/console/chat", headers={
+            **alice_headers, TURN_HEADER: "forged",
+        }, json={}).status_code == 200
+        turn = turn_headers[-1]
+        assert turn and turn != "forged"
+        assert client.get("/api/hub/me", headers=_headers(turn)).status_code == 401
+        assert client.post(TOOL_PATH + "/jira", headers=alice_headers, json={}).status_code == 404
+
+        assert client.post("/api/console/chat", headers=bob_headers, json={}).status_code == 200
+        state = client.app.state
+        records = {record.owner_user_id: record for record in state.runtime_service.registry.list()}
+        alice_runtime = state.model_catalog.issue_token(records[alice["user_id"]])
+        bob_runtime = state.model_catalog.issue_token(records[bob["user_id"]])
+        jira_query = {"project": "OPS", "issue": "OPS-1"}
+        authorized = {**_headers(alice_runtime), TURN_HEADER: turn}
+        with TestClient(state.model_listener.app) as internal:
+            for denied in (_headers(alice_runtime), {
+                **_headers(bob_runtime), TURN_HEADER: turn,
+            }, {**alice_headers, TURN_HEADER: turn}):
+                assert internal.post(TOOL_PATH + "/jira", headers=denied, json=jira_query).status_code == 401
+            assert internal.post(TOOL_PATH + "/jira", headers=authorized, json=jira_query).json()["summary"] == "alice Jira issue"
+            assert internal.post(TOOL_PATH + "/knowledge", headers=authorized, json={"question": "Purchase"}).json()["results"][0]["chunks"][0]["content"] == "alice policy"
+            assert internal.post(TOOL_PATH + "/oa", headers=authorized, json={"order_id": "OA-1"}).json()["status"] == "PENDING"
+            assert internal.post(TOOL_PATH + "/oa", headers=authorized, json={"order_id": "OA-1", "action": "COMPLETE"}).status_code == 422
+            assert internal.post(TOOL_PATH + "/oa/decisions", headers=authorized, json=data).status_code == 404
+            claims = state.auth_service.read_token_payload(turn)
+            assert claims is not None
+            limited = state.auth_service.sign_token_payload({**claims, "services": ["knowledge"]})
+            assert internal.post(TOOL_PATH + "/jira?service=knowledge", headers={
+                **authorized, TURN_HEADER: limited,
+            }, json=jira_query).status_code == 403
+            expired = state.auth_service.sign_token_payload({**claims, "exp": int(time.time()) - 1})
+            assert internal.post(TOOL_PATH + "/jira", headers={
+                **authorized, TURN_HEADER: expired,
+            }, json=jira_query).status_code == 401
+
         policy = f"/identity/v1/workloads/{grants['alice']}/policy"
         assert client.get(policy, headers=alice_headers).status_code == 401
         assert client.get(policy, headers=_headers(secret)).json()["active"] is True
@@ -2733,6 +2787,8 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         time.sleep(0.3)
         assert client.get(policy, headers=_headers(secret)).json() == {"active": False}
         assert client.get(path + "/knowledge/bases", headers=alice_headers).status_code == 401
+        with TestClient(state.model_listener.app) as internal:
+            assert internal.post(TOOL_PATH + "/jira", headers=authorized, json=jira_query).status_code == 401
 
 
 def test_oa_request_survives_timeout_and_restart_without_cross_employee_execution(

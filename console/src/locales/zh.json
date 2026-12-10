@@ -4769,6 +4769,7 @@
   "hub": {
     "enterprise": {
       "clientId": "员工工作负载 ID",
+      "chatToolsEnabled": "可以在私人智能体聊天中查询已配置的企业应用。OA 工单办理请使用企业工作台。",
       "moreIssues": "Jira 还有更多近期工单。",
       "fields": {
         "issue_key": "工单编号",

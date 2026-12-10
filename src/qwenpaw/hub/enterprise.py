@@ -59,6 +59,7 @@ class EnterpriseSettings(BaseModel):
     knowledge: KnowledgeSettings | None = None
     jira_endpoint: str | None = None
     oa_endpoint: str | None = None
+    chat_tools_enabled: bool = Field(default=False, strict=True)
 
 
 class KnowledgeQuery(BaseModel):
@@ -464,6 +465,20 @@ class EnterpriseAccess:
             )
         return data
 
+    async def query_jira(self, session: HubSession, query: JiraQuery):
+        arguments = {"asset_id": query.project}
+        if query.issue:
+            if query.issue.rsplit("-", 1)[0] != query.project:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Issue must belong to the selected project",
+                )
+            arguments["issue_key"] = query.issue
+            return await self.tool(
+                session, "jira", "get_jira_issue", arguments,
+            )
+        return await self.tool(session, "jira", "list_jira_issues", arguments)
+
 
 def enterprise_router(
     access: EnterpriseAccess,
@@ -511,6 +526,7 @@ def enterprise_router(
             "knowledge": access.knowledge is not None,
             "jira": "jira" in access.endpoints,
             "oa": "oa" in access.endpoints,
+            "chat_tools_enabled": access.settings.chat_tools_enabled,
             "client_id": _client_id(session.user),
             "issuer": access.issuer,
         }
@@ -562,17 +578,7 @@ def enterprise_router(
     async def jira(
         body: JiraQuery, session: HubSession = Depends(require_session)
     ):
-        arguments = {"asset_id": body.project}
-        name = "list_jira_issues"
-        if body.issue:
-            if body.issue.rsplit("-", 1)[0] != body.project:
-                raise HTTPException(
-                    status_code=422,
-                    detail="Issue must belong to the selected project",
-                )
-            name = "get_jira_issue"
-            arguments["issue_key"] = body.issue
-        return await access.tool(session, "jira", name, arguments)
+        return await access.query_jira(session, body)
 
     @router.get("/api/hub/enterprise/jira/projects")
     async def projects(session: HubSession = Depends(require_session)):
