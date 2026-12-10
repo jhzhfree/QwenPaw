@@ -15,6 +15,9 @@ vi.mock("../../api/modules/hub", () => ({
     enterpriseSettings: vi.fn(),
     enterpriseQuery: vi.fn(),
     enterpriseCheck: vi.fn(),
+    myEnterpriseCheck: vi.fn(),
+    myEnterpriseQueries: vi.fn(),
+    myEnterpriseQuery: vi.fn(),
     enterpriseWorkOrder: vi.fn(),
     enterpriseDecision: vi.fn(),
     enterpriseDecisionStatus: vi.fn(),
@@ -117,6 +120,67 @@ it("lets an administrator check commissioning before integrations are configured
   expect(
     screen.queryByRole("button", { name: "hub.enterprise.runCheck" }),
   ).toBeNull();
+});
+
+it("lets an employee check access and reopen a redacted query receipt", async () => {
+  vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({
+    knowledge: false,
+    jira: true,
+    oa: false,
+    chat_tools_enabled: true,
+    client_id: "qwenpaw-fixture",
+    issuer: "https://hub.example.test/identity",
+  });
+  vi.mocked(hubApi.myEnterpriseCheck).mockResolvedValue({
+    checked_at: "2026-12-10T00:00:00Z",
+    auth_source: "ad",
+    query_enabled: true,
+    checks: {
+      knowledge: { status: "not_configured" },
+      jira: { status: "partial", visible_tools: ["get_jira_issue"] },
+      oa: { status: "access_denied" },
+    },
+  });
+  const previous = {
+    query_id: "70c3e715d4604c7ea82a8fa4901ce727",
+    created_at: "2026-12-10T00:00:00Z",
+    status: 403,
+  };
+  vi.mocked(hubApi.myEnterpriseQueries).mockResolvedValue({
+    items: [previous],
+  });
+  vi.mocked(hubApi.myEnterpriseQuery).mockResolvedValue({
+    ...previous,
+    reads: [{ service: "jira", status: 403 }],
+  });
+  const workbench = render(<EnterprisePanel revision={0} />);
+  fireEvent.click(
+    await screen.findByRole("tab", { name: "hub.enterprise.employeeSupport" }),
+  );
+  expect(
+    screen.queryByRole("tab", { name: "hub.enterprise.connectionCheck" }),
+  ).toBeNull();
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.enterprise.runCheck" }),
+  );
+  await screen.findByText("hub.enterprise.checkTools.get_jira_issue");
+  expect(screen.queryByText("hub.enterprise.directory")).toBeNull();
+
+  workbench.unmount();
+  render(<EnterprisePanel revision={1} />);
+  fireEvent.click(
+    await screen.findByRole("tab", { name: "hub.enterprise.employeeSupport" }),
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.enterprise.loadMyQueries" }),
+  );
+  await screen.findByText(previous.query_id);
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.enterprise.inspectQuery" }),
+  );
+  await screen.findByText("hub.enterprise.queryReads");
+  expect(hubApi.myEnterpriseQuery).toHaveBeenCalledWith(previous.query_id);
+  expect(screen.getAllByText(/403/)).toHaveLength(2);
 });
 
 it("restores a saved request after reopening and enables continuation only after approval", async () => {

@@ -5,8 +5,9 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import aclosing
+from typing import Annotated
 
-from fastapi import HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Path, Response
 from starlette.concurrency import run_in_threadpool
 
 from .ad_auth import ActiveDirectory, DirectoryUnavailable
@@ -82,21 +83,80 @@ async def _service_check(
         }
 
 
-async def check_enterprise(
+async def check_employee_access(
     access: EnterpriseAccess | None,
     session: HubSession,
 ) -> dict:
     services = ("knowledge", "jira", "oa")
-    directory, *results = await asyncio.gather(
-        _directory_check(),
+    results = await asyncio.gather(
         *(_service_check(access, session, service) for service in services),
     )
     return {
         "checked_at": utc_now(),
         "auth_source": session.user.auth_source,
         "query_enabled": bool(access and access.settings.chat_tools_enabled),
-        "checks": {"directory": directory, **dict(zip(services, results))},
+        "checks": dict(zip(services, results)),
     }
+
+
+async def check_enterprise(
+    access: EnterpriseAccess | None,
+    session: HubSession,
+) -> dict:
+    directory, report = await asyncio.gather(
+        _directory_check(),
+        check_employee_access(access, session),
+    )
+    return {**report, "checks": {"directory": directory, **report["checks"]}}
+
+
+def employee_enterprise_router(
+    access: EnterpriseAccess | None,
+    operations: HubOperationsStore,
+    require_session,
+) -> APIRouter:
+    router = APIRouter(prefix="/api/hub/enterprise/me")
+    check_slots = asyncio.Semaphore(4)
+
+    def private_response(response: Response) -> None:
+        response.headers["Cache-Control"] = "private, no-store"
+
+    @router.post("/check", dependencies=[Depends(private_response)])
+    async def my_check(session: HubSession = Depends(require_session)) -> dict:
+        if check_slots.locked():
+            raise HTTPException(
+                429, "Enterprise checks are busy. Try again soon."
+            )
+        async with check_slots:
+            return await check_employee_access(access, session)
+
+    @router.get("/queries", dependencies=[Depends(private_response)])
+    async def my_queries(
+        session: HubSession = Depends(require_session),
+    ) -> dict:
+        items = await run_in_threadpool(
+            operations.recent_enterprise_queries,
+            session.user.user_id,
+        )
+        return {"items": items}
+
+    @router.get(
+        "/queries/{query_id}", dependencies=[Depends(private_response)]
+    )
+    async def my_query(
+        query_id: Annotated[str, Path(pattern=r"^[0-9a-f]{32}$")],
+        session: HubSession = Depends(require_session),
+    ) -> dict:
+        receipt = await run_in_threadpool(
+            operations.enterprise_query_receipt,
+            session.user.user_id,
+            query_id,
+        )
+        if receipt is None:
+            raise HTTPException(404, "Query receipt not found")
+        return receipt
+
+    return router
 
 
 async def audit_enterprise_query(

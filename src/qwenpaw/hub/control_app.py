@@ -85,7 +85,11 @@ from .config import HubConfig, HubConfigStore
 from .credentials import TenantCredentialVault
 from .enterprise import EnterpriseAccess, enterprise_router
 from .enterprise_chat import enterprise_chat_router, issue_enterprise_turn
-from .enterprise_operations import audit_enterprise_query, check_enterprise
+from .enterprise_operations import (
+    audit_enterprise_query,
+    check_enterprise,
+    employee_enterprise_router,
+)
 from .provisioner import (
     RuntimeModelNetwork,
     RuntimeProvisionerUnavailableError,
@@ -404,6 +408,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
                 enterprise, hub_auth, require_session, credential_vault,
             )
         )
+    app.include_router(employee_enterprise_router(enterprise, operations, require_session))
 
     avatar_store = AvatarStore(
         runtime_service.root_dir / "profile" / "avatars.sqlite3",

@@ -26,7 +26,9 @@ import {
   hubApi,
   type HubOARequest,
   type HubEnterpriseCheck,
-  type HubEnterpriseService,
+  type HubEmployeeEnterpriseService,
+  type HubEnterpriseQuerySummary,
+  type HubEnterpriseQueryReceipt,
 } from "../../api/modules/hub";
 
 function useAction() {
@@ -756,25 +758,31 @@ function EnterpriseQuery() {
   );
 }
 
-function EnterpriseChecks() {
+function EnterpriseChecks({ employee = false }: { employee?: boolean }) {
   const { t } = useTranslation();
   const { busy, error, run } = useAction();
-  const [report, setReport] = useState<HubEnterpriseCheck>();
-  const services: HubEnterpriseService[] = [
-    "directory",
-    "knowledge",
-    "jira",
-    "oa",
-  ];
+  const [report, setReport] = useState<
+    HubEnterpriseCheck | HubEnterpriseCheck<HubEmployeeEnterpriseService>
+  >();
   return (
     <Space direction="vertical" style={{ width: "100%" }}>
-      <Typography.Text>{t("hub.enterprise.checkHelp")}</Typography.Text>
+      <Typography.Text>
+        {t(
+          employee
+            ? "hub.enterprise.selfCheckHelp"
+            : "hub.enterprise.checkHelp",
+        )}
+      </Typography.Text>
       <Button
         loading={busy}
         onClick={() =>
           void run(async () => {
             setReport(undefined);
-            setReport(await hubApi.enterpriseCheck());
+            setReport(
+              await (employee
+                ? hubApi.myEnterpriseCheck()
+                : hubApi.enterpriseCheck()),
+            );
           })
         }
       >
@@ -797,9 +805,8 @@ function EnterpriseChecks() {
             )}
           </Typography.Text>
           <List
-            dataSource={services}
-            renderItem={(service) => {
-              const item = report.checks[service];
+            dataSource={Object.entries(report.checks)}
+            renderItem={([service, item]) => {
               return (
                 <List.Item>
                   <Space wrap>
@@ -832,6 +839,114 @@ function EnterpriseChecks() {
             }}
           />
         </>
+      )}
+    </Space>
+  );
+}
+
+const queryStatusLabels: Record<number, string> = {
+  401: "receiptStatus.sessionExpired",
+  403: "checkStatus.access_denied",
+  422: "receiptStatus.invalidOrEmpty",
+  429: "checkStatus.rate_limited",
+  499: "receiptStatus.canceled",
+  504: "checkStatus.timeout",
+};
+
+function QueryStatus({ status }: { status: number | null }) {
+  const { t } = useTranslation();
+  const succeeded = status !== null && status >= 200 && status < 300;
+  const label = succeeded
+    ? "receiptStatus.complete"
+    : status === null
+    ? "receiptStatus.unknown"
+    : queryStatusLabels[status] ?? "checkStatus.unavailable";
+  return (
+    <Tag color={succeeded ? "success" : "default"}>
+      {t(`hub.enterprise.${label}`)}
+      {status !== null && ` · ${status}`}
+    </Tag>
+  );
+}
+
+function MyEnterpriseQueries() {
+  const { t } = useTranslation();
+  const { busy, error, run } = useAction();
+  const [items, setItems] = useState<HubEnterpriseQuerySummary[]>();
+  const [receipt, setReceipt] = useState<HubEnterpriseQueryReceipt>();
+  return (
+    <Space direction="vertical" style={{ width: "100%" }}>
+      <Typography.Title level={4}>
+        {t("hub.enterprise.myQueries")}
+      </Typography.Title>
+      <Button
+        loading={busy}
+        onClick={() =>
+          void run(async () => {
+            setReceipt(undefined);
+            setItems((await hubApi.myEnterpriseQueries()).items);
+          })
+        }
+      >
+        {t("hub.enterprise.loadMyQueries")}
+      </Button>
+      {error && <Alert type="error" message={error} />}
+      {items && (
+        <List
+          dataSource={items}
+          rowKey="query_id"
+          locale={{ emptyText: t("hub.enterprise.noQueries") }}
+          renderItem={(item) => (
+            <List.Item
+              actions={[
+                <Button
+                  key="inspect"
+                  type="link"
+                  disabled={busy}
+                  onClick={() =>
+                    void run(async () => {
+                      setReceipt(undefined);
+                      setReceipt(await hubApi.myEnterpriseQuery(item.query_id));
+                    })
+                  }
+                >
+                  {t("hub.enterprise.inspectQuery")}
+                </Button>,
+              ]}
+            >
+              <Space wrap>
+                <time dateTime={item.created_at}>
+                  {new Date(item.created_at).toLocaleString()}
+                </time>
+                <QueryStatus status={item.status} />
+                <Typography.Text copyable>{item.query_id}</Typography.Text>
+              </Space>
+            </List.Item>
+          )}
+        />
+      )}
+      {receipt && (
+        <Card title={t("hub.enterprise.queryReads")} size="small">
+          <Typography.Paragraph copyable>
+            {receipt.query_id}
+          </Typography.Paragraph>
+          {receipt.reads.length ? (
+            <ul>
+              {receipt.reads.map((read, index) => (
+                <li key={`${read.service}-${index}`}>
+                  <Space wrap>
+                    {t(`hub.enterprise.${read.service}`)}{" "}
+                    <QueryStatus status={read.status} />
+                  </Space>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <Typography.Text>
+              {t("hub.enterprise.noQueryReads")}
+            </Typography.Text>
+          )}
+        </Card>
       )}
     </Space>
   );
@@ -911,6 +1026,17 @@ export default function EnterprisePanel({
                 },
               ]
             : []),
+          {
+            key: "employee-support",
+            label: t("hub.enterprise.employeeSupport"),
+            children: (
+              <Space direction="vertical" style={{ width: "100%" }}>
+                <EnterpriseChecks employee />
+                <MyEnterpriseQueries />
+              </Space>
+            ),
+            destroyOnHidden: true,
+          },
           ...(admin
             ? [
                 {

@@ -2667,7 +2667,8 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
                     assert call["params"]["cursor"] == "second"
                     result = {"tools": [{"name": "list_jira_issues"}]}
             else:
-                assert call["params"]["_meta"]["io.enterprisemcp/includeJiraProjectGrants"] is True
+                if str(request.url).endswith("/oa/modern"):
+                    return httpx.Response(403, json={"private": secret})
                 result = {"tools": [{"name": "get_jira_issue",
                                      "_meta": {"io.enterprisemcp/jiraProjectGrants": ["OPS"]}}]}
         elif call["method"] == "resources/read":
@@ -2727,6 +2728,17 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         alice_headers = _headers(alice_token)
         bob_headers = _headers(bob_token)
         path = "/api/hub/enterprise"
+        with patch("qwenpaw.hub.ad_auth.ActiveDirectory.probe_session_reader") as reader_probe:
+            report = client.post(path + "/me/check", headers=bob_headers)
+            reader_probe.assert_not_called()
+        assert report.status_code == 200 and "no-store" in report.headers["Cache-Control"]
+        assert report.json()["checks"] == {
+            "knowledge": {"status": "ready", "base_count": 1},
+            "jira": {"status": "partial", "visible_tools": ["get_jira_issue"]},
+            "oa": {"status": "access_denied"},
+        }
+        assert "KB_BOB" not in report.text and secret not in report.text
+        assert not order_payloads
         assert client.post(path + "/knowledge/search", headers=alice_headers, json={
             "question": "Purchase", "base": "KB_BOB",
         }).status_code == 403
@@ -2819,6 +2831,8 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         time.sleep(0.3)
         assert client.get(policy, headers=_headers(secret)).json() == {"active": False}
         assert client.get(path + "/knowledge/bases", headers=alice_headers).status_code == 401
+        assert client.get(path + "/me/queries", headers=alice_headers).status_code == 401
+        assert client.get(path + "/me/queries/" + query_id, headers=alice_headers).status_code == 401
         with TestClient(state.model_listener.app) as internal:
             assert internal.post(TOOL_PATH + "/jira", headers=authorized, json=jira_query).status_code == 401
 
@@ -2870,6 +2884,61 @@ def test_admin_can_check_without_enterprise_configuration(admin_client):
     assert response.json()["query_enabled"] is False
     assert set(response.json()["checks"]) == {"directory", "knowledge", "jira", "oa"}
     assert all(check["status"] == "not_configured" for check in response.json()["checks"].values())
+
+
+def test_employee_query_receipts_are_private_and_survive_hub_restart(tmp_path):
+    path = "/api/hub/enterprise/me/queries"
+    own_id = uuid.uuid4().hex
+    colleague_id = uuid.uuid4().hex
+    with _client(tmp_path) as client:
+        admin = _headers(_register(client, "owner"))
+        alice, alice_token = _create_user(client, "alice")
+        bob, bob_token = _create_user(client, "bob")
+        store = client.app.state.operations
+        for employee, query_id in ((alice, own_id), (bob, colleague_id)):
+            for action, detail in (
+                ("enterprise.query", {"status": 403}),
+                ("enterprise.read", {"service": "jira", "status": 403}),
+            ):
+                store.record(
+                    actor_user_id=employee.user_id,
+                    actor_username=employee.username,
+                    action=action,
+                    resource_type="enterprise_query",
+                    resource_id=query_id,
+                    correlation_id=query_id,
+                    outcome="failure",
+                    detail={**detail, "other": "unexposed details"},
+                )
+        # Matching the query ID does not confer ownership of a nested read.
+        store.record(
+            actor_user_id=bob.user_id,
+            actor_username=bob.username,
+            action="enterprise.read",
+            resource_type="enterprise_query",
+            resource_id=own_id,
+            correlation_id=own_id,
+            detail={"service": "oa", "status": 200},
+        )
+
+    with _client(tmp_path) as restarted:
+        assert restarted.get(path).status_code == 401
+        assert restarted.post("/api/hub/enterprise/me/check").status_code == 401
+        alice_headers = _headers(alice_token)
+        listing = restarted.get(path, headers=alice_headers, params={"user_id": bob.user_id})
+        assert listing.status_code == 200 and "no-store" in listing.headers["Cache-Control"]
+        receipt = restarted.get(f"{path}/{own_id}", headers=alice_headers)
+        assert receipt.status_code == 200 and "no-store" in receipt.headers["Cache-Control"]
+        own = listing.json()["items"]
+        assert own == [{"query_id": own_id, "status": 403, "created_at": receipt.json()["created_at"]}]
+        assert receipt.json() == {**own[0], "reads": [{"service": "jira", "status": 403}]}
+        assert restarted.get(path, headers=_headers(bob_token)).json()["items"][0]["query_id"] == colleague_id
+        missing = restarted.get(f"{path}/{uuid.uuid4().hex}", headers=alice_headers)
+        forbidden = restarted.get(f"{path}/{colleague_id}", headers=alice_headers)
+        assert forbidden.status_code == missing.status_code == 404
+        assert forbidden.json() == missing.json()
+        assert restarted.get(f"{path}/{own_id}", headers=admin).status_code == 404
+        assert restarted.get(f"{path}/invalid", headers=alice_headers).status_code == 422
 
 
 def test_oa_request_survives_timeout_and_restart_without_cross_employee_execution(

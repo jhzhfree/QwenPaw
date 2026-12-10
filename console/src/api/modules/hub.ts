@@ -101,12 +101,19 @@ export interface HubAuditEvent {
 
 export type HubEnterpriseService = "directory" | "knowledge" | "jira" | "oa";
 
-export interface HubEnterpriseCheck {
+export type HubEmployeeEnterpriseService = Exclude<
+  HubEnterpriseService,
+  "directory"
+>;
+
+export interface HubEnterpriseCheck<
+  Service extends HubEnterpriseService = HubEnterpriseService,
+> {
   checked_at: string;
   auth_source: "ad" | "local";
   query_enabled: boolean;
   checks: Record<
-    HubEnterpriseService,
+    Service,
     {
       status:
         | "ready"
@@ -121,6 +128,16 @@ export interface HubEnterpriseCheck {
       visible_tools?: string[];
     }
   >;
+}
+
+export interface HubEnterpriseQuerySummary {
+  query_id: string;
+  created_at: string;
+  status: number | null;
+}
+
+export interface HubEnterpriseQueryReceipt extends HubEnterpriseQuerySummary {
+  reads: { service: HubEmployeeEnterpriseService; status: number }[];
 }
 
 export interface HubOverview {
@@ -320,6 +337,19 @@ export const hubApi = {
     request<HubEnterpriseCheck>("/hub/admin/enterprise/check", {
       method: "POST",
     }),
+  myEnterpriseCheck: () =>
+    request<HubEnterpriseCheck<HubEmployeeEnterpriseService>>(
+      "/hub/enterprise/me/check",
+      { method: "POST" },
+    ),
+  myEnterpriseQueries: () =>
+    request<{ items: HubEnterpriseQuerySummary[] }>(
+      "/hub/enterprise/me/queries",
+    ),
+  myEnterpriseQuery: (id: string) =>
+    request<HubEnterpriseQueryReceipt>(
+      `/hub/enterprise/me/queries/${encodeURIComponent(id)}`,
+    ),
   enterpriseQuery: (
     agentId: string,
     question: string,

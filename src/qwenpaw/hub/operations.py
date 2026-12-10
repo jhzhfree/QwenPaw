@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import uuid
 from pathlib import Path
@@ -128,6 +129,79 @@ class HubOperationsStore:
             "disk_total": disk.total,
             "disk_free": disk.free,
             "disk_path": str(data_path),
+        }
+
+    def recent_enterprise_queries(self, actor_user_id: str) -> list[dict]:
+        """Return the latest authenticated query receipts for one owner."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT resource_id, created_at, detail_json
+                FROM hub_audit_events
+                WHERE actor_user_id = ? AND resource_type = 'enterprise_query'
+                  AND action = 'enterprise.query'
+                ORDER BY created_at DESC, event_id DESC LIMIT 20
+                """,
+                (actor_user_id,),
+            ).fetchall()
+        return [
+            self._enterprise_query_summary(row)
+            for row in rows
+            if re.fullmatch(r"[0-9a-f]{32}", row["resource_id"])
+        ]
+
+    def enterprise_query_receipt(
+        self,
+        actor_user_id: str,
+        query_id: str,
+    ) -> dict | None:
+        """Project an owned query and its reads onto safe receipt fields."""
+        with self._connect() as connection:
+            summary = connection.execute(
+                """
+                SELECT resource_id, created_at, detail_json
+                FROM hub_audit_events
+                WHERE actor_user_id = ? AND resource_type = 'enterprise_query'
+                  AND resource_id = ? AND action = 'enterprise.query'
+                ORDER BY created_at DESC, event_id DESC LIMIT 1
+                """,
+                (actor_user_id, query_id),
+            ).fetchone()
+            if summary is None:
+                return None
+            rows = connection.execute(
+                """
+                SELECT detail_json FROM hub_audit_events
+                WHERE actor_user_id = ? AND resource_type = 'enterprise_query'
+                  AND resource_id = ? AND action = 'enterprise.read'
+                ORDER BY created_at, event_id LIMIT 20
+                """,
+                (actor_user_id, query_id),
+            ).fetchall()
+        reads = []
+        for row in rows:
+            detail = json.loads(row["detail_json"])
+            service = detail.get("service")
+            status = detail.get("status")
+            if (
+                service in ("knowledge", "jira", "oa")
+                and type(status) is int
+                and 100 <= status <= 599
+            ):
+                reads.append({"service": service, "status": status})
+        return {**self._enterprise_query_summary(summary), "reads": reads}
+
+    @staticmethod
+    def _enterprise_query_summary(row: sqlite3.Row) -> dict:
+        status = json.loads(row["detail_json"]).get("status")
+        return {
+            "query_id": row["resource_id"],
+            "created_at": row["created_at"],
+            "status": (
+                status
+                if type(status) is int and 100 <= status <= 599
+                else None
+            ),
         }
 
     @staticmethod
