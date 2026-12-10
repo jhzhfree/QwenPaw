@@ -16,7 +16,6 @@ from pathlib import Path
 from functools import partial
 from typing import Any, Iterable
 
-from .enterprise_tools import build_enterprise_tools
 from .steer import current_steer, SteerMiddleware
 
 from .._session_request import is_ephemeral_request
@@ -159,8 +158,6 @@ class AgentBuilder:
             )
         else:
             tools = []
-
-        tools.extend(build_enterprise_tools(governor, request_context))
 
         if extra_tools:
             tools.extend(

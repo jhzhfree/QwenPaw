@@ -20,6 +20,7 @@ import {
   Typography,
 } from "antd";
 import { useTranslation } from "react-i18next";
+import { agentsApi } from "../../api/modules/agents";
 import { hubApi, type HubOARequest } from "../../api/modules/hub";
 
 function useAction() {
@@ -616,6 +617,127 @@ function WorkOrders() {
   );
 }
 
+function EnterpriseQuery() {
+  const { t } = useTranslation();
+  const { busy, error, run } = useAction();
+  const [options, setOptions] = useState<{ value: string; label: string }[]>();
+  const [loadError, setLoadError] = useState("");
+  const [agent, setAgent] = useState<string>();
+  const [question, setQuestion] = useState("");
+  const [answer, setAnswer] = useState("");
+  const inFlight = useRef<AbortController | null>(null);
+  useEffect(() => {
+    let active = true;
+    void agentsApi.listAgents().then(
+      ({ agents }) => {
+        if (!active) return;
+        const personal = agents
+          .filter(
+            (item) =>
+              item.enabled &&
+              item.backend === "qwenpaw" &&
+              !item.managed_by_app,
+          )
+          .map((item) => ({ value: item.id, label: item.name || item.id }));
+        setOptions(personal);
+        setAgent(personal[0]?.value);
+      },
+      (failure: Error) => {
+        if (active) setLoadError(failure.message);
+      },
+    );
+    return () => {
+      active = false;
+      inFlight.current?.abort();
+    };
+  }, []);
+
+  return (
+    <Space direction="vertical" style={{ width: "100%" }}>
+      <Typography.Text>{t("hub.enterprise.queryRetention")}</Typography.Text>
+      {loadError && <Alert type="error" message={loadError} />}
+      {options?.length === 0 && (
+        <Alert type="warning" message={t("hub.enterprise.noNativeAgent")} />
+      )}
+      <Form
+        layout="vertical"
+        onFinish={() => {
+          if (!agent || !question.trim() || busy) return;
+          setAnswer("");
+          const controller = new AbortController();
+          inFlight.current?.abort();
+          inFlight.current = controller;
+          void run(async () => {
+            const result = await hubApi.enterpriseQuery(
+              agent,
+              question.trim(),
+              controller.signal,
+            );
+            if (!controller.signal.aborted) setAnswer(result.answer);
+          });
+        }}
+      >
+        <Form.Item
+          label={t("hub.enterprise.queryAgent")}
+          htmlFor="enterprise-query-agent"
+        >
+          <Select
+            id="enterprise-query-agent"
+            options={options}
+            loading={!options && !loadError}
+            value={agent}
+            onChange={(value) => {
+              setAgent(value);
+              setAnswer("");
+            }}
+            disabled={busy}
+          />
+        </Form.Item>
+        <Form.Item
+          label={t("hub.enterprise.question")}
+          htmlFor="enterprise-query-question"
+        >
+          <Input.TextArea
+            id="enterprise-query-question"
+            maxLength={2048}
+            rows={3}
+            value={question}
+            onChange={(event) => setQuestion(event.target.value)}
+            disabled={busy}
+          />
+        </Form.Item>
+        <Space>
+          <Button
+            type="primary"
+            htmlType="submit"
+            loading={busy}
+            disabled={!agent || !question.trim()}
+          >
+            {t("hub.enterprise.querySubmit")}
+          </Button>
+          <Button
+            disabled={busy || (!answer && !question)}
+            onClick={() => {
+              setQuestion("");
+              setAnswer("");
+            }}
+          >
+            {t("hub.enterprise.clearQuery")}
+          </Button>
+        </Space>
+      </Form>
+      {error && <Alert type="error" message={error} />}
+      {answer && (
+        <Card size="small" title={t("hub.enterprise.queryAnswer")}>
+          <Typography.Paragraph style={{ whiteSpace: "pre-wrap" }}>
+            {answer}
+          </Typography.Paragraph>
+        </Card>
+      )}
+    </Space>
+  );
+}
+
 export default function EnterprisePanel({ revision }: { revision: number }) {
   const { t } = useTranslation();
   const [settings, setSettings] =
@@ -655,12 +777,24 @@ export default function EnterprisePanel({ revision }: { revision: number }) {
         <Alert type="info" message={t("hub.enterprise.chatToolsEnabled")} />
       )}
       <Tabs
-        items={panels
-          .filter(({ key }) => settings[key])
-          .map((panel) => ({
-            ...panel,
-            label: t(`hub.enterprise.${panel.key}`),
-          }))}
+        items={[
+          ...panels
+            .filter(({ key }) => settings[key])
+            .map((panel) => ({
+              ...panel,
+              label: t(`hub.enterprise.${panel.key}`),
+            })),
+          ...(settings.chat_tools_enabled
+            ? [
+                {
+                  key: "query",
+                  label: t("hub.enterprise.queryTab"),
+                  children: <EnterpriseQuery />,
+                  destroyOnHidden: true,
+                },
+              ]
+            : []),
+        ]}
       />
     </section>
   );

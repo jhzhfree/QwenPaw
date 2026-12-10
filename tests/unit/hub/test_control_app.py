@@ -2684,7 +2684,7 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
             result = {"structuredContent": data}
         return httpx.Response(200, json={"jsonrpc": "2.0", "id": call["id"], "result": result})
 
-    from qwenpaw.enterprise_chat import TOOL_PATH, TURN_HEADER
+    from qwenpaw.enterprise_chat import QUERY_PATH, TOOL_PATH, TURN_HEADER
 
     turn_headers = []
 
@@ -2747,13 +2747,21 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         assert client.post("/api/console/chat", headers={
             **alice_headers, TURN_HEADER: "forged",
         }, json={}).status_code == 200
+        assert turn_headers[-1] is None
+        query_path = f"/api/{QUERY_PATH}"
+        assert client.post(query_path, headers={
+            **alice_headers, TURN_HEADER: "forged",
+        }, json={}).status_code == 200
         turn = turn_headers[-1]
         assert turn and turn != "forged"
         assert client.get("/api/hub/me", headers=_headers(turn)).status_code == 401
         assert client.post(TOOL_PATH + "/jira", headers=alice_headers, json={}).status_code == 404
 
-        assert client.post("/api/console/chat", headers=bob_headers, json={}).status_code == 200
+        assert client.post(query_path, headers=bob_headers, json={}).status_code == 200
         state = client.app.state
+        with monkeypatch.context() as disabled:
+            disabled.setattr(state.auth_service, "refresh_session", lambda _: None)
+            assert client.post(query_path, headers=alice_headers, json={}).status_code == 401
         records = {record.owner_user_id: record for record in state.runtime_service.registry.list()}
         alice_runtime = state.model_catalog.issue_token(records[alice["user_id"]])
         bob_runtime = state.model_catalog.issue_token(records[bob["user_id"]])
@@ -2771,6 +2779,10 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
             assert internal.post(TOOL_PATH + "/oa/decisions", headers=authorized, json=data).status_code == 404
             claims = state.auth_service.read_token_payload(turn)
             assert claims is not None
+            old_turn = state.auth_service.sign_token_payload({**claims, "purpose": "enterprise-chat-turn"})
+            assert internal.post(TOOL_PATH + "/jira", headers={
+                **authorized, TURN_HEADER: old_turn,
+            }, json=jira_query).status_code == 401
             limited = state.auth_service.sign_token_payload({**claims, "services": ["knowledge"]})
             assert internal.post(TOOL_PATH + "/jira?service=knowledge", headers={
                 **authorized, TURN_HEADER: limited,

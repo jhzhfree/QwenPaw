@@ -4944,7 +4944,14 @@
   "hub": {
     "enterprise": {
       "clientId": "Employee workload ID",
-      "chatToolsEnabled": "Query configured enterprise services in personal agent chat. Use the enterprise workspace to process OA work orders.",
+      "chatToolsEnabled": "Use Agent live query to look up configured enterprise services.",
+      "queryTab": "Agent live query",
+      "queryRetention": "Each query uses your current access. The question and answer are cleared when you leave this tab.",
+      "queryAgent": "Personal agent",
+      "noNativeAgent": "Enable at least one personal agent using the QwenPaw runtime.",
+      "querySubmit": "Query enterprise data",
+      "clearQuery": "Clear question and answer",
+      "queryAnswer": "Answer",
       "moreIssues": "Jira has more recent issues.",
       "fields": {
         "issue_key": "Issue",

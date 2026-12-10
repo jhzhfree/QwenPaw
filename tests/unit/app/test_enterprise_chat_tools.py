@@ -1,25 +1,58 @@
-"""The console gives only its authenticated producer access to enterprise tools."""
+"""Exercise isolated enterprise questions through the real agent tool loop."""
 
 import base64
 import json
 from functools import partial
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
-from uuid import uuid4
 
 import httpx
 import pytest
+from agentscope.message import TextBlock, ToolCallBlock
+from agentscope.model import ChatModelBase, ChatResponse
 from fastapi import FastAPI
 
-from qwenpaw.app.routers import console
-from qwenpaw.app.task_tracker import TaskTracker
-from qwenpaw.enterprise_chat import TOOL_PATH, TURN_HEADER
+from qwenpaw.app.routers import enterprise_query
+from qwenpaw.enterprise_chat import QUERY_PATH, TOOL_PATH, TURN_HEADER
 from qwenpaw.runtime import enterprise_tools
 from qwenpaw.runtime.builder import AgentBuilder
 
 
+class QueryModel(ChatModelBase):
+    def __init__(self):
+        super().__init__(None, "fixture", self.Parameters(), stream=False)
+        self.formatter = SimpleNamespace(supported_input_media_types=set())
+        self.initial_inputs = []
+
+    async def count_tokens(self, *args, **kwargs):
+        return 1
+
+    async def __call__(self, messages, tools=(), **kwargs):
+        if len(messages) == 2:
+            assert {tool["function"]["name"] for tool in tools} == {
+                "query_enterprise_jira"
+            }
+            self.initial_inputs.append(messages[-1].get_text_content())
+            return ChatResponse(
+                content=[
+                    ToolCallBlock(
+                        id="lookup",
+                        name="query_enterprise_jira",
+                        input='{"project":"OPS","issue":"OPS-7"}',
+                    )
+                ],
+                is_last=True,
+            )
+        last = json.dumps(messages[-1].model_dump(), ensure_ascii=False)
+        evidence = (
+            "Authorized fixture ticket"
+            if "Authorized fixture ticket" in last
+            else "Fabricated answer after denial"
+        )
+        return ChatResponse(content=[TextBlock(text=evidence)], is_last=True)
+
+
 @pytest.mark.asyncio
-async def test_enterprise_tool_grant_stays_in_authenticated_console_producer(
+async def test_query_requires_fresh_results_and_never_reuses_previous_context(
     monkeypatch,
 ):
     grant = (
@@ -28,18 +61,19 @@ async def test_enterprise_tool_grant_stays_in_authenticated_console_producer(
     monkeypatch.setenv("QWENPAW_RUNTIME_INTERNAL_TOKEN", "runtime-boundary")
     monkeypatch.setenv("QWENPAW_HUB_MODEL_TOKEN", "listener-credential")
     monkeypatch.setenv("QWENPAW_HUB_MODEL_URL", "http://hub.test")
+    model = QueryModel()
+    requests = []
 
     def hub_listener(request):
         assert request.url.path == TOOL_PATH + "/jira"
         assert request.headers[TURN_HEADER] == grant
         assert request.headers["Authorization"] == "Bearer listener-credential"
-        assert json.loads(request.content) == {
-            "project": "OPS",
-            "issue": "OPS-7",
-        }
-        return httpx.Response(
-            200, json={"summary": "Authorized fixture ticket"}
-        )
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            return httpx.Response(
+                200, json={"summary": "Authorized fixture ticket"}
+            )
+        return httpx.Response(200, json={"code": "ASSET_UNAVAILABLE"})
 
     monkeypatch.setattr(
         enterprise_tools,
@@ -52,82 +86,62 @@ async def test_enterprise_tool_grant_stays_in_authenticated_console_producer(
             HTTPError=httpx.HTTPError,
         ),
     )
-    builder = AgentBuilder()
-    config = SimpleNamespace(coding_mode=SimpleNamespace(enabled=False))
-
-    async def stream_one(payload):
-        assert grant not in repr(payload)
-        toolkit = await builder.build_toolkit(config)
-        assert await toolkit.get_tool("search_enterprise_knowledge") is None
-        tool = await toolkit.get_tool("query_enterprise_jira")
-        if tool is not None:
-            assert tool.is_read_only
-            result = await tool.call(project="OPS", issue="OPS-7")
-            yield f"data: {result.content[0].text}\n\n"
-        else:
-            yield "data: no enterprise tools\n\n"
-
-    workspace = SimpleNamespace(
-        channel_manager=SimpleNamespace(
-            get_channel=AsyncMock(
-                return_value=SimpleNamespace(
-                    stream_one=stream_one,
-                    resolve_session_id=lambda **args: "fixture",
-                )
-            )
+    config = SimpleNamespace(
+        agents=SimpleNamespace(
+            profiles={"fixture": SimpleNamespace(enabled=True)}
         ),
-        chat_manager=SimpleNamespace(
-            get_or_create_chat=AsyncMock(
-                side_effect=lambda *args, **kwargs: SimpleNamespace(
-                    id=uuid4().hex,
-                    name="Existing chat",
-                    last_finished_at=True,
-                    meta={},
-                )
-            ),
-            mark_chat_finished=AsyncMock(),
-            can_start_run=AsyncMock(return_value=True),
-        ),
-        task_tracker=TaskTracker(reconnect_grace_seconds=0),
     )
+    monkeypatch.setattr(enterprise_query, "load_config", lambda: config)
     monkeypatch.setattr(
-        console, "get_agent_for_request", AsyncMock(return_value=workspace)
+        enterprise_query,
+        "load_agent_config",
+        lambda _: SimpleNamespace(
+            backend="qwenpaw",
+            template_id=None,
+            fallback_policy=SimpleNamespace(enabled=True),
+        ),
     )
+
+    def build_model(_builder, profile):
+        assert not profile.fallback_policy.enabled
+        return model, None
+
+    monkeypatch.setattr(AgentBuilder, "build_model", build_model)
     app = FastAPI()
-    app.include_router(console.router, prefix="/api")
-    body = {
-        "input": [
-            {
-                "role": "user",
-                "type": "message",
-                "content": [
-                    {"type": "text", "text": "Read OPS-7"},
-                ],
-            }
-        ]
-    }
+    app.include_router(enterprise_query.router, prefix="/api")
+    app.state.multi_agent_manager = None
+    endpoint = f"/api/{QUERY_PATH}"
+    auth = {TURN_HEADER: grant, "X-QwenPaw-Runtime-Token": "runtime-boundary"}
+    body = {"agent_id": "fixture", "question": "Read OPS-7"}
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://runtime"
     ) as client:
-        reply = await client.post(
-            "/api/console/chat",
-            json=body,
-            headers={
-                TURN_HEADER: grant,
-                "X-QwenPaw-Runtime-Token": "runtime-boundary",
-            },
+        assert (await client.post(endpoint, json=body)).status_code == 401
+        assert (
+            await client.post(
+                endpoint, json=body, headers={TURN_HEADER: grant}
+            )
+        ).status_code == 401
+        assert (
+            await client.post(
+                endpoint, json={**body, "session_id": "old-chat"}, headers=auth
+            )
+        ).status_code == 422
+        assert (
+            await client.post(
+                endpoint, json={**body, "agent_id": "other"}, headers=auth
+            )
+        ).status_code == 404
+        reply = await client.post(endpoint, json=body, headers=auth)
+        assert reply.json() == {"answer": "Authorized fixture ticket"}
+        assert reply.headers["Cache-Control"] == "private, no-store"
+        denied = await client.post(
+            endpoint,
+            json={**body, "question": "Read OPS-7 again"},
+            headers=auth,
         )
-        assert "Authorized fixture ticket" in reply.text
-        assert grant not in reply.text
-        reply = await client.post(
-            "/api/console/chat", json=body, headers={TURN_HEADER: grant}
-        )
-        assert "no enterprise tools" in reply.text
-        reply = await client.post(
-            "/api/console/chat",
-            json=body,
-            headers={
-                "X-QwenPaw-Runtime-Token": "runtime-boundary",
-            },
-        )
-        assert "no enterprise tools" in reply.text
+        assert denied.status_code == 403
+        assert "Authorized fixture ticket" not in denied.text
+        assert "Fabricated answer" not in denied.text
+    assert requests == [{"project": "OPS", "issue": "OPS-7"}] * 2
+    assert model.initial_inputs == ["Read OPS-7", "Read OPS-7 again"]

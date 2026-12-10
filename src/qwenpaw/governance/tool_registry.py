@@ -472,16 +472,6 @@ def _register_non_descriptor_tools(registry: ToolRegistry) -> None:
             policy_name=policy_name,
             owner="builtin",
         )
-    # Enterprise reads use the authenticated local Hub listener.
-    for name in (
-        "search_enterprise_knowledge",
-        "query_enterprise_jira",
-        "read_enterprise_oa_order",
-    ):
-        register_tool_governance(
-            registry, python_name=name, tool_type="internal", target_param="",
-            policy_name=name, owner="builtin",
-        )
     # Current-context recall is opt-in and collected by AgentBuilder,
     # so it stays out of the global @tool_descriptor builtin set.
     register_tool_governance(

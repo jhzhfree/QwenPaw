@@ -1,14 +1,19 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
+import { agentsApi } from "../../api/modules/agents";
 import { hubApi, type HubOARequest } from "../../api/modules/hub";
 import EnterprisePanel from "./EnterprisePanel";
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
+vi.mock("../../api/modules/agents", () => ({
+  agentsApi: { listAgents: vi.fn() },
+}));
 vi.mock("../../api/modules/hub", () => ({
   hubApi: {
     enterpriseSettings: vi.fn(),
+    enterpriseQuery: vi.fn(),
     enterpriseWorkOrder: vi.fn(),
     enterpriseDecision: vi.fn(),
     enterpriseDecisionStatus: vi.fn(),
@@ -17,6 +22,68 @@ vi.mock("../../api/modules/hub", () => ({
     enterpriseResumeOARequest: vi.fn(),
   },
 }));
+
+it("clears live queries when switching tabs and shows a fresh access denial", async () => {
+  vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({
+    knowledge: false,
+    jira: false,
+    oa: true,
+    chat_tools_enabled: true,
+    client_id: "qwenpaw-fixture",
+    issuer: "https://hub.example.test/identity",
+  });
+  vi.mocked(hubApi.enterpriseOARequests).mockResolvedValue({
+    items: [],
+    next_cursor: null,
+  });
+  vi.mocked(agentsApi.listAgents).mockResolvedValue({
+    agents: [
+      {
+        id: "buyer",
+        name: "Buyer",
+        description: "",
+        workspace_dir: "/test",
+        enabled: true,
+        backend: "qwenpaw",
+      },
+    ],
+  });
+  vi.mocked(hubApi.enterpriseQuery)
+    .mockResolvedValueOnce({ answer: "Visible while authorized" })
+    .mockRejectedValueOnce(new Error("Access removed"));
+  render(<EnterprisePanel revision={0} />);
+  const live = await screen.findByRole("tab", {
+    name: "hub.enterprise.queryTab",
+  });
+  const run = async () => {
+    const question = await screen.findByLabelText("hub.enterprise.question");
+    fireEvent.change(question, { target: { value: " Read OPS-7 " } });
+    const submit = screen.getByRole("button", {
+      name: "hub.enterprise.querySubmit",
+    });
+    await waitFor(() => expect(submit).toBeEnabled());
+    fireEvent.click(submit);
+  };
+  fireEvent.click(live);
+  await run();
+  await screen.findByText("Visible while authorized");
+  expect(hubApi.enterpriseQuery).toHaveBeenCalledWith(
+    "buyer",
+    "Read OPS-7",
+    expect.any(AbortSignal),
+  );
+  fireEvent.click(screen.getByRole("tab", { name: "hub.enterprise.oa" }));
+  await waitFor(() =>
+    expect(screen.queryByText("Visible while authorized")).toBeNull(),
+  );
+  fireEvent.click(live);
+  expect(await screen.findByLabelText("hub.enterprise.question")).toHaveValue(
+    "",
+  );
+  await run();
+  await screen.findByText("Access removed");
+  expect(screen.queryByText("Visible while authorized")).toBeNull();
+});
 
 it("restores a saved request after reopening and enables continuation only after approval", async () => {
   vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({

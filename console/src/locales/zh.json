@@ -4769,7 +4769,14 @@
   "hub": {
     "enterprise": {
       "clientId": "员工工作负载 ID",
-      "chatToolsEnabled": "可以在私人智能体聊天中查询已配置的企业应用。OA 工单办理请使用企业工作台。",
+      "chatToolsEnabled": "使用「智能体即时查询」查询已配置的企业应用。",
+      "queryTab": "智能体即时查询",
+      "queryRetention": "每次查询使用当前权限取数。问答仅在本页显示，离开此标签页后清除。",
+      "queryAgent": "私人智能体",
+      "noNativeAgent": "请启用至少一个使用 QwenPaw 原生运行时的私人智能体。",
+      "querySubmit": "查询企业资料",
+      "clearQuery": "清除问答",
+      "queryAnswer": "查询结果",
       "moreIssues": "Jira 还有更多近期工单。",
       "fields": {
         "issue_key": "工单编号",

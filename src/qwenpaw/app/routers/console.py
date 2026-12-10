@@ -7,7 +7,6 @@ import asyncio
 import json
 import logging
 import math
-import os
 import re
 import time
 import uuid
@@ -30,8 +29,6 @@ from qwenpaw.schemas import (
     AgentRequest,
     _coerce_content_item,
 )
-from qwenpaw.enterprise_chat import TURN_HEADER
-from qwenpaw.runtime.enterprise_tools import enter_enterprise_turn
 from qwenpaw.tool_calls import CancelReason
 from qwenpaw.utils.timeout import resolve_stream_task_timeout
 from ...providers.thinking import ThinkingPreference
@@ -46,7 +43,6 @@ from ...utils.io_utils import run_sync_io
 from ...utils.logging import LOG_FILE_PATH, sanitize_log_value
 from ..agent_context import get_agent_for_request
 from ..approvals.display import approval_display_fields
-from ..auth import runtime_token_matches
 from ..chats.models import ChatUpdate
 from ..chats.title_generator import generate_and_update_title
 from ..replay_snapshot import ReplayPrefix
@@ -550,23 +546,16 @@ async def post_console_chat(
         # the router no longer pre-resolves or injects them.
 
         try:
-            grant = ""
-            if runtime_token_matches(
-                os.environ.get("QWENPAW_RUNTIME_INTERNAL_TOKEN", ""),
-                request.headers.get("X-QwenPaw-Runtime-Token", ""),
-            ):
-                grant = request.headers.get(TURN_HEADER, "")
-            with enter_enterprise_turn(grant):
-                queue, is_new_run = await tracker.attach_or_start(
+            queue, is_new_run = await tracker.attach_or_start(
+                chat.id,
+                native_payload,
+                console_channel.stream_one,
+                owner=workspace,
+                on_finished=workspace.chat_manager.mark_chat_finished,
+                can_start=lambda: workspace.chat_manager.can_start_run(
                     chat.id,
-                    native_payload,
-                    console_channel.stream_one,
-                    owner=workspace,
-                    on_finished=workspace.chat_manager.mark_chat_finished,
-                    can_start=lambda: workspace.chat_manager.can_start_run(
-                        chat.id,
-                    ),
-                )
+                ),
+            )
         except RunUnavailableError as exc:
             raise HTTPException(409, str(exc)) from exc
         if not is_new_run:

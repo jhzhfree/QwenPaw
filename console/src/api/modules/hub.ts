@@ -287,6 +287,12 @@ export const hubApi = {
       client_id: string;
       issuer: string;
     }>("/hub/enterprise"),
+  enterpriseQuery: (agentId: string, question: string, signal: AbortSignal) =>
+    request<{ answer: string }>("/console/enterprise-query", {
+      method: "POST",
+      body: JSON.stringify({ agent_id: agentId, question }),
+      signal,
+    }),
   enterpriseKnowledgeBases: () =>
     request<{ id: string; name: string; description: string }[]>(
       "/hub/enterprise/knowledge/bases",

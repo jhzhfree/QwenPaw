@@ -39,7 +39,7 @@ from ..app.exception_handlers import (
     request_validation_error_handler,
 )
 from ..constant import CORS_ORIGINS
-from ..enterprise_chat import TOOL_PATH, TURN_HEADER
+from ..enterprise_chat import QUERY_PATH, TOOL_PATH, TURN_HEADER
 from ..utils.http import is_loopback_host
 from ..utils.oauth_callback import HUB_OAUTH_CALLBACK_URL_HEADER
 from ..plugins.browser_access import PAWAPP_SCOPE_HEADER
@@ -1763,6 +1763,13 @@ def create_hub_app(  # pylint: disable=too-many-statements
                 detail="Unknown Hub operation",
             )
         require_model_route(path, request.method)
+        app_session = getattr(request.state, "pawapp_session", None)
+        if path == QUERY_PATH and (
+            app_session is not None
+            or enterprise is None
+            or not enterprise.settings.chat_tools_enabled
+        ):
+            raise HTTPException(404, "Enterprise query is unavailable")
         record = await ensure_personal_runtime(session.user)
         require_session_runtime(request, record)
         target = runtime_url(
@@ -1815,14 +1822,12 @@ def create_hub_app(  # pylint: disable=too-many-statements
             if name.lower() not in excluded_request_headers
         }
         headers["X-QwenPaw-Runtime-Token"] = internal_token
-        app_session = getattr(request.state, "pawapp_session", None)
         if app_session is not None:
             headers[PAWAPP_SCOPE_HEADER] = quote(str(app_session["app"]), safe="")
         elif (
             request.method == "POST"
-            and path == "console/chat"
+            and path == QUERY_PATH
             and enterprise is not None
-            and enterprise.settings.chat_tools_enabled
         ):
             headers[TURN_HEADER] = await run_in_threadpool(
                 issue_enterprise_turn, enterprise, hub_auth, session, record,
@@ -1922,6 +1927,18 @@ def create_hub_app(  # pylint: disable=too-many-statements
         except BaseException:
             await client.aclose()
             raise
+
+        if path == QUERY_PATH and upstream.is_success:
+            try:
+                current = await run_in_threadpool(hub_auth.refresh_session, session)
+                if current is None:
+                    raise HTTPException(401, "Employee session is no longer active")
+            except BaseException:
+                try:
+                    await upstream.aclose()
+                finally:
+                    await client.aclose()
+                raise
 
         excluded_response_headers = {
             "connection",
