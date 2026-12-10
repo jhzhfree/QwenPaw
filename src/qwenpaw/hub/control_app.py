@@ -383,7 +383,11 @@ def create_hub_app(  # pylint: disable=too-many-statements
         return session.user
 
     if enterprise is not None:
-        app.include_router(enterprise_router(enterprise, hub_auth, require_session))
+        app.include_router(
+            enterprise_router(
+                enterprise, hub_auth, require_session, credential_vault,
+            )
+        )
 
     avatar_store = AvatarStore(
         runtime_service.root_dir / "profile" / "avatars.sqlite3",

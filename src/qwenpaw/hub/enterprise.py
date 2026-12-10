@@ -19,11 +19,14 @@ import httpx
 import jwt
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
-from fastapi import APIRouter, Depends, Header, HTTPException
+from cryptography.fernet import Fernet
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, UUID4
 from starlette.concurrency import run_in_threadpool
 
 from .auth import HubAuthService, HubSession, HubUser
+from .credentials import TenantCredentialVault
+from .oa_requests import OARequestConflict, OARequestDataError, OARequestStore
 
 _MCP_VERSION = "2026-07-28"
 _LIMIT = 1024 * 1024
@@ -88,6 +91,10 @@ class Decision(BaseModel):
     expected_version: Annotated[int, Field(strict=True, ge=1, le=999_999_999)]
     comment: Comment
     request_key: UUID4
+
+
+class OARequest(Decision):
+    order_id: OrderId
 
 
 def _https(url: str, path: str) -> str:
@@ -459,9 +466,44 @@ class EnterpriseAccess:
 
 
 def enterprise_router(
-    access: EnterpriseAccess, auth: HubAuthService, require_session
+    access: EnterpriseAccess,
+    auth: HubAuthService,
+    require_session,
+    vault: TenantCredentialVault,
 ) -> APIRouter:
     router = APIRouter()
+    oa = access.endpoints.get("oa")
+    history = (
+        OARequestStore(
+            vault.database_path,
+            Fernet(vault.get_or_create_system_secret("OA_REQUEST_CIPHER")),
+            f"{access.issuer}\n{access.settings.instance}\n{oa}",
+        )
+        if oa is not None
+        else None
+    )
+
+    def request_store() -> OARequestStore:
+        if history is None:
+            raise HTTPException(status_code=404, detail="OA is not configured")
+        return history
+
+    async def oa_status(request_key: str, session: HubSession) -> dict:
+        uri = f"emp://write-requests/status?key={request_key}"
+        result = await access.rpc(
+            session, "oa", "resources/read", uri, {"uri": uri}
+        )
+        try:
+            status_data = json.loads(result["contents"][0]["text"])
+            if isinstance(status_data, dict):
+                return status_data
+        except (KeyError, IndexError, TypeError, ValueError) as error:
+            raise HTTPException(
+                status_code=502, detail="Invalid OA request status"
+            ) from error
+        raise HTTPException(
+            status_code=502, detail="Invalid OA request status"
+        )
 
     @router.get("/api/hub/enterprise")
     def settings(session: HubSession = Depends(require_session)):
@@ -597,24 +639,80 @@ def enterprise_router(
             {"asset_id": order_id, **body.model_dump(mode="json")},
         )
 
+    @router.get("/api/hub/enterprise/oa/requests")
+    def requests(
+        before: UUID4 | None = None,
+        limit: int = Query(default=20, ge=1, le=50),
+        session: HubSession = Depends(require_session),
+    ):
+        return request_store().list(
+            session.user.user_id,
+            str(before) if before else None,
+            limit,
+        )
+
+    @router.post("/api/hub/enterprise/oa/requests")
+    async def create_request(
+        body: OARequest,
+        session: HubSession = Depends(require_session),
+    ):
+        arguments = {
+            "asset_id": body.order_id,
+            **body.model_dump(mode="json", exclude={"order_id"}),
+        }
+        try:
+            inserted = await run_in_threadpool(
+                request_store().save, session.user.user_id, arguments
+            )
+        except OARequestConflict as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        except OARequestDataError as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
+        if not inserted:
+            return await oa_status(str(body.request_key), session)
+        return await access.tool(
+            session, "oa", "process_oa_work_order", arguments
+        )
+
     @router.get("/api/hub/enterprise/oa/requests/{request_key}")
     async def status(
         request_key: UUID4, session: HubSession = Depends(require_session)
     ):
-        uri = f"emp://write-requests/status?key={request_key}"
-        result = await access.rpc(
-            session, "oa", "resources/read", uri, {"uri": uri}
-        )
+        return await oa_status(str(request_key), session)
+
+    @router.post("/api/hub/enterprise/oa/requests/{request_key}/resume")
+    async def resume(
+        request_key: UUID4, session: HubSession = Depends(require_session)
+    ):
+        key = str(request_key)
         try:
-            status_data = json.loads(result["contents"][0]["text"])
-            if isinstance(status_data, dict):
-                return status_data
-        except (KeyError, IndexError, TypeError, ValueError) as error:
+            arguments = await run_in_threadpool(
+                request_store().get, session.user.user_id, key
+            )
+        except OARequestDataError as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
+        if arguments is None:
             raise HTTPException(
-                status_code=502, detail="Invalid OA request status"
-            ) from error
-        raise HTTPException(
-            status_code=502, detail="Invalid OA request status"
+                status_code=404, detail="OA request unavailable"
+            )
+        current = await oa_status(key, session)
+        if (
+            current.get("tool") != "process_oa_work_order"
+            or current.get("asset") != arguments["asset_id"]
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="OA request does not match the original order",
+            )
+        if current.get("state") == "SUCCEEDED":
+            return current
+        if current.get("state") != "APPROVED":
+            raise HTTPException(
+                status_code=409,
+                detail="OA request is not approved for execution",
+            )
+        return await access.tool(
+            session, "oa", "process_oa_work_order", arguments
         )
 
     return router

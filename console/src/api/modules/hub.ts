@@ -12,6 +12,14 @@ export interface HubUser {
   updated_at: string;
 }
 
+export interface HubOARequest {
+  request_key: string;
+  order_id: string;
+  action: "COMPLETE" | "RETURN";
+  expected_version: number;
+  created_at: string;
+}
+
 export interface HubRuntime {
   runtime_id: string;
   tenant_id: string;
@@ -322,6 +330,27 @@ export const hubApi = {
   enterpriseDecisionStatus: (key: string) =>
     request<Record<string, unknown>>(
       `/hub/enterprise/oa/requests/${encodeURIComponent(key)}`,
+    ),
+  enterpriseOARequests: (before?: string) =>
+    request<{ items: HubOARequest[]; next_cursor: string | null }>(
+      `/hub/enterprise/oa/requests${
+        before ? `?before=${encodeURIComponent(before)}` : ""
+      }`,
+    ),
+  enterpriseCreateOARequest: (
+    body: Pick<
+      HubOARequest,
+      "order_id" | "action" | "expected_version" | "request_key"
+    > & { comment: string },
+  ) =>
+    request<Record<string, unknown>>("/hub/enterprise/oa/requests", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  enterpriseResumeOARequest: (key: string) =>
+    request<Record<string, unknown>>(
+      `/hub/enterprise/oa/requests/${encodeURIComponent(key)}/resume`,
+      { method: "POST" },
     ),
   me: () => request<HubUser>("/hub/me"),
   changePassword: (newPassword: string) =>

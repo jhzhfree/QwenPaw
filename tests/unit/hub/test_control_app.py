@@ -2733,3 +2733,173 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         time.sleep(0.3)
         assert client.get(policy, headers=_headers(secret)).json() == {"active": False}
         assert client.get(path + "/knowledge/bases", headers=alice_headers).status_code == 401
+
+
+def test_oa_request_survives_timeout_and_restart_without_cross_employee_execution(
+    tmp_path,
+    monkeypatch,
+):
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    key_file = tmp_path / "issuer.pem"
+    key_file.write_bytes(
+        rsa.generate_private_key(
+            public_exponent=65537, key_size=2048
+        ).private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        ),
+    )
+    status_secret = tmp_path / "status"
+    status_secret.write_text("s" * 48)
+    config_file = tmp_path / "enterprise.json"
+    config = {
+        "issuer": "https://hub.example.test/identity",
+        "instance": "work-orders",
+        "signing_key_file": str(key_file),
+        "workload_status_secret_file": str(status_secret),
+        "oa_endpoint": "https://mcp.example.test/mcp/acme/oa/modern",
+    }
+    config_file.write_text(json.dumps(config))
+    monkeypatch.setenv("QWENPAW_HUB_ENTERPRISE_CONFIG_FILE", str(config_file))
+    payloads = {}
+    states = {}
+    executed = []
+    receipt = {"status": "COMPLETED", "outcome": "APPLIED"}
+
+    def gateway(incoming):
+        call = json.loads(incoming.content)
+        if call["method"] == "resources/read":
+            request_key = call["params"]["uri"].split("=")[1]
+            if request_key not in payloads:
+                return httpx.Response(403)
+            data = {
+                "tool": "process_oa_work_order",
+                "asset": payloads[request_key]["asset_id"],
+                "state": states[request_key],
+            }
+            if data["state"] == "SUCCEEDED":
+                data["receipt"] = receipt
+            result = {"contents": [{"text": json.dumps(data)}]}
+        else:
+            args = call["params"]["arguments"]
+            request_key = args["request_key"]
+            if request_key not in payloads:
+                payloads[request_key] = args
+                states[request_key] = "PENDING"
+                raise httpx.ReadTimeout("Lost the first gateway response")
+            assert args == payloads[request_key]
+            assert states[request_key] == "APPROVED"
+            states[request_key] = "SUCCEEDED"
+            executed.append(request_key)
+            result = {"structuredContent": receipt}
+        return httpx.Response(
+            200,
+            json={"jsonrpc": "2.0", "id": call["id"], "result": result},
+        )
+
+    transport = httpx.MockTransport(gateway)
+    collection = "/api/hub/enterprise/oa/requests"
+    request_key = str(uuid.uuid4())
+    detail = f"{collection}/{request_key}"
+    command = {
+        "order_id": "OA-42",
+        "request_key": request_key,
+        "action": "COMPLETE",
+        "expected_version": 3,
+        "comment": "Private approval instruction",
+    }
+    with _client(tmp_path, enterprise_transport=transport) as client:
+        alice = _headers(_register(client, "alice"))
+        _, token = _create_user(client, "bob")
+        bob = _headers(token)
+        assert (
+            client.post(collection, headers=alice, json=command).status_code
+            == 502
+        )
+        rows = client.get(collection, headers=alice).json()["items"]
+        assert [row["request_key"] for row in rows] == [request_key]
+        assert rows[0]["order_id"] == "OA-42"
+        assert "comment" not in rows[0]
+        assert client.get(collection, headers=bob).json()["items"] == []
+        assert client.post(detail + "/resume", headers=bob).status_code == 404
+        assert (
+            client.post(detail + "/resume", headers=alice).status_code == 409
+        )
+        states[request_key] = "UNKNOWN"
+        assert (
+            client.post(detail + "/resume", headers=alice).status_code == 409
+        )
+        assert executed == []
+        states[request_key] = "APPROVED"
+        changed = {**command, "comment": "Altered"}
+        assert (
+            client.post(collection, headers=alice, json=changed).status_code
+            == 409
+        )
+        assert (
+            client.post(collection, headers=alice, json=command).json()[
+                "state"
+            ]
+            == "APPROVED"
+        )
+        assert executed == []
+        older = client.get(
+            collection, headers=alice, params={"limit": 1}
+        ).json()
+        assert older["next_cursor"] is None
+        new_key = str(uuid.uuid4())
+        assert (
+            client.post(
+                collection,
+                headers=alice,
+                json={**command, "request_key": new_key},
+            ).status_code
+            == 502
+        )
+        newer = client.get(
+            collection, headers=alice, params={"limit": 1}
+        ).json()
+        assert [row["request_key"] for row in newer["items"]] == [new_key]
+        assert newer["next_cursor"] == new_key
+        page = client.get(
+            collection, headers=alice, params={"before": new_key}
+        ).json()
+        assert [row["request_key"] for row in page["items"]] == [request_key]
+    with closing(sqlite3.connect(tmp_path / "control.db")) as db:
+        (ciphertext,) = db.execute(
+            "SELECT encrypted_payload FROM hub_oa_requests WHERE request_key=?",
+            (request_key,),
+        ).fetchone()
+        assert command["comment"].encode() not in ciphertext
+
+    with _client(tmp_path, enterprise_transport=transport) as restarted:
+        assert (
+            restarted.post(detail + "/resume", headers=alice).json() == receipt
+        )
+        completed = restarted.post(detail + "/resume", headers=alice).json()
+        assert (
+            completed["state"] == "SUCCEEDED"
+            and completed["receipt"] == receipt
+        )
+        assert executed == [request_key]
+
+    config_file.write_text(
+        json.dumps(
+            {
+                **config,
+                "oa_endpoint": "https://mcp.example.test/mcp/acme/other-oa/modern",
+            }
+        )
+    )
+    with _client(tmp_path, enterprise_transport=transport) as changed_service:
+        assert (
+            changed_service.get(collection, headers=alice).json()["items"]
+            == []
+        )
+        assert (
+            changed_service.post(detail + "/resume", headers=alice).status_code
+            == 404
+        )

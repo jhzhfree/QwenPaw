@@ -4982,10 +4982,19 @@
       "version": "Order version",
       "comment": "Comment",
       "requestKey": "Request key",
-      "submit": "Submit or continue approved request",
+      "submit": "Submit decision",
       "checkStatus": "Check approval status",
-      "approvalHelp": "Keep the generated request key and original details. After a reviewer approves the request, submit the same details again to continue.",
-      "awaiting": "Waiting for independent approval."
+      "approvalHelp": "New requests appear in My requests. After approval, open the request and continue with its original details.",
+      "awaiting": "Waiting for independent approval.",
+      "myRequests": "My requests",
+      "refreshRequests": "Refresh list",
+      "noRequests": "No OA requests in this workspace.",
+      "moreRequests": "Load earlier requests",
+      "inspectOrder": "Check request for {{id}}",
+      "requestSummary": "{{action}} · Version {{version}} · {{date}}",
+      "legacyRequestKey": "Existing request key (optional)",
+      "resumeApproved": "Continue approved request",
+      "unknownOutcome": "Ask the reviewer to reconcile this request with OA before starting another."
     },
     "brand": {
       "title": "Hub administration",

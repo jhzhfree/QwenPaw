@@ -51,6 +51,7 @@ class TenantCredentialVault:
         name: str,
         value: str,
         trusted: bool = False,
+        create_only: bool = False,
     ) -> None:
         """Create or replace one credential inside an explicit tenant scope."""
         self._validate_scope(tenant_id, scope, name)
@@ -62,7 +63,7 @@ class TenantCredentialVault:
         now = utc_now()
         with self._connect() as connection:
             ensure_tenant(connection, tenant_id)
-            connection.execute(
+            written = connection.execute(
                 """
                 INSERT INTO tenant_credentials(
                     credential_id, tenant_id, scope, credential_name,
@@ -77,6 +78,7 @@ class TenantCredentialVault:
                     encryption_key_id = excluded.encryption_key_id,
                     revision = tenant_credentials.revision + 1,
                     updated_at = excluded.updated_at
+                WHERE ?
                 """,
                 (
                     uuid.uuid4().hex,
@@ -86,9 +88,11 @@ class TenantCredentialVault:
                     encrypted,
                     now,
                     now,
+                    not create_only,
                 ),
             )
-        self._cache[(tenant_id, scope, name)] = value
+        if written.rowcount:
+            self._cache[(tenant_id, scope, name)] = value
 
     def get(self, *, tenant_id: str, scope: str, name: str) -> str | None:
         """Resolve only the exact tenant-qualified credential key."""
@@ -232,8 +236,16 @@ class TenantCredentialVault:
             name=name,
             value=value,
             trusted=True,
+            create_only=True,
         )
-        return value
+        saved = self.get(
+            tenant_id=_SYSTEM_TENANT_ID, scope=_SYSTEM_SCOPE, name=name,
+        )
+        if saved is None:
+            raise RuntimeError(
+                "System credential disappeared during initialization.",
+            )
+        return saved
 
     def get_or_create_runtime_secret(
         self,

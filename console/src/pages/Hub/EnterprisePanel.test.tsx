@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
-import { hubApi } from "../../api/modules/hub";
+import { hubApi, type HubOARequest } from "../../api/modules/hub";
 import EnterprisePanel from "./EnterprisePanel";
 
 vi.mock("react-i18next", () => ({
@@ -12,10 +12,13 @@ vi.mock("../../api/modules/hub", () => ({
     enterpriseWorkOrder: vi.fn(),
     enterpriseDecision: vi.fn(),
     enterpriseDecisionStatus: vi.fn(),
+    enterpriseOARequests: vi.fn(),
+    enterpriseCreateOARequest: vi.fn(),
+    enterpriseResumeOARequest: vi.fn(),
   },
 }));
 
-it("uses the queried OA version and preserves the request across approval", async () => {
+it("restores a saved request after reopening and enables continuation only after approval", async () => {
   vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({
     knowledge: false,
     jira: false,
@@ -29,17 +32,35 @@ it("uses the queried OA version and preserves the request across approval", asyn
     version: 3,
     title: "设备领用",
   });
-  vi.mocked(hubApi.enterpriseDecision)
-    .mockResolvedValueOnce({
-      code: "WRITE_APPROVAL_REQUIRED",
-      write_request_id: "approval-1",
-    })
-    .mockResolvedValueOnce({ outcome: "APPLIED", receipt_id: "approval-1" });
-  vi.mocked(hubApi.enterpriseDecisionStatus).mockResolvedValue({
-    state: "APPROVED",
+  let saved: HubOARequest | undefined;
+  vi.mocked(hubApi.enterpriseOARequests).mockImplementation(async () => ({
+    items: saved ? [saved] : [],
+    next_cursor: null,
+  }));
+  vi.mocked(hubApi.enterpriseCreateOARequest).mockImplementation(
+    async (request) => {
+      saved = {
+        request_key: request.request_key,
+        order_id: request.order_id,
+        action: request.action,
+        expected_version: request.expected_version,
+        created_at: "2026-12-10T08:31:00Z",
+      };
+      return {
+        code: "WRITE_APPROVAL_REQUIRED",
+        write_request_id: "approval-1",
+      };
+    },
+  );
+  vi.mocked(hubApi.enterpriseDecisionStatus)
+    .mockResolvedValueOnce({ state: "PENDING" })
+    .mockResolvedValueOnce({ state: "APPROVED" });
+  vi.mocked(hubApi.enterpriseResumeOARequest).mockResolvedValue({
+    outcome: "APPLIED",
+    receipt_id: "approval-1",
   });
 
-  render(<EnterprisePanel revision={0} />);
+  const first = render(<EnterprisePanel revision={0} />);
   fireEvent.change(await screen.findByLabelText("hub.enterprise.orderId"), {
     target: { value: "OA-1001" },
   });
@@ -54,31 +75,35 @@ it("uses the queried OA version and preserves the request across approval", asyn
     await screen.findByRole("button", { name: "hub.enterprise.submit" }),
   );
   await screen.findByText("hub.enterprise.awaiting");
-  const request = vi.mocked(hubApi.enterpriseDecision).mock.calls[0][1];
+  const request = vi.mocked(hubApi.enterpriseCreateOARequest).mock.calls[0][0];
   expect(request).toMatchObject({
+    order_id: "OA-1001",
     action: "COMPLETE",
     expected_version: 3,
     comment: "Reviewed",
   });
   expect(request.request_key).toMatch(/^[a-f0-9-]{36}$/);
-  fireEvent.click(
-    screen.getByRole("button", { name: "hub.enterprise.checkStatus" }),
-  );
-  await screen.findByText("APPROVED");
-  expect(hubApi.enterpriseDecisionStatus).toHaveBeenCalledWith(
-    request.request_key,
-  );
-  const resume = screen.getByRole("button", {
-    name: "hub.enterprise.submit",
+
+  first.unmount();
+  render(<EnterprisePanel revision={0} />);
+  const inspect = await screen.findByRole("button", {
+    name: "hub.enterprise.inspectOrder",
   });
+  fireEvent.click(inspect);
+  await screen.findByText("PENDING");
+  const resume = screen.getByRole("button", {
+    name: "hub.enterprise.resumeApproved",
+  });
+  await waitFor(() => expect(inspect).toBeEnabled(), { timeout: 5000 });
+  expect(resume).toBeDisabled();
+  fireEvent.click(inspect);
+  await screen.findByText("APPROVED");
   await waitFor(() => expect(resume).toBeEnabled(), { timeout: 5000 });
   fireEvent.click(resume);
-  await waitFor(() =>
-    expect(hubApi.enterpriseDecision).toHaveBeenNthCalledWith(
-      2,
-      "OA-1001",
-      request,
-    ),
-  );
   await screen.findByText("APPLIED", undefined, { timeout: 5000 });
+  expect(hubApi.enterpriseResumeOARequest).toHaveBeenCalledWith(
+    request.request_key,
+  );
+  expect(hubApi.enterpriseCreateOARequest).toHaveBeenCalledTimes(1);
+  expect(hubApi.enterpriseDecision).not.toHaveBeenCalled();
 }, 20000);

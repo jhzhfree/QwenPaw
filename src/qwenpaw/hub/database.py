@@ -426,6 +426,19 @@ CREATE TABLE IF NOT EXISTS hub_resource_extensions (
     )
 );
 
+CREATE TABLE IF NOT EXISTS hub_oa_requests (
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_user_id TEXT NOT NULL REFERENCES hub_users(user_id),
+    service_scope TEXT NOT NULL,
+    request_key TEXT NOT NULL,
+    order_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    expected_version INTEGER NOT NULL,
+    encrypted_payload BLOB NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (owner_user_id, service_scope, request_key)
+);
+
 CREATE INDEX IF NOT EXISTS idx_tenants_type_status
 ON hub_tenants(tenant_type, status);
 CREATE INDEX IF NOT EXISTS idx_runtimes_owner_created
@@ -446,6 +459,8 @@ CREATE INDEX IF NOT EXISTS idx_audit_resource_created
 ON hub_audit_events(resource_type, resource_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_extensions_namespace
 ON hub_resource_extensions(namespace, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_oa_requests_owner
+ON hub_oa_requests(owner_user_id, service_scope, sequence DESC);
 """
 
 _REQUIRED_COLUMNS = {
@@ -510,5 +525,9 @@ _REQUIRED_COLUMNS = {
         "value_json",
         "schema_version",
         "revision",
+    },
+    "hub_oa_requests": {
+        "sequence", "owner_user_id", "service_scope", "request_key",
+        "order_id", "action", "expected_version", "encrypted_payload", "created_at",
     },
 }

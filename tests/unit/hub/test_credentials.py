@@ -4,7 +4,9 @@
 import os
 import sys
 import sysconfig
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 
@@ -20,6 +22,31 @@ def _vault(tmp_path: Path) -> TenantCredentialVault:
         tmp_path / "control.db",
         tmp_path / ".vault_key",
     )
+
+
+def test_concurrent_hubs_open_the_same_system_secret(vault, monkeypatch):
+    peer = TenantCredentialVault(vault.database_path, vault.key_path)
+    rendezvous = Barrier(2)
+
+    def synchronized_lookup(lookup):
+        def get(**kwargs):
+            value = lookup(**kwargs)
+            if value is None:
+                rendezvous.wait(timeout=5)
+            return value
+
+        return get
+
+    monkeypatch.setattr(vault, "get", synchronized_lookup(vault.get))
+    monkeypatch.setattr(peer, "get", synchronized_lookup(peer.get))
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        first = workers.submit(
+            vault.get_or_create_system_secret, "OA_REQUEST_CIPHER",
+        )
+        second = workers.submit(
+            peer.get_or_create_system_secret, "OA_REQUEST_CIPHER",
+        )
+        assert first.result() == second.result()
 
 
 def test_same_credential_name_never_crosses_tenant_boundary(

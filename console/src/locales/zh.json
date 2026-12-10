@@ -4807,10 +4807,19 @@
       "version": "工单版本",
       "comment": "办理意见",
       "requestKey": "请求键",
-      "submit": "提交申请或继续办理",
+      "submit": "提交办理",
       "checkStatus": "查审批状态",
-      "approvalHelp": "保留生成的请求键和原参数。审核人批准后，再用相同参数提交以继续办理。",
-      "awaiting": "等待独立审批。"
+      "approvalHelp": "新申请会出现在「我的申请」。批准后打开申请即可按原参数续办。",
+      "awaiting": "等待独立审批。",
+      "myRequests": "我的申请",
+      "refreshRequests": "刷新申请列表",
+      "noRequests": "这里还没有 OA 申请。",
+      "moreRequests": "加载更早的申请",
+      "inspectOrder": "查看 {{id}} 的申请",
+      "requestSummary": "{{action}} · 版本 {{version}} · {{date}}",
+      "legacyRequestKey": "原申请请求键（选填）",
+      "resumeApproved": "继续办理已批准申请",
+      "unknownOutcome": "请审核人先向 OA 核对本次办理结果。"
     },
     "brand": {
       "title": "Hub 管理中心",

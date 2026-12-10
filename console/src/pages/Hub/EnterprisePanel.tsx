@@ -1,4 +1,10 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import {
   Alert,
   Button,
@@ -6,6 +12,7 @@ import {
   Form,
   Input,
   InputNumber,
+  List,
   Select,
   Skeleton,
   Space,
@@ -13,7 +20,7 @@ import {
   Typography,
 } from "antd";
 import { useTranslation } from "react-i18next";
-import { hubApi } from "../../api/modules/hub";
+import { hubApi, type HubOARequest } from "../../api/modules/hub";
 
 function useAction() {
   const [busy, setBusy] = useState(false);
@@ -306,6 +313,150 @@ type DecisionValues = {
   request_key?: string;
 };
 
+function OARequestHistory({ revision }: { revision: number }) {
+  const { t } = useTranslation();
+  const { busy, error, run } = useAction();
+  const [items, setItems] = useState<HubOARequest[]>([]);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [listError, setListError] = useState("");
+  const [refresh, setRefresh] = useState(0);
+  const [selection, setSelection] = useState<HubOARequest>();
+  const [status, setStatus] = useState<Record<string, unknown>>();
+  const [result, setResult] = useState<Record<string, unknown>>();
+
+  useEffect(() => {
+    let current = true;
+    setListError("");
+    void hubApi.enterpriseOARequests().then(
+      (page) => {
+        if (current) {
+          setItems(page.items);
+          setCursor(page.next_cursor);
+        }
+      },
+      (failure: Error) => {
+        if (current) setListError(failure.message);
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [revision, refresh]);
+
+  function inspect(request: HubOARequest) {
+    setSelection(request);
+    setStatus(undefined);
+    setResult(undefined);
+    void run(async () => {
+      setStatus(await hubApi.enterpriseDecisionStatus(request.request_key));
+    });
+  }
+
+  return (
+    <Card
+      title={t("hub.enterprise.myRequests")}
+      extra={
+        <Button
+          disabled={busy}
+          onClick={() => setRefresh((value) => value + 1)}
+        >
+          {t("hub.enterprise.refreshRequests")}
+        </Button>
+      }
+    >
+      {listError && <Alert type="error" message={listError} />}
+      {error && <Alert type="error" message={error} />}
+      <List
+        dataSource={items}
+        rowKey="request_key"
+        locale={{ emptyText: t("hub.enterprise.noRequests") }}
+        renderItem={(request) => (
+          <List.Item
+            actions={[
+              <Button
+                key="status"
+                disabled={busy}
+                onClick={() => inspect(request)}
+                aria-label={t("hub.enterprise.inspectOrder", {
+                  id: request.order_id,
+                })}
+              >
+                {t("hub.enterprise.checkStatus")}
+              </Button>,
+            ]}
+          >
+            <List.Item.Meta
+              title={request.order_id}
+              description={t("hub.enterprise.requestSummary", {
+                action: t(
+                  request.action === "COMPLETE"
+                    ? "hub.enterprise.complete"
+                    : "hub.enterprise.return",
+                ),
+                version: request.expected_version,
+                date: new Date(request.created_at).toLocaleString(),
+              })}
+            />
+          </List.Item>
+        )}
+      />
+      {cursor && (
+        <Button
+          disabled={busy}
+          onClick={() =>
+            void run(async () => {
+              const page = await hubApi.enterpriseOARequests(cursor);
+              setItems((previous) => [
+                ...previous,
+                ...page.items.filter(
+                  (item) =>
+                    !previous.some(
+                      (existing) => existing.request_key === item.request_key,
+                    ),
+                ),
+              ]);
+              setCursor(page.next_cursor);
+            })
+          }
+        >
+          {t("hub.enterprise.moreRequests")}
+        </Button>
+      )}
+      {selection && (
+        <Space direction="vertical" style={{ width: "100%" }}>
+          <Typography.Text strong>{selection.order_id}</Typography.Text>
+          <Typography.Text copyable>{selection.request_key}</Typography.Text>
+          {status?.state === "UNKNOWN" && (
+            <Alert
+              type="warning"
+              message={t("hub.enterprise.unknownOutcome")}
+            />
+          )}
+          <Result data={status} />
+          <Result data={result} />
+          <Button
+            type="primary"
+            aria-label={t("hub.enterprise.resumeApproved")}
+            loading={busy}
+            disabled={busy || status?.state !== "APPROVED"}
+            onClick={() =>
+              void run(async () => {
+                setStatus(undefined);
+                setResult(undefined);
+                setResult(
+                  await hubApi.enterpriseResumeOARequest(selection.request_key),
+                );
+              })
+            }
+          >
+            {t("hub.enterprise.resumeApproved")}
+          </Button>
+        </Space>
+      )}
+    </Card>
+  );
+}
+
 function WorkOrders() {
   const { t } = useTranslation();
   const { busy, error, run } = useAction();
@@ -315,19 +466,45 @@ function WorkOrders() {
   const [result, setResult] = useState<Record<string, unknown>>();
   const [submission, setSubmission] = useState<Record<string, unknown>>();
   const [status, setStatus] = useState<Record<string, unknown>>();
+  const [revision, setRevision] = useState(0);
+  const attempt = useRef<{ fingerprint: string; key: string } | undefined>(
+    undefined,
+  );
 
   function submit(values: DecisionValues) {
     void run(async () => {
-      const requestKey = values.request_key?.trim() || crypto.randomUUID();
-      form.setFieldValue("request_key", requestKey);
       setStatus(undefined);
       setSubmission(undefined);
-      setSubmission(
-        await hubApi.enterpriseDecision(orderId.trim(), {
-          ...values,
-          request_key: requestKey,
-        }),
-      );
+      const { request_key: legacyKey, ...parameters } = values;
+      const id = orderId.trim();
+      if (legacyKey?.trim()) {
+        setSubmission(
+          await hubApi.enterpriseDecision(id, {
+            ...parameters,
+            request_key: legacyKey.trim(),
+          }),
+        );
+        return;
+      }
+      const payload = {
+        order_id: id,
+        ...parameters,
+        comment: parameters.comment.trim(),
+      };
+      const fingerprint = JSON.stringify(payload);
+      if (attempt.current?.fingerprint !== fingerprint) {
+        attempt.current = { fingerprint, key: crypto.randomUUID() };
+      }
+      try {
+        setSubmission(
+          await hubApi.enterpriseCreateOARequest({
+            ...payload,
+            request_key: attempt.current.key,
+          }),
+        );
+      } finally {
+        setRevision((value) => value + 1);
+      }
     });
   }
   return (
@@ -399,7 +576,10 @@ function WorkOrders() {
         >
           <Input.TextArea maxLength={256} rows={2} />
         </Form.Item>
-        <Form.Item name="request_key" label={t("hub.enterprise.requestKey")}>
+        <Form.Item
+          name="request_key"
+          label={t("hub.enterprise.legacyRequestKey")}
+        >
           <Input maxLength={36} spellCheck={false} />
         </Form.Item>
         <Space wrap>
@@ -431,6 +611,7 @@ function WorkOrders() {
       )}
       <Result data={submission} />
       <Result data={status} />
+      <OARequestHistory revision={revision} />
     </Space>
   );
 }
