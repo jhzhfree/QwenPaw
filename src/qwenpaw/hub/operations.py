@@ -12,6 +12,7 @@ from typing import Any
 
 import psutil
 
+from ..enterprise_chat import QUERY_ID_PATTERN, QUERY_PHASES
 from .database import (
     connect_hub_database,
     initialize_hub_database,
@@ -147,7 +148,7 @@ class HubOperationsStore:
         return [
             self._enterprise_query_summary(row)
             for row in rows
-            if re.fullmatch(r"[0-9a-f]{32}", row["resource_id"])
+            if re.fullmatch(QUERY_ID_PATTERN, row["resource_id"])
         ]
 
     def enterprise_query_receipt(
@@ -156,29 +157,83 @@ class HubOperationsStore:
         query_id: str,
     ) -> dict | None:
         """Project an owned query and its reads onto safe receipt fields."""
+        result = self._enterprise_query_rows(query_id, actor_user_id)
+        if result is None:
+            return None
+        summary, rows = result
+        reads = [
+            {"service": detail["service"], "status": detail["status"]}
+            for _, detail in self._enterprise_read_details(rows)
+        ]
+        return {**self._enterprise_query_summary(summary), "reads": reads}
+
+    def enterprise_query_diagnostics(self, query_id: str) -> dict | None:
+        """Return safe timing and phase data for the administrator lookup."""
+        result = self._enterprise_query_rows(query_id)
+        if result is None:
+            return None
+        summary, rows = result
+        detail = json.loads(summary["detail_json"])
+        phase = detail.get("phase")
+        return {
+            **self._enterprise_query_summary(summary),
+            "actor_username": summary["actor_username"],
+            "phase": (
+                phase
+                if isinstance(phase, str) and phase in QUERY_PHASES
+                else None
+            ),
+            "duration_ms": self._enterprise_duration(detail),
+            "reads": [
+                {
+                    "service": read["service"],
+                    "status": read["status"],
+                    "created_at": row["created_at"],
+                    "duration_ms": self._enterprise_duration(read),
+                }
+                for row, read in self._enterprise_read_details(rows)
+            ],
+        }
+
+    def _enterprise_query_rows(
+        self,
+        query_id: str,
+        actor_user_id: str | None = None,
+    ) -> tuple[sqlite3.Row, list[sqlite3.Row]] | None:
+        owner_filter = (
+            "AND actor_user_id = ?" if actor_user_id is not None else ""
+        )
+        parameters = (
+            (query_id, actor_user_id)
+            if actor_user_id is not None
+            else (query_id,)
+        )
         with self._connect() as connection:
             summary = connection.execute(
-                """
-                SELECT resource_id, created_at, detail_json
+                f"""
+                SELECT actor_user_id, actor_username, resource_id, created_at, detail_json
                 FROM hub_audit_events
-                WHERE actor_user_id = ? AND resource_type = 'enterprise_query'
-                  AND resource_id = ? AND action = 'enterprise.query'
+                WHERE resource_type = 'enterprise_query' AND resource_id = ?
+                  AND action = 'enterprise.query' {owner_filter}
                 ORDER BY created_at DESC, event_id DESC LIMIT 1
                 """,
-                (actor_user_id, query_id),
+                parameters,
             ).fetchone()
             if summary is None:
                 return None
             rows = connection.execute(
                 """
-                SELECT detail_json FROM hub_audit_events
+                SELECT created_at, detail_json FROM hub_audit_events
                 WHERE actor_user_id = ? AND resource_type = 'enterprise_query'
                   AND resource_id = ? AND action = 'enterprise.read'
                 ORDER BY created_at, event_id LIMIT 20
                 """,
-                (actor_user_id, query_id),
+                (summary["actor_user_id"], query_id),
             ).fetchall()
-        reads = []
+        return summary, rows
+
+    @staticmethod
+    def _enterprise_read_details(rows: list[sqlite3.Row]):
         for row in rows:
             detail = json.loads(row["detail_json"])
             service = detail.get("service")
@@ -188,8 +243,12 @@ class HubOperationsStore:
                 and type(status) is int
                 and 100 <= status <= 599
             ):
-                reads.append({"service": service, "status": status})
-        return {**self._enterprise_query_summary(summary), "reads": reads}
+                yield row, detail
+
+    @staticmethod
+    def _enterprise_duration(detail: dict) -> int | None:
+        elapsed = detail.get("duration_ms")
+        return elapsed if type(elapsed) is int and elapsed >= 0 else None
 
     @staticmethod
     def _enterprise_query_summary(row: sqlite3.Row) -> dict:

@@ -2703,8 +2703,10 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
     turn_headers = []
 
     async def runtime(request):
-        await request.aread()
+        content = await request.aread()
         turn_headers.append(request.headers.get(TURN_HEADER))
+        if b"transport-timeout-fixture" in content:
+            raise httpx.ConnectTimeout("fixture timeout", request=request)
         return httpx.Response(200, stream=_ProxyStream())
 
     with _client(
@@ -2789,7 +2791,10 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         state = client.app.state
         with monkeypatch.context() as disabled:
             disabled.setattr(state.auth_service, "refresh_session", lambda _: None)
-            assert client.post(query_path, headers=alice_headers, json={}).status_code == 401
+            rechecked = client.post(query_path, headers=alice_headers, json={})
+            assert rechecked.status_code == 401
+        timeout = client.post(query_path, headers=bob_headers, json={"question": "transport-timeout-fixture"})
+        assert timeout.status_code == 504
         records = {record.owner_user_id: record for record in state.runtime_service.registry.list()}
         alice_runtime = state.model_catalog.issue_token(records[alice["user_id"]])
         bob_runtime = state.model_catalog.issue_token(records[bob["user_id"]])
@@ -2874,8 +2879,30 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
             ("enterprise.read", "oa", 200),
         ]
 
+        diagnostic_path = "/api/hub/admin/enterprise/queries/"
+        assert client.get(diagnostic_path + query_id, headers=bob_headers).status_code == 403
+        report = client.get(diagnostic_path + query_id, headers=admin)
+        assert report.status_code == 200 and "no-store" in report.headers["cache-control"]
+        diagnostic = report.json()
+        assert diagnostic["query_id"] == query_id
+        assert diagnostic["actor_username"] == alice["username"]
+        assert diagnostic["status"] == 200 and diagnostic["phase"] == "completed"
+        assert diagnostic["duration_ms"] >= 0
+        assert [(read["service"], read["status"]) for read in diagnostic["reads"]] == [
+            ("jira", 200), ("jira", 403), ("knowledge", 200), ("oa", 200),
+        ]
+        assert all(read["duration_ms"] >= 0 for read in diagnostic["reads"])
+        for marker in ("confidential-query-marker", "OPS-9", "alice Jira issue", secret):
+            assert marker not in report.text
+        for response, phase in ((timeout, "forward"), (rechecked, "session_recheck")):
+            failed = client.get(diagnostic_path + response.headers[QUERY_ID_HEADER], headers=admin).json()
+            assert failed["status"] == response.status_code and failed["phase"] == phase
+            assert failed["reads"] == []
+
 
 def test_admin_can_check_without_enterprise_configuration(admin_client):
+    from qwenpaw.enterprise_chat import QUERY_ID_HEADER, QUERY_PATH
+
     client, token = admin_client
     path = "/api/hub/admin/enterprise/check"
     assert client.post(path).status_code == 401
@@ -2884,6 +2911,14 @@ def test_admin_can_check_without_enterprise_configuration(admin_client):
     assert response.json()["query_enabled"] is False
     assert set(response.json()["checks"]) == {"directory", "knowledge", "jira", "oa"}
     assert all(check["status"] == "not_configured" for check in response.json()["checks"].values())
+    rejected = client.post(f"/api/{QUERY_PATH}", headers=_headers(token), json={})
+    assert rejected.status_code == 404
+    trace = client.get(
+        f"/api/hub/admin/enterprise/queries/{rejected.headers[QUERY_ID_HEADER]}",
+        headers=_headers(token),
+    ).json()
+    assert trace["phase"] == "admission" and trace["status"] == 404
+    assert trace["reads"] == []
 
 
 def test_employee_query_receipts_are_private_and_survive_hub_restart(tmp_path):
@@ -2939,6 +2974,20 @@ def test_employee_query_receipts_are_private_and_survive_hub_restart(tmp_path):
         assert forbidden.json() == missing.json()
         assert restarted.get(f"{path}/{own_id}", headers=admin).status_code == 404
         assert restarted.get(f"{path}/invalid", headers=alice_headers).status_code == 422
+
+        diagnostics_path = "/api/hub/admin/enterprise/queries/"
+        assert restarted.get(diagnostics_path + own_id).status_code == 401
+        assert restarted.get(diagnostics_path + own_id, headers=alice_headers).status_code == 403
+        assert restarted.get(diagnostics_path + "invalid", headers=admin).status_code == 422
+        assert restarted.get(diagnostics_path + uuid.uuid4().hex, headers=admin).status_code == 404
+        diagnostic = restarted.get(diagnostics_path + own_id, headers=admin).json()
+        assert diagnostic == {
+            **own[0], "actor_username": "alice", "phase": None, "duration_ms": None,
+            "reads": [{
+                "service": "jira", "status": 403, "duration_ms": None,
+                "created_at": diagnostic["reads"][0]["created_at"],
+            }],
+        }
 
 
 def test_oa_request_survives_timeout_and_restart_without_cross_employee_execution(

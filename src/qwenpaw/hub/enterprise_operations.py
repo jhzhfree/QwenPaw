@@ -10,6 +10,8 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Path, Response
 from starlette.concurrency import run_in_threadpool
 
+from ..enterprise_chat import QUERY_ID_PATTERN, QUERY_PHASES
+
 from .ad_auth import ActiveDirectory, DirectoryUnavailable
 from .auth import HubSession, HubUser
 from .database import utc_now
@@ -144,7 +146,7 @@ def employee_enterprise_router(
         "/queries/{query_id}", dependencies=[Depends(private_response)]
     )
     async def my_query(
-        query_id: Annotated[str, Path(pattern=r"^[0-9a-f]{32}$")],
+        query_id: Annotated[str, Path(pattern=QUERY_ID_PATTERN)],
         session: HubSession = Depends(require_session),
     ) -> dict:
         receipt = await run_in_threadpool(
@@ -166,11 +168,17 @@ async def audit_enterprise_query(
     status: int,
     *,
     service: str | None = None,
+    phase: str | None = None,
+    duration_ms: int | None = None,
 ) -> None:
     """Correlate operations without recording input, output or exceptions."""
     detail: dict = {"status": status}
     if service is not None:
         detail["service"] = service
+    if phase in QUERY_PHASES:
+        detail["phase"] = phase
+    if duration_ms is not None:
+        detail["duration_ms"] = duration_ms
     try:
         await run_in_threadpool(
             operations.record,

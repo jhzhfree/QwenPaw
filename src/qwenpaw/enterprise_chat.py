@@ -2,6 +2,17 @@
 
 TURN_HEADER = "X-QwenPaw-Enterprise-Turn"
 QUERY_ID_HEADER = "X-QwenPaw-Enterprise-Query-Id"
+QUERY_ID_PATTERN = r"^[0-9a-f]{32}$"
+QUERY_PHASES = frozenset(
+    {
+        "admission",
+        "runtime_start",
+        "forward",
+        "runtime_response",
+        "session_recheck",
+        "completed",
+    }
+)
 TURN_PURPOSE = "enterprise-query-turn"
 TURN_TTL_SECONDS = 300
 TOOL_PATH = "/api/hub/enterprise-chat"

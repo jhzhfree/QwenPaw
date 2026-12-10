@@ -19,6 +19,7 @@ from fastapi import (
     FastAPI,
     Header,
     HTTPException,
+    Path as RoutePath,
     Query,
     Request,
     WebSocket,
@@ -42,6 +43,7 @@ from ..app.exception_handlers import (
 from ..constant import CORS_ORIGINS
 from ..enterprise_chat import (
     QUERY_ID_HEADER,
+    QUERY_ID_PATTERN,
     QUERY_PATH,
     TOOL_PATH,
     TURN_HEADER,
@@ -1613,6 +1615,20 @@ def create_hub_app(  # pylint: disable=too-many-statements
 
     enterprise_check_lock = asyncio.Lock()
 
+    @app.get("/api/hub/admin/enterprise/queries/{query_id}")
+    async def enterprise_query_diagnostics(
+        response: Response,
+        query_id: str = RoutePath(pattern=QUERY_ID_PATTERN),
+        _: HubUser = Depends(require_admin),
+    ) -> dict:
+        result = await run_in_threadpool(
+            operations.enterprise_query_diagnostics, query_id,
+        )
+        if result is None:
+            raise HTTPException(404, "Query receipt not found")
+        response.headers["Cache-Control"] = "private, no-store"
+        return result
+
     @app.post("/api/hub/admin/enterprise/check")
     async def enterprise_check(
         response: Response,
@@ -1778,8 +1794,10 @@ def create_hub_app(  # pylint: disable=too-many-statements
         request: Request,
         session: HubSession = Depends(require_session),
     ) -> Response:
+        started_at = time.monotonic()
         query_id = uuid4().hex
         request.state.enterprise_query_id = query_id
+        request.state.enterprise_query_phase = "admission"
         response_headers = {
             QUERY_ID_HEADER: query_id,
             "Cache-Control": "private, no-store",
@@ -1814,6 +1832,8 @@ def create_hub_app(  # pylint: disable=too-many-statements
         finally:
             await audit_enterprise_query(
                 operations, session.user, query_id, status,
+                phase=request.state.enterprise_query_phase,
+                duration_ms=round((time.monotonic() - started_at) * 1000),
             )
 
     @app.api_route(
@@ -1844,8 +1864,12 @@ def create_hub_app(  # pylint: disable=too-many-statements
             or not enterprise.settings.chat_tools_enabled
         ):
             raise HTTPException(404, "Enterprise query is unavailable")
+        if query_id is not None:
+            request.state.enterprise_query_phase = "runtime_start"
         record = await ensure_personal_runtime(session.user)
         require_session_runtime(request, record)
+        if query_id is not None:
+            request.state.enterprise_query_phase = "forward"
         target = runtime_url(
             record,
             scheme="http",
@@ -2009,7 +2033,10 @@ def create_hub_app(  # pylint: disable=too-many-statements
             await client.aclose()
             raise
 
-        if path == QUERY_PATH and upstream.is_success:
+        if query_id is not None:
+            request.state.enterprise_query_phase = "runtime_response"
+        if query_id is not None and upstream.is_success:
+            request.state.enterprise_query_phase = "session_recheck"
             try:
                 current = await run_in_threadpool(hub_auth.refresh_session, session)
                 if current is None:
@@ -2020,6 +2047,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
                 finally:
                     await client.aclose()
                 raise
+            request.state.enterprise_query_phase = "completed"
 
         excluded_response_headers = {
             "connection",

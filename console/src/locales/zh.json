@@ -4789,6 +4789,23 @@
       "inspectQuery": "查看读取状态",
       "queryReads": "服务读取状态",
       "noQueryReads": "此查询没有服务读取记录。",
+      "diagnostics": {
+        "title": "企业查询诊断",
+        "inspect": "查找查询",
+        "invalidId": "请输入 32 位查询编号。",
+        "phase": "最后处理阶段",
+        "duration": "查询耗时",
+        "unrecorded": "未记录",
+        "milliseconds": "{{count}} 毫秒",
+        "phases": {
+          "admission": "Hub 入口校验",
+          "runtime_start": "准备个人运行时",
+          "forward": "转发至个人运行时",
+          "runtime_response": "个人运行时已返回",
+          "session_recheck": "交付前复核会话",
+          "completed": "Hub 已接受查询结果"
+        }
+      },
       "receiptStatus": {
         "complete": "已完成",
         "unknown": "无状态记录",

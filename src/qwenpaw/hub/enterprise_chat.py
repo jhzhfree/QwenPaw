@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict
 
 from ..enterprise_chat import (
     MAX_TOOL_RESULT_BYTES,
+    QUERY_ID_PATTERN,
     TOOL_PATH,
     TURN_HEADER,
     TURN_PURPOSE,
@@ -120,12 +121,13 @@ def enterprise_chat_router(
             raise HTTPException(403, "Enterprise chat tool is unavailable")
         query_id = claims.get("jti")
         if not isinstance(query_id, str) or not re.fullmatch(
-            r"[0-9a-f]{32}", query_id
+            QUERY_ID_PATTERN, query_id
         ):
             raise HTTPException(401, "Invalid enterprise query grant")
         return _AuthorizedRead(session, query_id)
 
     async def read(authority: _AuthorizedRead, service: str, result):
+        started_at = time.monotonic()
         status = 502
         try:
             data = _bounded_result(await result)
@@ -151,6 +153,7 @@ def enterprise_chat_router(
                 authority.query_id,
                 status,
                 service=service,
+                duration_ms=round((time.monotonic() - started_at) * 1000),
             )
 
     @router.post("/knowledge")

@@ -140,6 +140,24 @@ export interface HubEnterpriseQueryReceipt extends HubEnterpriseQuerySummary {
   reads: { service: HubEmployeeEnterpriseService; status: number }[];
 }
 
+export interface HubEnterpriseQueryDiagnostics
+  extends HubEnterpriseQuerySummary {
+  actor_username: string;
+  phase:
+    | "admission"
+    | "runtime_start"
+    | "forward"
+    | "runtime_response"
+    | "session_recheck"
+    | "completed"
+    | null;
+  duration_ms: number | null;
+  reads: (HubEnterpriseQueryReceipt["reads"][number] & {
+    created_at: string;
+    duration_ms: number | null;
+  })[];
+}
+
 export interface HubOverview {
   runtime_counts: Record<HubRuntime["state"], number>;
   total_runtimes: number;
@@ -337,6 +355,10 @@ export const hubApi = {
     request<HubEnterpriseCheck>("/hub/admin/enterprise/check", {
       method: "POST",
     }),
+  enterpriseQueryDiagnostics: (id: string) =>
+    request<HubEnterpriseQueryDiagnostics>(
+      `/hub/admin/enterprise/queries/${encodeURIComponent(id)}`,
+    ),
   myEnterpriseCheck: () =>
     request<HubEnterpriseCheck<HubEmployeeEnterpriseService>>(
       "/hub/enterprise/me/check",

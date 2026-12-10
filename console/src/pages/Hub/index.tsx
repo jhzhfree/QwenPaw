@@ -44,6 +44,7 @@ import { clearAuthToken } from "../../api/config";
 import { addRouterBasename } from "../../utils/navigationMode";
 import HubShell from "./components/HubShell";
 import EnterprisePanel from "./EnterprisePanel";
+import EnterpriseQueryDiagnostics from "./EnterpriseQueryDiagnostics";
 import OverviewPanel from "./components/OverviewPanel";
 import { useTheme } from "../../contexts/ThemeContext";
 import {
@@ -1122,6 +1123,7 @@ export default function HubPage() {
                   title={t("hub.audit.title")}
                   description={t("hub.audit.description")}
                 />
+                <EnterpriseQueryDiagnostics />
                 <DataPanel
                   search={auditQuery}
                   onSearch={setAuditQuery}

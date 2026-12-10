@@ -4964,6 +4964,23 @@
       "inspectQuery": "View read status",
       "queryReads": "Service read status",
       "noQueryReads": "No service reads were recorded for this query.",
+      "diagnostics": {
+        "title": "Enterprise query diagnostics",
+        "inspect": "Find query",
+        "invalidId": "Enter a 32-character query ID.",
+        "phase": "Last processing stage",
+        "duration": "Query duration",
+        "unrecorded": "Unrecorded",
+        "milliseconds": "{{count}} ms",
+        "phases": {
+          "admission": "Hub admission",
+          "runtime_start": "Preparing personal runtime",
+          "forward": "Forwarding to personal runtime",
+          "runtime_response": "Personal runtime responded",
+          "session_recheck": "Rechecking session before delivery",
+          "completed": "Hub accepted the result"
+        }
+      },
       "receiptStatus": {
         "complete": "Completed",
         "unknown": "Status unavailable",
