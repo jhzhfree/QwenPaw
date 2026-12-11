@@ -5,7 +5,10 @@ import { hubApi, type HubOARequest } from "../../api/modules/hub";
 import EnterprisePanel from "./EnterprisePanel";
 
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({
+    t: (key: string, values?: { days?: number }) =>
+      key === "hub.enterprise.jiraDays" ? key + "." + values?.days : key,
+  }),
 }));
 vi.mock("../../api/modules/agents", () => ({
   agentsApi: { listAgents: vi.fn() },
@@ -19,6 +22,9 @@ vi.mock("../../api/modules/hub", () => ({
     myEnterpriseQueries: vi.fn(),
     myEnterpriseQuery: vi.fn(),
     enterpriseWorkOrder: vi.fn(),
+    enterpriseJiraProjects: vi.fn(),
+    enterpriseJiraQuery: vi.fn(),
+    enterpriseJiraSearch: vi.fn(),
     enterpriseDecision: vi.fn(),
     enterpriseDecisionStatus: vi.fn(),
     enterpriseOARequests: vi.fn(),
@@ -972,4 +978,68 @@ it("opens an owned OA application and follows related records outside the loaded
     click.mockRestore();
     vi.unstubAllGlobals();
   }
+}, 20000);
+
+it("keeps the project and update window when moving between Jira result pages", async () => {
+  vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({
+    knowledge: false,
+    jira: true,
+    oa: false,
+    client_id: "fixture",
+    issuer: "https://hub.example.test/identity",
+  });
+  vi.mocked(hubApi.enterpriseJiraProjects).mockResolvedValue([
+    { key: "OPS", query: true, recent: true, search: true },
+  ]);
+  const first = {
+    issue_key: "OPS-41",
+    summary: "Inspect equipment",
+    status: "Open",
+    issue_type: "Task",
+  };
+  const second = { ...first, issue_key: "OPS-42", summary: "Inspect delivery" };
+  vi.mocked(hubApi.enterpriseJiraSearch)
+    .mockClear()
+    .mockResolvedValueOnce({
+      asset_id: "OPS",
+      start_at: 0,
+      has_more: true,
+      issues: [first],
+    })
+    .mockResolvedValueOnce({
+      asset_id: "OPS",
+      start_at: 1,
+      has_more: false,
+      issues: [second],
+    })
+    .mockResolvedValueOnce({
+      asset_id: "OPS",
+      start_at: 0,
+      has_more: true,
+      issues: [first],
+    });
+  render(<EnterprisePanel revision={0} />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "hub.enterprise.loadProjects" }),
+  );
+  fireEvent.mouseDown(
+    await screen.findByLabelText("hub.enterprise.jiraUpdatedWithin"),
+  );
+  fireEvent.click(await screen.findByText("hub.enterprise.jiraDays.30"));
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.enterprise.recent" }),
+  );
+  await screen.findByText("OPS-41 Inspect equipment");
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.enterprise.jiraNextPage" }),
+  );
+  await screen.findByText("OPS-42 Inspect delivery");
+  expect(screen.queryByText("OPS-41 Inspect equipment")).toBeNull();
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.enterprise.jiraPreviousPage" }),
+  );
+  await screen.findByText("OPS-41 Inspect equipment");
+  expect(hubApi.enterpriseJiraSearch).toHaveBeenNthCalledWith(1, "OPS", 0, 30);
+  expect(hubApi.enterpriseJiraSearch).toHaveBeenNthCalledWith(2, "OPS", 1, 30);
+  expect(hubApi.enterpriseJiraSearch).toHaveBeenNthCalledWith(3, "OPS", 0, 30);
 }, 20000);

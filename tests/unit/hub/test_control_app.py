@@ -2671,6 +2671,11 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
                     return httpx.Response(403, json={"private": secret})
                 result = {"tools": [{"name": "get_jira_issue",
                                      "_meta": {"io.enterprisemcp/jiraProjectGrants": ["OPS"]}}]}
+                if call["params"]["_meta"].get("io.enterprisemcp/includeJiraProjectGrants") and employee == "alice":
+                    result["tools"].append({
+                        "name": "search_jira_issues",
+                        "_meta": {"io.enterprisemcp/jiraProjectGrants": ["OPS"]},
+                    })
         elif call["method"] == "resources/read":
             assert request.headers["Mcp-Name"] == call["params"]["uri"]
             result = {"contents": [{"text": json.dumps({"state": "APPROVED"})}]}
@@ -2684,6 +2689,19 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
                     if arguments["issue_key"] == "OPS-9" else
                     {"summary": employee + " Jira issue", "issue_key": arguments["issue_key"]}
                 )
+            elif key == "search_jira_issues":
+                if employee != "alice" or arguments["asset_id"] != "OPS":
+                    data = {"code": "ASSET_UNAVAILABLE"}
+                else:
+                    assert arguments["updated_within_days"] == 30
+                    data = {
+                        "asset_id": "OPS", "start_at": arguments["start_at"], "has_more": False,
+                        "issues": [{
+                            "issue_key": "OPS-41" if arguments["start_at"] == 10 else "OTHER-41",
+                            "summary": "New project results", "status": "Open", "issue_type": "Task",
+                            "internal": secret,
+                        }],
+                    }
             elif key == "get_oa_work_order":
                 data = {"asset_id": "OA-1", "version": 1, "status": "PENDING"}
             else:
@@ -2748,8 +2766,18 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
             "question": "Purchase",
         }).json()["results"][0]["chunks"][0]["content"] == "bob policy"
         assert client.get(path + "/jira/projects", headers=alice_headers).json() == [
-            {"key": "OPS", "query": True, "recent": False},
+            {"key": "OPS", "query": True, "recent": False, "search": True},
         ]
+        jira_search = {"project": "OPS", "start_at": 10, "updated_within_days": 30}
+        page = client.post(path + "/jira/search", headers=alice_headers, json=jira_search)
+        assert page.json() == {"asset_id": "OPS", "start_at": 10, "has_more": False, "issues": [{
+            "issue_key": "OPS-41", "summary": "New project results", "status": "Open", "issue_type": "Task",
+        }]}
+        assert "no-store" in page.headers["Cache-Control"]
+        assert client.post(path + "/jira/search", headers=alice_headers, json={**jira_search, "start_at": 11}).status_code == 502
+        assert client.post(path + "/jira/search", headers=alice_headers, json={**jira_search, "project": "FIN"}).status_code == 403
+        for invalid in ({"start_at": "10"}, {"start_at": 991}, {"updated_within_days": 1}, {"jql": "irrelevant"}):
+            assert client.post(path + "/jira/search", headers=alice_headers, json={**jira_search, **invalid}).status_code == 422
         assert client.post(path + "/jira/query", headers=alice_headers, json={
             "project": "OPS", "issue": "OPS-1",
         }).json()["summary"] == "alice Jira issue"

@@ -22,6 +22,22 @@ export interface HubOARequest {
   successor_key?: string;
 }
 
+export type HubJiraWindow = 7 | 30 | 90;
+
+export interface HubJiraIssue {
+  issue_key: string;
+  summary: string;
+  status: string;
+  issue_type: string;
+}
+
+export interface HubJiraPage {
+  asset_id: string;
+  start_at: number;
+  issues: HubJiraIssue[];
+  has_more: boolean;
+}
+
 export type HubOARequestState =
   | "PENDING"
   | "APPROVED"
@@ -446,13 +462,26 @@ export const hubApi = {
       body: JSON.stringify({ question, base }),
     }),
   enterpriseJiraProjects: () =>
-    request<{ key: string; query: boolean; recent: boolean }[]>(
-      "/hub/enterprise/jira/projects",
-    ),
+    request<
+      { key: string; query: boolean; recent: boolean; search?: boolean }[]
+    >("/hub/enterprise/jira/projects"),
   enterpriseJiraQuery: (project: string, issue?: string) =>
     request<Record<string, unknown>>("/hub/enterprise/jira/query", {
       method: "POST",
       body: JSON.stringify({ project, issue: issue || undefined }),
+    }),
+  enterpriseJiraSearch: (
+    project: string,
+    startAt: number,
+    days?: HubJiraWindow,
+  ) =>
+    request<HubJiraPage>("/hub/enterprise/jira/search", {
+      method: "POST",
+      body: JSON.stringify({
+        project,
+        start_at: startAt,
+        updated_within_days: days,
+      }),
     }),
   enterpriseWorkOrder: (id: string) =>
     request<Record<string, unknown>>(

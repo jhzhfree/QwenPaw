@@ -29,6 +29,8 @@ import {
   type HubOARequest,
   type HubOARequestState,
   type HubOARequestStatus,
+  type HubJiraPage,
+  type HubJiraWindow,
   type HubOATimelineEvent,
   type HubEnterpriseCheck,
   type HubEmployeeEnterpriseService,
@@ -230,15 +232,45 @@ function Jira() {
   const [project, setProject] = useState("");
   const [issue, setIssue] = useState("");
   const [result, setResult] = useState<Record<string, unknown>>();
+  const [page, setPage] = useState<HubJiraPage>();
+  const [pageOffsets, setPageOffsets] = useState([0]);
+  const [days, setDays] = useState<HubJiraWindow | 0>(0);
   const selected = projects.find((entry) => entry.key === project);
-  const allowed = !loaded || (issue ? selected?.query : selected?.recent);
+  const issueKey = issue.trim().toUpperCase();
+  const allowed =
+    !loaded ||
+    (issueKey ? selected?.query : selected?.search || selected?.recent);
+
+  function clearResults() {
+    setResult(undefined);
+    setPage(undefined);
+    setPageOffsets([0]);
+  }
+
+  function changePage(offsets: number[]) {
+    void run(async () => {
+      setPage(undefined);
+      setPage(
+        await hubApi.enterpriseJiraSearch(
+          project,
+          offsets[offsets.length - 1],
+          days || undefined,
+        ),
+      );
+      setPageOffsets(offsets);
+    });
+  }
+
   function submit(event: FormEvent) {
     event.preventDefault();
+    if (busy || !project || !allowed) return;
+    clearResults();
+    if (!issueKey && selected?.search) {
+      changePage([0]);
+      return;
+    }
     void run(async () => {
-      setResult(undefined);
-      setResult(
-        await hubApi.enterpriseJiraQuery(project, issue.trim().toUpperCase()),
-      );
+      setResult(await hubApi.enterpriseJiraQuery(project, issueKey));
     });
   }
   return (
@@ -252,7 +284,8 @@ function Jira() {
             setLoaded(true);
             setProject(entries[0]?.key ?? "");
             setIssue("");
-            setResult(undefined);
+            setDays(0);
+            clearResults();
           })
         }
       >
@@ -272,9 +305,12 @@ function Jira() {
               <Select
                 id="enterprise-project"
                 value={project || undefined}
+                disabled={busy}
                 onChange={(value) => {
                   setProject(value);
                   setIssue("");
+                  setDays(0);
+                  clearResults();
                 }}
                 options={projects.map(({ key }) => ({
                   value: key,
@@ -285,9 +321,11 @@ function Jira() {
               <Input
                 id="enterprise-project"
                 value={project}
-                onChange={(event) =>
-                  setProject(event.target.value.trim().toUpperCase())
-                }
+                disabled={busy}
+                onChange={(event) => {
+                  setProject(event.target.value.trim().toUpperCase());
+                  clearResults();
+                }}
                 maxLength={50}
               />
             )}
@@ -300,22 +338,93 @@ function Jira() {
             <Input
               id="enterprise-issue"
               value={issue}
-              onChange={(event) => setIssue(event.target.value)}
+              disabled={busy}
+              onChange={(event) => {
+                setIssue(event.target.value);
+                clearResults();
+              }}
               maxLength={51}
             />
           </Form.Item>
+          {!issueKey && selected?.search && (
+            <Form.Item
+              label={t("hub.enterprise.jiraUpdatedWithin")}
+              htmlFor="jira-updated-window"
+            >
+              <Select<HubJiraWindow | 0>
+                id="jira-updated-window"
+                value={days}
+                disabled={busy}
+                options={[
+                  { value: 0, label: t("hub.enterprise.jiraAnyTime") },
+                  ...([7, 30, 90] as const).map((value) => ({
+                    value,
+                    label: t("hub.enterprise.jiraDays", { days: value }),
+                  })),
+                ]}
+                onChange={(value) => {
+                  setDays(value);
+                  clearResults();
+                }}
+              />
+            </Form.Item>
+          )}
           <Button
             type="primary"
             htmlType="submit"
             disabled={!project || !allowed}
             loading={busy}
           >
-            {t(issue ? "hub.enterprise.search" : "hub.enterprise.recent")}
+            {t(issueKey ? "hub.enterprise.search" : "hub.enterprise.recent")}
           </Button>
         </Form>
       </form>
       {error && <Alert type="error" message={error} />}
       <Result data={result} />
+      {page && (
+        <>
+          <List
+            dataSource={page.issues}
+            locale={{ emptyText: t("hub.enterprise.noResults") }}
+            renderItem={(item) => (
+              <List.Item>
+                <List.Item.Meta
+                  title={`${item.issue_key} ${item.summary}`}
+                  description={
+                    <Space wrap>
+                      <Tag>{item.status}</Tag>
+                      {item.issue_type}
+                    </Space>
+                  }
+                />
+              </List.Item>
+            )}
+          />
+          <Space wrap>
+            {pageOffsets.length > 1 && (
+              <Button
+                disabled={busy}
+                onClick={() => changePage(pageOffsets.slice(0, -1))}
+              >
+                {t("hub.enterprise.jiraPreviousPage")}
+              </Button>
+            )}
+            {page.has_more && (
+              <Button
+                disabled={busy}
+                onClick={() =>
+                  changePage([
+                    ...pageOffsets,
+                    page.start_at + page.issues.length,
+                  ])
+                }
+              >
+                {t("hub.enterprise.jiraNextPage")}
+              </Button>
+            )}
+          </Space>
+        </>
+      )}
     </Space>
   );
 }

@@ -48,6 +48,9 @@ _MCP_WRITE_RECONCILIATION_REQUEST = (
 _LIMIT = 1024 * 1024
 _BASE = r"^KB_[A-Za-z0-9_-]{1,124}$"
 _ID = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+_JIRA_PROJECT = r"^[A-Z][A-Z0-9_]{0,31}$"
+_JIRA_ISSUE = r"^[A-Z][A-Z0-9_]{0,31}-[1-9][0-9]{0,17}$"
+_JIRA_MAX_OFFSET = 990
 _OA_STATES = (
     "PENDING",
     "APPROVED",
@@ -62,7 +65,7 @@ _OA_STATES = (
 )
 _OA_DEADLINE = TypeAdapter(AwareDatetime)
 OrderId = Annotated[str, StringConstraints(pattern=_ID)]
-Project = Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]{1,49}$")]
+Project = Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]{0,49}$")]
 Comment = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)
 ]
@@ -113,9 +116,31 @@ class JiraQuery(BaseModel):
     project: Project
     issue: str | None = Field(
         default=None,
-        pattern=r"^[A-Z][A-Z0-9_]{1,49}-[1-9][0-9]{0,17}$",
+        pattern=r"^[A-Z][A-Z0-9_]{0,49}-[1-9][0-9]{0,17}$",
         max_length=51,
     )
+
+
+class JiraSearch(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    project: str = Field(pattern=_JIRA_PROJECT)
+    start_at: int = Field(default=0, ge=0, le=_JIRA_MAX_OFFSET)
+    updated_within_days: Literal[7, 30, 90] | None = None
+
+
+class JiraIssueSummary(BaseModel):
+    issue_key: str = Field(pattern=_JIRA_ISSUE)
+    summary: str = Field(min_length=1, max_length=256)
+    status: str = Field(min_length=1, max_length=120)
+    issue_type: str = Field(min_length=1, max_length=120)
+
+
+class JiraSearchPage(BaseModel):
+    asset_id: str = Field(pattern=_JIRA_PROJECT)
+    start_at: int = Field(ge=0, le=_JIRA_MAX_OFFSET, strict=True)
+    issues: list[JiraIssueSummary] = Field(max_length=10)
+    has_more: bool = Field(strict=True)
 
 
 class Decision(BaseModel):
@@ -797,25 +822,53 @@ def enterprise_router(
         ):
             name = tool.get("name")
             metadata = tool.get("_meta")
-            if name not in ("get_jira_issue", "list_jira_issues") or not isinstance(
+            if name not in ("get_jira_issue", "list_jira_issues", "search_jira_issues") or not isinstance(
                 metadata, dict,
             ):
                 continue
             grants = metadata.get("io.enterprisemcp/jiraProjectGrants")
             if isinstance(grants, list):
                 for grant in grants:
-                    if isinstance(grant, str) and re.fullmatch(
-                        r"[A-Z][A-Z0-9_]{1,49}", grant,
-                    ):
+                    if isinstance(grant, str) and re.fullmatch(_JIRA_PROJECT, grant):
                         found.setdefault(grant, set()).add(name)
         return [
             {
                 "key": key,
                 "query": "get_jira_issue" in grants,
                 "recent": "list_jira_issues" in grants,
+                **({"search": True} if "search_jira_issues" in grants else {}),
             }
             for key, grants in sorted(found.items())
         ]
+
+    @router.post("/api/hub/enterprise/jira/search")
+    async def search_jira(
+        body: JiraSearch,
+        response: Response,
+        session: HubSession = Depends(require_session),
+    ) -> JiraSearchPage:
+        arguments = {
+            "asset_id": body.project,
+            **body.model_dump(exclude={"project"}, exclude_none=True),
+        }
+        data = await access.tool(session, "jira", "search_jira_issues", arguments)
+        if data.get("code") in ("ASSET_UNAVAILABLE", "CAPABILITY_UNAVAILABLE", "FORBIDDEN"):
+            raise HTTPException(403, "Jira project search unavailable")
+        try:
+            page = JiraSearchPage.model_validate(data)
+        except ValidationError as error:
+            raise HTTPException(502, "Invalid Jira search response") from error
+        keys = {item.issue_key for item in page.issues}
+        if (
+            page.asset_id != body.project
+            or page.start_at != body.start_at
+            or len(keys) != len(page.issues)
+            or any(key.rsplit("-", 1)[0] != body.project for key in keys)
+            or (page.has_more and (not keys or page.start_at + len(keys) > _JIRA_MAX_OFFSET))
+        ):
+            raise HTTPException(502, "Jira results do not match the search")
+        response.headers["Cache-Control"] = "private, no-store"
+        return page
 
     @router.get("/api/hub/enterprise/oa/work-orders/{order_id}")
     async def work_order(
