@@ -162,6 +162,16 @@ def employee_enterprise_router(
             raise HTTPException(404, "Query receipt not found")
         return receipt
 
+    @router.get("/me/queries/{query_id}/download", dependencies=[Depends(private_response)])
+    async def download_query(
+        query_id: Annotated[str, Path(pattern=QUERY_ID_PATTERN)],
+        response: Response,
+        session: HubSession = Depends(require_session),
+    ) -> dict:
+        receipt = await my_query(query_id, session)
+        response.headers["Content-Disposition"] = f'attachment; filename="enterprise-query-{query_id}.json"'
+        return receipt
+
     @router.post("/knowledge/excerpts", dependencies=[Depends(private_response)])
     async def knowledge_excerpts(
         body: KnowledgeExcerptQuery,

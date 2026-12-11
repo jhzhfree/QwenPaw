@@ -59,6 +59,17 @@ function useAction() {
   return { busy, error, run };
 }
 
+function downloadReceipt(filename: string, data: unknown) {
+  const url = URL.createObjectURL(
+    new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }),
+  );
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
 function Result({ data }: { data?: Record<string, unknown> }) {
   const { t } = useTranslation();
   if (!data) return null;
@@ -1030,16 +1041,7 @@ function OARequestHistory({
         key,
         includeTimeline,
       );
-      const url = URL.createObjectURL(
-        new Blob([JSON.stringify(receipt, null, 2)], {
-          type: "application/json",
-        }),
-      );
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `oa-status-${key}.json`;
-      link.click();
-      URL.revokeObjectURL(url);
+      downloadReceipt(`oa-status-${key}.json`, receipt);
     });
   }
 
@@ -1948,6 +1950,16 @@ function MyEnterpriseQueries() {
   const [items, setItems] = useState<HubEnterpriseQuerySummary[]>();
   const [receipt, setReceipt] = useState<HubEnterpriseQueryReceipt>();
   const [source, setSource] = useState<"all" | "knowledge_console">("all");
+  const [lookup, setLookup] = useState("");
+  const key = lookup.trim().toLowerCase();
+  const validKey = /^[0-9a-f]{32}$/.test(key);
+
+  function open(id: string) {
+    void run(async () => {
+      setReceipt(undefined);
+      setReceipt(await hubApi.myEnterpriseQuery(id));
+    });
+  }
 
   function load(value: "all" | "knowledge_console") {
     void run(async () => {
@@ -1986,6 +1998,26 @@ function MyEnterpriseQueries() {
           {t("hub.enterprise.loadMyQueries")}
         </Button>
       </Space>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (validKey && !busy) open(key);
+        }}
+      >
+        <Space wrap>
+          <Input
+            aria-label={t("hub.enterprise.queryReceiptId")}
+            placeholder={t("hub.enterprise.queryReceiptId")}
+            value={lookup}
+            onChange={(event) => setLookup(event.target.value)}
+            maxLength={32}
+            disabled={busy}
+          />
+          <Button htmlType="submit" disabled={!validKey || busy}>
+            {t("hub.enterprise.findQueryReceipt")}
+          </Button>
+        </Space>
+      </form>
       {error && <Alert type="error" message={error} />}
       {items && (
         <List
@@ -1999,12 +2031,7 @@ function MyEnterpriseQueries() {
                   key="inspect"
                   type="link"
                   disabled={busy}
-                  onClick={() =>
-                    void run(async () => {
-                      setReceipt(undefined);
-                      setReceipt(await hubApi.myEnterpriseQuery(item.query_id));
-                    })
-                  }
+                  onClick={() => open(item.query_id)}
                 >
                   {t("hub.enterprise.inspectQuery")}
                 </Button>,
@@ -2025,7 +2052,28 @@ function MyEnterpriseQueries() {
         />
       )}
       {receipt && (
-        <Card title={t("hub.enterprise.queryReads")} size="small">
+        <Card
+          title={t("hub.enterprise.queryReads")}
+          size="small"
+          extra={
+            <Button
+              disabled={busy}
+              onClick={() =>
+                void run(async () => {
+                  const value = await hubApi.downloadEnterpriseQuery(
+                    receipt.query_id,
+                  );
+                  downloadReceipt(
+                    `enterprise-query-${value.query_id}.json`,
+                    value,
+                  );
+                })
+              }
+            >
+              {t("hub.enterprise.downloadQueryReceipt")}
+            </Button>
+          }
+        >
           <Typography.Paragraph copyable>
             {receipt.query_id}
           </Typography.Paragraph>

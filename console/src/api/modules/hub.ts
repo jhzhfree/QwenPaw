@@ -462,6 +462,10 @@ export const hubApi = {
     request<HubEnterpriseQueryReceipt>(
       `/hub/enterprise/me/queries/${encodeURIComponent(id)}`,
     ),
+  downloadEnterpriseQuery: (id: string) =>
+    request<HubEnterpriseQueryReceipt>(
+      `/hub/enterprise/me/queries/${encodeURIComponent(id)}/download`,
+    ),
   enterpriseQuery: (
     agentId: string,
     question: string,

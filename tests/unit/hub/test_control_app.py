@@ -2798,6 +2798,11 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         assert metadata.json()["source"] == "knowledge_console"
         assert metadata.json()["reads"] == [{"service": "knowledge", "status": 200}] * 2
         assert "Purchase" not in metadata.text and "KB_ALICE" not in metadata.text
+        attachment = client.get(path + "/me/queries/" + receipt_id + "/download", headers=alice_headers)
+        assert attachment.json() == metadata.json()
+        assert attachment.headers["Content-Disposition"] == f'attachment; filename="enterprise-query-{receipt_id}.json"'
+        assert "no-store" in attachment.headers["Cache-Control"]
+
         recent = client.get(path + "/me/queries", headers=alice_headers,
                             params={"source": "knowledge_console"}).json()["items"]
         assert [item["query_id"] for item in recent] == [receipt_id]

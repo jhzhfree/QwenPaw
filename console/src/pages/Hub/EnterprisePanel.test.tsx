@@ -21,6 +21,7 @@ vi.mock("../../api/modules/hub", () => ({
     myEnterpriseCheck: vi.fn(),
     myEnterpriseQueries: vi.fn(),
     myEnterpriseQuery: vi.fn(),
+    downloadEnterpriseQuery: vi.fn(),
     enterpriseWorkOrder: vi.fn(),
     enterpriseKnowledgeCatalog: vi.fn(),
     enterpriseKnowledgePlan: vi.fn(),
@@ -197,6 +198,58 @@ it("lets an employee check access and reopen a redacted query receipt", async ()
   await screen.findByText("hub.enterprise.queryReads");
   expect(hubApi.myEnterpriseQuery).toHaveBeenCalledWith(previous.query_id);
   expect(screen.getAllByText(/403/)).toHaveLength(2);
+  fireEvent.mouseDown(
+    screen.getByRole("combobox", { name: "hub.enterprise.querySource" }),
+  );
+  fireEvent.click(await screen.findByText("hub.enterprise.knowledgeConsole"));
+  await waitFor(() =>
+    expect(hubApi.myEnterpriseQueries).toHaveBeenLastCalledWith(
+      "knowledge_console",
+    ),
+  );
+  const input = await screen.findByLabelText("hub.enterprise.queryReceiptId");
+  await waitFor(() => expect(input).toBeEnabled());
+  fireEvent.change(input, {
+    target: { value: previous.query_id.toUpperCase() },
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.enterprise.findQueryReceipt" }),
+  );
+  await screen.findByText("hub.enterprise.queryReads");
+  expect(hubApi.myEnterpriseQuery).toHaveBeenLastCalledWith(previous.query_id);
+
+  vi.mocked(hubApi.downloadEnterpriseQuery).mockResolvedValue({
+    ...previous,
+    reads: [{ service: "jira", status: 403 }],
+  });
+  vi.stubGlobal(
+    "URL",
+    class extends URL {
+      static createObjectURL = vi.fn(() => "blob:query-fixture");
+      static revokeObjectURL = vi.fn();
+    },
+  );
+  const click = vi
+    .spyOn(HTMLAnchorElement.prototype, "click")
+    .mockImplementation(() => {});
+  try {
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "hub.enterprise.downloadQueryReceipt",
+      }),
+    );
+    await waitFor(() => expect(click).toHaveBeenCalledOnce());
+    expect(click.mock.contexts[0]).toHaveProperty(
+      "download",
+      "enterprise-query-" + previous.query_id + ".json",
+    );
+    expect(hubApi.downloadEnterpriseQuery).toHaveBeenLastCalledWith(
+      previous.query_id,
+    );
+  } finally {
+    click.mockRestore();
+    vi.unstubAllGlobals();
+  }
 });
 
 it("restores a saved request after reopening and enables continuation only after approval", async () => {
