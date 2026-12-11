@@ -2807,7 +2807,11 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         partial = client.post(excerpts, headers=alice_headers, json=search).json()
         assert partial["unavailable"] == ["KB_SHARED"]
         assert partial["results"][0]["base"]["id"] == "KB_ALICE"
-        single = client.post(excerpts, headers=alice_headers, json={"question": "Purchase", "base": "KB_ALICE"}).json()
+        single = client.post(excerpts, headers=alice_headers, json={
+            "question": "Purchase", "base": "KB_ALICE", "top_k": 1,
+        }).json()
+        assert single["top_k"] == 1
+        assert client.post(excerpts, headers=alice_headers, json={**search, "top_k": 6}).status_code == 422
         assert [item["id"] for item in single["selected"]] == ["KB_ALICE"]
         plan = path + "/knowledge/plan"
         before = list(searched_libraries)

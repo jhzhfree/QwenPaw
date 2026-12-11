@@ -4854,6 +4854,7 @@
       "oa": "OA 工单",
       "loadBases": "加载可访问的知识库",
       "base": "知识库",
+      "knowledgeTopK": "每库摘录条数",
       "knowledgePreview": "预览检索范围",
       "knowledgeScope": "检索范围",
       "knowledgeOmitted": "还有 {{count}} 个可访问的知识库未纳入本次检索。",

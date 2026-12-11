@@ -485,15 +485,23 @@ export const hubApi = {
       method: "POST",
       body: JSON.stringify({ question, base }),
     }),
-  enterpriseKnowledgePlan: (question: string, bases?: string[]) =>
+  enterpriseKnowledgePlan: (
+    question: string,
+    bases?: string[],
+    topK?: number,
+  ) =>
     request<HubKnowledgePlan>("/hub/enterprise/knowledge/plan", {
       method: "POST",
-      body: JSON.stringify({ question, bases }),
+      body: JSON.stringify({ question, bases, top_k: topK }),
     }),
-  enterpriseKnowledgeExcerpts: (question: string, bases?: string[]) =>
+  enterpriseKnowledgeExcerpts: (
+    question: string,
+    bases?: string[],
+    topK?: number,
+  ) =>
     request<HubKnowledgeExcerpts>("/hub/enterprise/knowledge/excerpts", {
       method: "POST",
-      body: JSON.stringify({ question, bases }),
+      body: JSON.stringify({ question, bases, top_k: topK }),
     }),
   enterpriseJiraProjects: () =>
     request<

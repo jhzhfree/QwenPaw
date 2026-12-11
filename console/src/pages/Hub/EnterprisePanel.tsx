@@ -142,6 +142,7 @@ function Knowledge() {
   const [searchedQuestion, setSearchedQuestion] = useState("");
   const [query, setQuery] = useState("");
   const [baseIds, setBaseIds] = useState<string[]>([]);
+  const [topK, setTopK] = useState(5);
   const scope = result ?? plan;
   const selector = baseIds.length ? baseIds : undefined;
 
@@ -155,7 +156,11 @@ function Knowledge() {
     if (!question || busy) return;
     void run(async () => {
       clearResults();
-      const next = await hubApi.enterpriseKnowledgeExcerpts(question, selected);
+      const next = await hubApi.enterpriseKnowledgeExcerpts(
+        question,
+        selected,
+        topK,
+      );
       setResult(next);
       setSearchedQuestion(question);
     });
@@ -224,13 +229,32 @@ function Knowledge() {
             rows={3}
           />
         </Form.Item>
+        <Form.Item
+          label={t("hub.enterprise.knowledgeTopK")}
+          htmlFor="enterprise-knowledge-top-k"
+        >
+          <Select
+            id="enterprise-knowledge-top-k"
+            value={topK}
+            disabled={busy}
+            options={[1, 2, 3, 4, 5].map((value) => ({ value, label: value }))}
+            onChange={(value) => {
+              setTopK(value);
+              clearResults();
+            }}
+          />
+        </Form.Item>
         <Space wrap>
           <Button
             onClick={() =>
               void run(async () => {
                 clearResults();
                 setPlan(
-                  await hubApi.enterpriseKnowledgePlan(query.trim(), selector),
+                  await hubApi.enterpriseKnowledgePlan(
+                    query.trim(),
+                    selector,
+                    topK,
+                  ),
                 );
               })
             }

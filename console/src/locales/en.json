@@ -5033,6 +5033,7 @@
       "oa": "OA work orders",
       "loadBases": "Load accessible libraries",
       "base": "Knowledge library",
+      "knowledgeTopK": "Excerpts per library",
       "knowledgePreview": "Preview search scope",
       "knowledgeScope": "Search scope",
       "knowledgeOmitted": "{{count}} accessible libraries are outside this search.",

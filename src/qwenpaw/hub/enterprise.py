@@ -119,6 +119,7 @@ class KnowledgeExcerptQuery(KnowledgeQuery):
     bases: list[KnowledgeBaseId] | None = Field(
         default=None, min_length=1, max_length=_KNOWLEDGE_BASE_LIMIT,
     )
+    top_k: int = Field(default=_KNOWLEDGE_CHUNK_LIMIT, strict=True, ge=1, le=_KNOWLEDGE_CHUNK_LIMIT)
 
 
 class KnowledgeExcerpt(BaseModel):
@@ -532,24 +533,25 @@ class EnterpriseAccess:
         return entries[:_KNOWLEDGE_BASE_LIMIT], max(0, len(entries) - _KNOWLEDGE_BASE_LIMIT)
 
     async def _knowledge_chunks(
-        self, session: HubSession, question: str, base: str, *, excerpt: bool,
+        self, session: HubSession, question: str, base: str, *, excerpt: bool, top_k: int,
     ) -> list:
         data = await self._akb(
             session,
             "retrievals?view=excerpt" if excerpt else "retrievals",
-            {"knowledgeBaseId": base, "question": question, "topK": _KNOWLEDGE_CHUNK_LIMIT},
+            {"knowledgeBaseId": base, "question": question, "topK": top_k},
         )
         if not isinstance(data, dict) or not isinstance(data.get("chunks"), list):
             raise HTTPException(502, "Invalid AKB retrieval")
-        return data["chunks"][:_KNOWLEDGE_CHUNK_LIMIT]
+        return data["chunks"][:top_k]
 
     async def _retrieve_knowledge(
         self, session: HubSession, question: str, selected: list[dict], *, excerpt: bool,
+        top_k: int = _KNOWLEDGE_CHUNK_LIMIT,
     ) -> dict:
 
         async def retrieve(entry):
             chunks = await self._knowledge_chunks(
-                session, question, entry["id"], excerpt=excerpt,
+                session, question, entry["id"], excerpt=excerpt, top_k=top_k,
             )
             if excerpt:
                 chunks = [value.model_dump(exclude_none=True)
@@ -596,12 +598,12 @@ class EnterpriseAccess:
             mode = "fixed"
         else:
             mode = "selected" if requested is not None else "automatic"
-        return {"selected": selected, "omitted": omitted, "mode": mode}
+        return {"selected": selected, "omitted": omitted, "mode": mode, "top_k": query.top_k}
 
     async def search_excerpts(self, session: HubSession, query: KnowledgeExcerptQuery):
         scope = await self.plan_excerpts(session, query)
         result = await self._retrieve_knowledge(
-            session, query.question, scope["selected"], excerpt=True,
+            session, query.question, scope["selected"], excerpt=True, top_k=query.top_k,
         )
         return {**scope, **result}
 

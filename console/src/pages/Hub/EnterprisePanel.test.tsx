@@ -1208,6 +1208,7 @@ it("previews live knowledge scope and renders readable excerpts for chosen libra
   expect(hubApi.enterpriseKnowledgePlan).toHaveBeenLastCalledWith(
     "payroll rules",
     [payroll.id, leave.id],
+    5,
   );
   fireEvent.click(
     screen.getByRole("button", { name: "hub.enterprise.search" }),
@@ -1220,6 +1221,7 @@ it("previews live knowledge scope and renders readable excerpts for chosen libra
   expect(hubApi.enterpriseKnowledgeExcerpts).toHaveBeenLastCalledWith(
     "payroll rules",
     [payroll.id, leave.id],
+    5,
   );
   fireEvent.click(
     screen.getByRole("button", {
@@ -1230,6 +1232,7 @@ it("previews live knowledge scope and renders readable excerpts for chosen libra
   expect(hubApi.enterpriseKnowledgeExcerpts).toHaveBeenLastCalledWith(
     "payroll rules",
     [leave.id],
+    5,
   );
   expect(screen.queryByText("Payroll policy excerpt")).toBeNull();
   fireEvent.click(
