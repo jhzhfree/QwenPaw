@@ -25,6 +25,7 @@ vi.mock("../../api/modules/hub", () => ({
     enterpriseOARequestStatuses: vi.fn(),
     enterpriseCreateOARequest: vi.fn(),
     enterpriseResumeOARequest: vi.fn(),
+    enterpriseResubmitOARequest: vi.fn(),
   },
 }));
 
@@ -281,6 +282,66 @@ it("restores a saved request after reopening and enables continuation only after
   expect(hubApi.enterpriseCreateOARequest).toHaveBeenCalledTimes(1);
   expect(hubApi.enterpriseDecision).not.toHaveBeenCalled();
 }, 20000);
+
+it("recovers an unconfirmed approval under its original key without resuming it", async () => {
+  vi.mocked(hubApi.enterpriseResumeOARequest).mockClear();
+  vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({
+    knowledge: false,
+    jira: false,
+    oa: true,
+    oa_submit_only_enabled: true,
+    client_id: "qwenpaw-fixture",
+    issuer: "https://hub.example.test/identity",
+  });
+  const key = "44444444-4444-4444-8444-444444444444";
+  vi.mocked(hubApi.enterpriseOARequests).mockResolvedValue({
+    items: [
+      {
+        request_key: key,
+        order_id: "OA-401",
+        action: "COMPLETE",
+        expected_version: 1,
+        created_at: "2026-12-11T08:30:00Z",
+      },
+    ],
+    next_cursor: null,
+  });
+  vi.mocked(hubApi.enterpriseOARequestStatuses).mockResolvedValue({
+    items: [{ request_key: key, state: "UNAVAILABLE" }],
+  });
+  vi.mocked(hubApi.enterpriseDecisionStatus).mockRejectedValueOnce(
+    new Error("Approval status unavailable"),
+  );
+  vi.mocked(hubApi.enterpriseResubmitOARequest).mockResolvedValue({
+    state: "APPROVED",
+    id: "approval-401",
+  });
+
+  render(<EnterprisePanel revision={0} />);
+  await screen.findByText("hub.enterprise.oaStates.UNAVAILABLE");
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.enterprise.inspectOrder" }),
+  );
+  await screen.findByText("Approval status unavailable");
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: /hub\.enterprise\.resubmitForApproval/,
+    }),
+  );
+  await screen.findByText("hub.enterprise.oaStates.APPROVED");
+  expect(hubApi.enterpriseResubmitOARequest).toHaveBeenCalledExactlyOnceWith(
+    key,
+  );
+  expect(hubApi.enterpriseResumeOARequest).not.toHaveBeenCalled();
+  expect(
+    screen.getByRole("button", { name: "hub.enterprise.resumeApproved" }),
+  ).toBeEnabled();
+  expect(
+    screen.queryByRole("button", {
+      name: /hub\.enterprise\.resubmitForApproval/,
+    }),
+  ).toBeNull();
+});
 
 it("filters a batch to approved work and leaves failed status checks visible in the full list", async () => {
   vi.mocked(hubApi.enterpriseResumeOARequest).mockClear();

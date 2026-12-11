@@ -360,6 +360,7 @@ export const hubApi = {
       knowledge: boolean;
       jira: boolean;
       oa: boolean;
+      oa_submit_only_enabled?: boolean;
       chat_tools_enabled?: boolean;
       client_id: string;
       issuer: string;
@@ -472,6 +473,11 @@ export const hubApi = {
   enterpriseResumeOARequest: (key: string) =>
     request<Record<string, unknown>>(
       `/hub/enterprise/oa/requests/${encodeURIComponent(key)}/resume`,
+      { method: "POST" },
+    ),
+  enterpriseResubmitOARequest: (key: string) =>
+    request<Record<string, unknown> & { state: HubOARequestState }>(
+      `/hub/enterprise/oa/requests/${encodeURIComponent(key)}/resubmit`,
       { method: "POST" },
     ),
   me: () => request<HubUser>("/hub/me"),

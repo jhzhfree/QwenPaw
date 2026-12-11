@@ -4901,6 +4901,7 @@
       "requestSummary": "{{action}} · 版本 {{version}} · {{date}}",
       "legacyRequestKey": "原申请请求键（选填）",
       "resumeApproved": "继续办理已批准申请",
+      "resubmitForApproval": "补交原审批申请",
       "unknownOutcome": "请将审批申请编号交给审核人，先核对 OA 的办理结果。",
       "oaOutcomeApplied": "OA 已执行本次办理动作。",
       "oaOutcomeStale": "OA 工单的状态或版本已变化，本次动作未执行。",

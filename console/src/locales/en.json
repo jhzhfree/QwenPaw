@@ -5080,6 +5080,7 @@
       "requestSummary": "{{action}} · Version {{version}} · {{date}}",
       "legacyRequestKey": "Existing request key (optional)",
       "resumeApproved": "Continue approved request",
+      "resubmitForApproval": "Resubmit the original approval request",
       "unknownOutcome": "Give the reviewer the approval request ID so they can check the outcome in OA first.",
       "oaOutcomeApplied": "OA completed this action.",
       "oaOutcomeStale": "The OA work order's status or version changed. This action was not applied.",

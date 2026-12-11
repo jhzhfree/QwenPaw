@@ -404,9 +404,11 @@ async function readOARequestStates(keys: string[]) {
 function OARequestHistory({
   formBusy,
   prepareNewRequest,
+  canResubmit,
 }: {
   formBusy: boolean;
   prepareNewRequest: (request: HubOARequest) => Promise<void>;
+  canResubmit: boolean;
 }) {
   const { t } = useTranslation();
   const { busy, error, run } = useAction();
@@ -482,6 +484,7 @@ function OARequestHistory({
       ? items
       : items.filter((item) => states[item.request_key] === filter);
   const details = result ?? status;
+  const selectedState = selection && states[selection.request_key];
 
   return (
     <Card
@@ -602,6 +605,29 @@ function OARequestHistory({
           <Typography.Text strong>{selection.order_id}</Typography.Text>
           <Typography.Text copyable>{selection.request_key}</Typography.Text>
           <OAApplicationResult data={details} />
+          {canResubmit &&
+            !details &&
+            (selectedState === "UNAVAILABLE" ||
+              selectedState === "CHECK_FAILED") && (
+              <Button
+                loading={busy}
+                disabled={formBusy}
+                onClick={() =>
+                  void run(async () => {
+                    const current = await hubApi.enterpriseResubmitOARequest(
+                      selection.request_key,
+                    );
+                    setStatus(current);
+                    setStates((previous) => ({
+                      ...previous,
+                      [selection.request_key]: current.state,
+                    }));
+                  })
+                }
+              >
+                {t("hub.enterprise.resubmitForApproval")}
+              </Button>
+            )}
           {(details?.state === "STALE" ||
             oaReceiptOutcome(details) === "STALE") && (
             <Button
@@ -643,7 +669,7 @@ function OARequestHistory({
   );
 }
 
-function WorkOrders() {
+function WorkOrders({ canResubmit }: { canResubmit: boolean }) {
   const { t } = useTranslation();
   const { busy, error, run } = useAction();
   const [form] = Form.useForm<DecisionValues>();
@@ -840,6 +866,7 @@ function WorkOrders() {
         key={revision}
         formBusy={busy || preparing}
         prepareNewRequest={prepareNewRequest}
+        canResubmit={canResubmit}
       />
     </Space>
   );
@@ -1216,7 +1243,12 @@ export default function EnterprisePanel({
   const panels: { key: "knowledge" | "jira" | "oa"; children: ReactNode }[] = [
     { key: "knowledge", children: <Knowledge /> },
     { key: "jira", children: <Jira /> },
-    { key: "oa", children: <WorkOrders /> },
+    {
+      key: "oa",
+      children: (
+        <WorkOrders canResubmit={settings.oa_submit_only_enabled === true} />
+      ),
+    },
   ];
   return (
     <section>

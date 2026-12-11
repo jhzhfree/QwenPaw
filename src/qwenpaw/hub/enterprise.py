@@ -30,6 +30,7 @@ from .credentials import TenantCredentialVault
 from .oa_requests import OARequestConflict, OARequestDataError, OARequestStore
 
 _MCP_VERSION = "2026-07-28"
+_MCP_WRITE_SUBMIT = "io.enterprisemcp/writeRequests/submit"
 _LIMIT = 1024 * 1024
 _BASE = r"^KB_[A-Za-z0-9_-]{1,124}$"
 _ID = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
@@ -71,6 +72,7 @@ class EnterpriseSettings(BaseModel):
     knowledge: KnowledgeSettings | None = None
     jira_endpoint: str | None = None
     oa_endpoint: str | None = None
+    oa_submit_only_enabled: bool = Field(default=False, strict=True)
     chat_tools_enabled: bool = Field(default=False, strict=True)
 
 
@@ -572,12 +574,68 @@ def enterprise_router(
             status_code=502, detail="Invalid OA request status"
         )
 
+    async def stored_oa_arguments(key: str, session: HubSession) -> dict:
+        try:
+            arguments = await run_in_threadpool(
+                request_store().get, session.user.user_id, key
+            )
+        except OARequestDataError as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
+        if arguments is None:
+            raise HTTPException(
+                status_code=404, detail="OA request unavailable"
+            )
+        return arguments
+
+    async def submit_oa_approval(arguments: dict, session: HubSession) -> dict:
+        reply = await access.rpc(
+            session,
+            "oa",
+            _MCP_WRITE_SUBMIT,
+            None,
+            {"name": "process_oa_work_order", "arguments": arguments},
+        )
+        data = reply.get("structuredContent")
+        if isinstance(data, dict):
+            if reply.get("isError") is True:
+                code = data.get("code")
+                if code in ("CAPABILITY_UNAVAILABLE", "FORBIDDEN", "NOT_FOUND"):
+                    raise HTTPException(403, "OA approval submission denied")
+                if code in ("WRITE_KEY_CONFLICT", "WRITE_REQUEST_STALE"):
+                    raise HTTPException(
+                        409, "Original OA request cannot be submitted"
+                    )
+                if code == "WRITE_QUEUE_LIMIT":
+                    raise HTTPException(429, "OA approval queue is full")
+            elif (
+                _matching_oa_status(data, arguments["asset_id"])
+                and data.get("state") in _OA_STATES
+                and isinstance(data.get("id"), str)
+                and 1 <= len(data["id"]) <= 64
+            ):
+                result = {
+                    key: data[key]
+                    for key in ("id", "tool", "asset", "state")
+                }
+                if data["state"] == "PENDING":
+                    result.update(
+                        code="WRITE_APPROVAL_REQUIRED",
+                        write_request_id=data["id"],
+                    )
+                return result
+        raise HTTPException(
+            502, "OA approval submission could not be confirmed"
+        )
+
     @router.get("/api/hub/enterprise")
     def settings(session: HubSession = Depends(require_session)):
         return {
             "knowledge": access.knowledge is not None,
             "jira": "jira" in access.endpoints,
             "oa": "oa" in access.endpoints,
+            "oa_submit_only_enabled": (
+                oa is not None and access.settings.oa_submit_only_enabled
+            ),
             "chat_tools_enabled": access.settings.chat_tools_enabled,
             "client_id": _client_id(session.user),
             "issuer": access.issuer,
@@ -714,6 +772,8 @@ def enterprise_router(
             raise HTTPException(status_code=503, detail=str(error)) from error
         if not inserted:
             return await oa_status(str(body.request_key), session)
+        if access.settings.oa_submit_only_enabled:
+            return await submit_oa_approval(arguments, session)
         return await access.tool(
             session, "oa", "process_oa_work_order", arguments
         )
@@ -775,21 +835,24 @@ def enterprise_router(
             ],
         }
 
+    @router.post("/api/hub/enterprise/oa/requests/{request_key}/resubmit")
+    async def resubmit(
+        request_key: UUID4,
+        response: Response,
+        session: HubSession = Depends(require_session),
+    ):
+        if not access.settings.oa_submit_only_enabled:
+            raise HTTPException(404, "OA approval resubmission is not enabled")
+        response.headers["Cache-Control"] = "private, no-store"
+        arguments = await stored_oa_arguments(str(request_key), session)
+        return await submit_oa_approval(arguments, session)
+
     @router.post("/api/hub/enterprise/oa/requests/{request_key}/resume")
     async def resume(
         request_key: UUID4, session: HubSession = Depends(require_session)
     ):
         key = str(request_key)
-        try:
-            arguments = await run_in_threadpool(
-                request_store().get, session.user.user_id, key
-            )
-        except OARequestDataError as error:
-            raise HTTPException(status_code=503, detail=str(error)) from error
-        if arguments is None:
-            raise HTTPException(
-                status_code=404, detail="OA request unavailable"
-            )
+        arguments = await stored_oa_arguments(key, session)
         current = await oa_status(key, session)
         if not _matching_oa_status(current, arguments["asset_id"]):
             raise HTTPException(

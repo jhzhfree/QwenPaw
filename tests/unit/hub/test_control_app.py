@@ -3025,6 +3025,8 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
     reads = []
     read_failures = {}
     mismatched_assets = set()
+    missed_submissions = set()
+    submission_attempts = []
     receipt = {"status": "COMPLETED", "outcome": "APPLIED"}
 
     def gateway(incoming):
@@ -3048,6 +3050,18 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
             if data["state"] == "SUCCEEDED":
                 data["receipt"] = receipt
             result = {"contents": [{"text": json.dumps(data)}]}
+        elif call["method"] == "io.enterprisemcp/writeRequests/submit":
+            args = call["params"]["arguments"]
+            key = args["request_key"]
+            submission_attempts.append(args)
+            if key in missed_submissions:
+                missed_submissions.remove(key)
+                raise httpx.ConnectTimeout("The approval did not reach the gateway")
+            assert payloads.setdefault(key, args) == args
+            result = {"structuredContent": {
+                "id": "approval-1", "tool": "process_oa_work_order",
+                "asset": args["asset_id"], "state": states.setdefault(key, "PENDING"),
+            }}
         else:
             args = call["params"]["arguments"]
             request_key = args["request_key"]
@@ -3081,6 +3095,7 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
         alice = _headers(_register(client, "alice"))
         _, token = _create_user(client, "bob")
         bob = _headers(token)
+        assert client.post(detail + "/resubmit", headers=alice).status_code == 404
         assert (
             client.post(collection, headers=alice, json=command).status_code
             == 502
@@ -3242,3 +3257,32 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
             changed_service.post(detail + "/resume", headers=alice).status_code
             == 404
         )
+
+    config_file.write_text(json.dumps({**config, "oa_submit_only_enabled": True}))
+    missed_key = str(uuid.uuid4())
+    missed = {**command, "request_key": missed_key}
+    missed_submissions.add(missed_key)
+    missed_detail = f"{collection}/{missed_key}"
+    resubmit = missed_detail + "/resubmit"
+    with _client(tmp_path, enterprise_transport=transport) as enabled:
+        assert enabled.get("/api/hub/enterprise", headers=alice).json()["oa_submit_only_enabled"] is True
+        assert enabled.post(collection, headers=alice, json=missed).status_code == 502
+        assert missed_key not in payloads
+        assert enabled.get(missed_detail, headers=alice).status_code == 403
+        assert enabled.post(resubmit, headers=bob).status_code == 404
+        assert len(submission_attempts) == 1
+
+    original = {**missed, "asset_id": missed["order_id"]}
+    del original["order_id"]
+    with _client(tmp_path, enterprise_transport=transport) as recovered:
+        pending = recovered.post(resubmit, headers=alice, json={"comment": "replacement"})
+        assert pending.status_code == 200
+        assert pending.headers["Cache-Control"] == "private, no-store"
+        assert pending.json()["state"] == "PENDING"
+        assert recovered.post(resubmit, headers=alice).json() == pending.json()
+        states[missed_key] = "APPROVED"
+        assert recovered.post(resubmit, headers=alice).json()["state"] == "APPROVED"
+        assert executed == [request_key]
+        assert submission_attempts == [original] * 4
+        assert recovered.post(missed_detail + "/resume", headers=alice).json() == receipt
+        assert executed == [request_key, missed_key]
