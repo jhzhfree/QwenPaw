@@ -31,6 +31,7 @@ from .oa_requests import OARequestConflict, OARequestDataError, OARequestStore
 
 _MCP_VERSION = "2026-07-28"
 _MCP_WRITE_SUBMIT = "io.enterprisemcp/writeRequests/submit"
+_MCP_WRITE_WITHDRAW = "io.enterprisemcp/writeRequests/withdraw"
 _LIMIT = 1024 * 1024
 _BASE = r"^KB_[A-Za-z0-9_-]{1,124}$"
 _ID = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
@@ -44,6 +45,7 @@ _OA_STATES = (
     "RECONCILED",
     "EXPIRED",
     "STALE",
+    "WITHDRAWN",
 )
 OrderId = Annotated[str, StringConstraints(pattern=_ID)]
 Project = Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]{1,49}$")]
@@ -73,6 +75,7 @@ class EnterpriseSettings(BaseModel):
     jira_endpoint: str | None = None
     oa_endpoint: str | None = None
     oa_submit_only_enabled: bool = Field(default=False, strict=True)
+    oa_withdrawal_enabled: bool = Field(default=False, strict=True)
     chat_tools_enabled: bool = Field(default=False, strict=True)
 
 
@@ -123,6 +126,20 @@ def _matching_oa_status(status: dict, order_id: str) -> bool:
         status.get("tool") == "process_oa_work_order"
         and status.get("asset") == order_id
     )
+
+
+def _oa_write_summary(reply: dict, order_id: str) -> dict | None:
+    data = reply.get("structuredContent")
+    if (
+        reply.get("isError") is True
+        or not isinstance(data, dict)
+        or not _matching_oa_status(data, order_id)
+        or data.get("state") not in _OA_STATES
+        or not isinstance(data.get("id"), str)
+        or not 1 <= len(data["id"]) <= 64
+    ):
+        return None
+    return {key: data[key] for key in ("id", "tool", "asset", "state")}
 
 
 def _https(url: str, path: str) -> str:
@@ -596,33 +613,24 @@ def enterprise_router(
             {"name": "process_oa_work_order", "arguments": arguments},
         )
         data = reply.get("structuredContent")
-        if isinstance(data, dict):
-            if reply.get("isError") is True:
-                code = data.get("code")
-                if code in ("CAPABILITY_UNAVAILABLE", "FORBIDDEN", "NOT_FOUND"):
-                    raise HTTPException(403, "OA approval submission denied")
-                if code in ("WRITE_KEY_CONFLICT", "WRITE_REQUEST_STALE"):
-                    raise HTTPException(
-                        409, "Original OA request cannot be submitted"
-                    )
-                if code == "WRITE_QUEUE_LIMIT":
-                    raise HTTPException(429, "OA approval queue is full")
-            elif (
-                _matching_oa_status(data, arguments["asset_id"])
-                and data.get("state") in _OA_STATES
-                and isinstance(data.get("id"), str)
-                and 1 <= len(data["id"]) <= 64
-            ):
-                result = {
-                    key: data[key]
-                    for key in ("id", "tool", "asset", "state")
-                }
-                if data["state"] == "PENDING":
-                    result.update(
-                        code="WRITE_APPROVAL_REQUIRED",
-                        write_request_id=data["id"],
-                    )
-                return result
+        if isinstance(data, dict) and reply.get("isError") is True:
+            code = data.get("code")
+            if code in ("CAPABILITY_UNAVAILABLE", "FORBIDDEN", "NOT_FOUND"):
+                raise HTTPException(403, "OA approval submission denied")
+            if code in ("WRITE_KEY_CONFLICT", "WRITE_REQUEST_STALE"):
+                raise HTTPException(
+                    409, "Original OA request cannot be submitted"
+                )
+            if code == "WRITE_QUEUE_LIMIT":
+                raise HTTPException(429, "OA approval queue is full")
+        result = _oa_write_summary(reply, arguments["asset_id"])
+        if result is not None:
+            if result["state"] == "PENDING":
+                result.update(
+                    code="WRITE_APPROVAL_REQUIRED",
+                    write_request_id=result["id"],
+                )
+            return result
         raise HTTPException(
             502, "OA approval submission could not be confirmed"
         )
@@ -635,6 +643,9 @@ def enterprise_router(
             "oa": "oa" in access.endpoints,
             "oa_submit_only_enabled": (
                 oa is not None and access.settings.oa_submit_only_enabled
+            ),
+            "oa_withdrawal_enabled": (
+                oa is not None and access.settings.oa_withdrawal_enabled
             ),
             "chat_tools_enabled": access.settings.chat_tools_enabled,
             "client_id": _client_id(session.user),
@@ -846,6 +857,47 @@ def enterprise_router(
         response.headers["Cache-Control"] = "private, no-store"
         arguments = await stored_oa_arguments(str(request_key), session)
         return await submit_oa_approval(arguments, session)
+
+    @router.post("/api/hub/enterprise/oa/requests/{request_key}/withdraw")
+    async def withdraw(
+        request_key: UUID4,
+        response: Response,
+        session: HubSession = Depends(require_session),
+    ):
+        if not access.settings.oa_withdrawal_enabled:
+            raise HTTPException(404, "OA approval withdrawal is not enabled")
+        response.headers["Cache-Control"] = "private, no-store"
+        key = str(request_key)
+        original = await stored_oa_arguments(key, session)
+        asset = original["asset_id"]
+        reply = await access.rpc(
+            session,
+            "oa",
+            _MCP_WRITE_WITHDRAW,
+            None,
+            {
+                "name": "process_oa_work_order",
+                "request_key": key,
+                "asset_id": asset,
+            },
+        )
+        data = reply.get("structuredContent")
+        if isinstance(data, dict) and reply.get("isError") is True:
+            code = data.get("code")
+            if code in ("CAPABILITY_UNAVAILABLE", "FORBIDDEN", "NOT_FOUND"):
+                raise HTTPException(403, "OA approval withdrawal denied")
+            if code in (
+                "WRITE_WITHDRAWAL_CONFLICT",
+                "WRITE_REQUEST_STALE",
+                "STATE_CONFLICT",
+            ):
+                raise HTTPException(409, "OA approval can no longer be withdrawn")
+        summary = _oa_write_summary(reply, asset)
+        if summary is None or summary["state"] != "WITHDRAWN":
+            raise HTTPException(
+                502, "OA approval withdrawal could not be confirmed"
+            )
+        return summary
 
     @router.post("/api/hub/enterprise/oa/requests/{request_key}/resume")
     async def resume(

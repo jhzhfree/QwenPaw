@@ -13,6 +13,7 @@ import {
   Input,
   InputNumber,
   List,
+  Popconfirm,
   Select,
   Skeleton,
   Space,
@@ -333,6 +334,7 @@ const oaStateColors: Record<HubOARequestState, string> = {
   RECONCILED: "default",
   EXPIRED: "default",
   STALE: "warning",
+  WITHDRAWN: "default",
   UNAVAILABLE: "default",
   CHECK_FAILED: "warning",
 };
@@ -405,10 +407,12 @@ function OARequestHistory({
   formBusy,
   prepareNewRequest,
   canResubmit,
+  canWithdraw,
 }: {
   formBusy: boolean;
   prepareNewRequest: (request: HubOARequest) => Promise<void>;
   canResubmit: boolean;
+  canWithdraw: boolean;
 }) {
   const { t } = useTranslation();
   const { busy, error, run } = useAction();
@@ -458,25 +462,25 @@ function OARequestHistory({
     setStatus(undefined);
     setResult(undefined);
     void run(async () => {
-      let state: HubOARequestState = "CHECK_FAILED";
-      try {
-        const current = await hubApi.enterpriseDecisionStatus(
-          request.request_key,
-        );
-        setStatus(current);
-        if (
-          typeof current.state === "string" &&
-          Object.prototype.hasOwnProperty.call(oaStateColors, current.state)
-        ) {
-          state = current.state as HubOARequestState;
-        }
-      } finally {
-        setStates((previous) => ({
-          ...previous,
-          [request.request_key]: state,
-        }));
-      }
+      await loadStatus(request.request_key);
     });
+  }
+
+  async function loadStatus(key: string) {
+    let state: HubOARequestState = "CHECK_FAILED";
+    try {
+      const current = await hubApi.enterpriseDecisionStatus(key);
+      setStatus(current);
+      if (
+        typeof current.state === "string" &&
+        Object.prototype.hasOwnProperty.call(oaStateColors, current.state)
+      ) {
+        state = current.state as HubOARequestState;
+      }
+      return current;
+    } finally {
+      setStates((previous) => ({ ...previous, [key]: state }));
+    }
   }
 
   const visible =
@@ -513,10 +517,12 @@ function OARequestHistory({
           onChange={setFilter}
           options={[
             { value: "all", label: t("hub.enterprise.allRequests") },
-            ...(["APPROVED", "PENDING", "SUCCEEDED"] as const).map((state) => ({
-              value: state,
-              label: t(`hub.enterprise.oaStates.${state}`),
-            })),
+            ...(["APPROVED", "PENDING", "SUCCEEDED", "WITHDRAWN"] as const).map(
+              (state) => ({
+                value: state,
+                label: t(`hub.enterprise.oaStates.${state}`),
+              }),
+            ),
           ]}
         />
       )}
@@ -637,6 +643,41 @@ function OARequestHistory({
               {t("hub.enterprise.oaPrepareNewRequest")}
             </Button>
           )}
+          {canWithdraw &&
+            (status?.state === "PENDING" || status?.state === "APPROVED") && (
+              <Popconfirm
+                key={selection.request_key}
+                title={t("hub.enterprise.withdrawConfirm")}
+                description={t("hub.enterprise.withdrawExplanation")}
+                okText={t("hub.enterprise.confirmWithdrawal")}
+                okButtonProps={{ danger: true }}
+                disabled={busy || formBusy}
+                onConfirm={() =>
+                  run(async () => {
+                    const key = selection.request_key;
+                    setStatus(undefined);
+                    try {
+                      const withdrawn =
+                        await hubApi.enterpriseWithdrawOARequest(key);
+                      setStatus(withdrawn);
+                      setStates((previous) => ({
+                        ...previous,
+                        [key]: withdrawn.state,
+                      }));
+                    } catch (failure) {
+                      const current = await loadStatus(key).catch(
+                        () => undefined,
+                      );
+                      if (current?.state !== "WITHDRAWN") throw failure;
+                    }
+                  })
+                }
+              >
+                <Button danger disabled={busy || formBusy}>
+                  {t("hub.enterprise.withdrawRequest")}
+                </Button>
+              </Popconfirm>
+            )}
           <Button
             type="primary"
             aria-label={t("hub.enterprise.resumeApproved")}
@@ -669,7 +710,13 @@ function OARequestHistory({
   );
 }
 
-function WorkOrders({ canResubmit }: { canResubmit: boolean }) {
+function WorkOrders({
+  canResubmit,
+  canWithdraw,
+}: {
+  canResubmit: boolean;
+  canWithdraw: boolean;
+}) {
   const { t } = useTranslation();
   const { busy, error, run } = useAction();
   const [form] = Form.useForm<DecisionValues>();
@@ -867,6 +914,7 @@ function WorkOrders({ canResubmit }: { canResubmit: boolean }) {
         formBusy={busy || preparing}
         prepareNewRequest={prepareNewRequest}
         canResubmit={canResubmit}
+        canWithdraw={canWithdraw}
       />
     </Space>
   );
@@ -1246,7 +1294,10 @@ export default function EnterprisePanel({
     {
       key: "oa",
       children: (
-        <WorkOrders canResubmit={settings.oa_submit_only_enabled === true} />
+        <WorkOrders
+          canResubmit={settings.oa_submit_only_enabled === true}
+          canWithdraw={settings.oa_withdrawal_enabled === true}
+        />
       ),
     },
   ];

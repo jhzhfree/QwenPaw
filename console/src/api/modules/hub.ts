@@ -30,6 +30,7 @@ export type HubOARequestState =
   | "RECONCILED"
   | "EXPIRED"
   | "STALE"
+  | "WITHDRAWN"
   | "UNAVAILABLE"
   | "CHECK_FAILED";
 
@@ -361,6 +362,7 @@ export const hubApi = {
       jira: boolean;
       oa: boolean;
       oa_submit_only_enabled?: boolean;
+      oa_withdrawal_enabled?: boolean;
       chat_tools_enabled?: boolean;
       client_id: string;
       issuer: string;
@@ -478,6 +480,11 @@ export const hubApi = {
   enterpriseResubmitOARequest: (key: string) =>
     request<Record<string, unknown> & { state: HubOARequestState }>(
       `/hub/enterprise/oa/requests/${encodeURIComponent(key)}/resubmit`,
+      { method: "POST" },
+    ),
+  enterpriseWithdrawOARequest: (key: string) =>
+    request<Record<string, unknown> & { state: "WITHDRAWN" }>(
+      `/hub/enterprise/oa/requests/${encodeURIComponent(key)}/withdraw`,
       { method: "POST" },
     ),
   me: () => request<HubUser>("/hub/me"),

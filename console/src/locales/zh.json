@@ -4892,6 +4892,7 @@
         "RECONCILED": "已对账",
         "EXPIRED": "已过期",
         "STALE": "原审批已失效",
+        "WITHDRAWN": "已撤回",
         "UNAVAILABLE": "状态不可访问",
         "CHECK_FAILED": "状态未能确认"
       },
@@ -4902,6 +4903,10 @@
       "legacyRequestKey": "原申请请求键（选填）",
       "resumeApproved": "继续办理已批准申请",
       "resubmitForApproval": "补交原审批申请",
+      "withdrawRequest": "撤回申请",
+      "confirmWithdrawal": "确认撤回",
+      "withdrawConfirm": "撤回这条 OA 申请？",
+      "withdrawExplanation": "撤回后将停止该申请的审批和续办。",
       "unknownOutcome": "请将审批申请编号交给审核人，先核对 OA 的办理结果。",
       "oaOutcomeApplied": "OA 已执行本次办理动作。",
       "oaOutcomeStale": "OA 工单的状态或版本已变化，本次动作未执行。",

@@ -26,6 +26,7 @@ vi.mock("../../api/modules/hub", () => ({
     enterpriseCreateOARequest: vi.fn(),
     enterpriseResumeOARequest: vi.fn(),
     enterpriseResubmitOARequest: vi.fn(),
+    enterpriseWithdrawOARequest: vi.fn(),
   },
 }));
 
@@ -342,6 +343,82 @@ it("recovers an unconfirmed approval under its original key without resuming it"
     }),
   ).toBeNull();
 });
+
+it.each([false, true])(
+  "confirms withdrawal and records the terminal state (lost response: %s)",
+  async (lostResponse) => {
+    vi.mocked(hubApi.enterpriseResumeOARequest).mockClear();
+    vi.mocked(hubApi.enterpriseWithdrawOARequest).mockClear();
+    vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({
+      knowledge: false,
+      jira: false,
+      oa: true,
+      oa_withdrawal_enabled: true,
+      client_id: "qwenpaw-fixture",
+      issuer: "https://hub.example.test/identity",
+    });
+    const key = "11111111-4321-4555-8111-111111111117";
+    vi.mocked(hubApi.enterpriseOARequests).mockResolvedValue({
+      items: [
+        {
+          request_key: key,
+          order_id: "OA-547",
+          action: "COMPLETE",
+          expected_version: 1,
+          created_at: "2026-12-11T08:30:00Z",
+        },
+      ],
+      next_cursor: null,
+    });
+    vi.mocked(hubApi.enterpriseOARequestStatuses).mockResolvedValue({
+      items: [{ request_key: key, state: "APPROVED" }],
+    });
+    vi.mocked(hubApi.enterpriseDecisionStatus).mockResolvedValueOnce({
+      state: "APPROVED",
+    });
+    const withdrawn = { state: "WITHDRAWN", id: "approval-547" } as const;
+    if (lostResponse) {
+      vi.mocked(hubApi.enterpriseWithdrawOARequest).mockRejectedValueOnce(
+        new Error("Response lost"),
+      );
+      vi.mocked(hubApi.enterpriseDecisionStatus).mockResolvedValueOnce(
+        withdrawn,
+      );
+    } else {
+      vi.mocked(hubApi.enterpriseWithdrawOARequest).mockResolvedValueOnce(
+        withdrawn,
+      );
+    }
+
+    render(<EnterprisePanel revision={0} />);
+    await screen.findByText("hub.enterprise.oaStates.APPROVED");
+    fireEvent.click(
+      screen.getByRole("button", { name: "hub.enterprise.inspectOrder" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "hub.enterprise.withdrawRequest",
+      }),
+    );
+    const confirm = await screen.findByRole("button", {
+      name: "hub.enterprise.confirmWithdrawal",
+    });
+    expect(hubApi.enterpriseWithdrawOARequest).not.toHaveBeenCalled();
+    fireEvent.click(confirm);
+    await screen.findByText("hub.enterprise.oaStates.WITHDRAWN");
+    expect(hubApi.enterpriseWithdrawOARequest).toHaveBeenCalledExactlyOnceWith(
+      key,
+    );
+    expect(hubApi.enterpriseResumeOARequest).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("button", { name: "hub.enterprise.resumeApproved" }),
+    ).toBeDisabled();
+    expect(
+      screen.queryByRole("button", { name: "hub.enterprise.withdrawRequest" }),
+    ).toBeNull();
+    expect(screen.queryByText("Response lost")).toBeNull();
+  },
+);
 
 it("filters a batch to approved work and leaves failed status checks visible in the full list", async () => {
   vi.mocked(hubApi.enterpriseResumeOARequest).mockClear();

@@ -3027,6 +3027,7 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
     mismatched_assets = set()
     missed_submissions = set()
     submission_attempts = []
+    withdrawal_attempts = []
     receipt = {"status": "COMPLETED", "outcome": "APPLIED"}
 
     def gateway(incoming):
@@ -3062,6 +3063,28 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
                 "id": "approval-1", "tool": "process_oa_work_order",
                 "asset": args["asset_id"], "state": states.setdefault(key, "PENDING"),
             }}
+        elif call["method"] == "io.enterprisemcp/writeRequests/withdraw":
+            params = call["params"]
+            key = params["request_key"]
+            assert set(params) == {"name", "request_key", "asset_id", "_meta"}
+            assert params["name"] == "process_oa_work_order"
+            assert params["asset_id"] == payloads[key]["asset_id"]
+            withdrawal_attempts.append(key)
+            if states[key] in {"PENDING", "APPROVED", "WITHDRAWN"}:
+                states[key] = "WITHDRAWN"
+                result = {
+                    "structuredContent": {
+                        "id": "approval-1",
+                        "tool": "process_oa_work_order",
+                        "asset": params["asset_id"],
+                        "state": "WITHDRAWN",
+                    }
+                }
+            else:
+                result = {
+                    "isError": True,
+                    "structuredContent": {"code": "WRITE_WITHDRAWAL_CONFLICT"},
+                }
         else:
             args = call["params"]["arguments"]
             request_key = args["request_key"]
@@ -3096,6 +3119,9 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
         _, token = _create_user(client, "bob")
         bob = _headers(token)
         assert client.post(detail + "/resubmit", headers=alice).status_code == 404
+        assert (
+            client.post(detail + "/withdraw", headers=alice).status_code == 404
+        )
         assert (
             client.post(collection, headers=alice, json=command).status_code
             == 502
@@ -3239,6 +3265,7 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
             {
                 **config,
                 "oa_endpoint": "https://mcp.example.test/mcp/acme/other-oa/modern",
+                "oa_withdrawal_enabled": True,
             }
         )
     )
@@ -3257,8 +3284,16 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
             changed_service.post(detail + "/resume", headers=alice).status_code
             == 404
         )
+        assert changed_service.post(
+            detail + "/withdraw", headers=alice
+        ).status_code == 404
+        assert withdrawal_attempts == []
 
-    config_file.write_text(json.dumps({**config, "oa_submit_only_enabled": True}))
+    config_file.write_text(json.dumps({
+        **config,
+        "oa_submit_only_enabled": True,
+        "oa_withdrawal_enabled": True,
+    }))
     missed_key = str(uuid.uuid4())
     missed = {**command, "request_key": missed_key}
     missed_submissions.add(missed_key)
@@ -3285,4 +3320,36 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
         assert executed == [request_key]
         assert submission_attempts == [original] * 4
         assert recovered.post(missed_detail + "/resume", headers=alice).json() == receipt
+        assert executed == [request_key, missed_key]
+
+        assert recovered.post(
+            missed_detail + "/withdraw", headers=alice
+        ).status_code == 409
+        candidate_key = str(uuid.uuid4())
+        candidate = f"{collection}/{candidate_key}"
+        created = recovered.post(
+            collection, headers=alice, json={**command, "request_key": candidate_key}
+        )
+        assert created.json()["state"] == "PENDING"
+        assert recovered.post(
+            candidate + "/withdraw", headers=bob
+        ).status_code == 404
+        assert withdrawal_attempts == [missed_key]
+        withdrawn = recovered.post(
+            candidate + "/withdraw", headers=alice, json={"asset_id": "OA-OTHER"}
+        )
+        assert withdrawn.status_code == 200 and "no-store" in withdrawn.headers["Cache-Control"]
+        assert withdrawn.json()["state"] == "WITHDRAWN" and withdrawn.json()["asset"] == "OA-42"
+        assert recovered.post(
+            candidate + "/withdraw", headers=alice
+        ).json() == withdrawn.json()
+        batch = recovered.post(
+            batches, headers=alice, json={"request_keys": [candidate_key]}
+        )
+        assert batch.json()["items"] == [
+            {"request_key": candidate_key, "state": "WITHDRAWN"}
+        ]
+        assert recovered.post(
+            candidate + "/resume", headers=alice
+        ).status_code == 409
         assert executed == [request_key, missed_key]

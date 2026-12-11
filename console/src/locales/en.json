@@ -5071,6 +5071,7 @@
         "RECONCILED": "Reconciled",
         "EXPIRED": "Expired",
         "STALE": "Previous approval invalidated",
+        "WITHDRAWN": "Withdrawn",
         "UNAVAILABLE": "Status inaccessible",
         "CHECK_FAILED": "Status unconfirmed"
       },
@@ -5081,6 +5082,10 @@
       "legacyRequestKey": "Existing request key (optional)",
       "resumeApproved": "Continue approved request",
       "resubmitForApproval": "Resubmit the original approval request",
+      "withdrawRequest": "Withdraw request",
+      "confirmWithdrawal": "Confirm withdrawal",
+      "withdrawConfirm": "Withdraw this OA request?",
+      "withdrawExplanation": "Withdrawal stops review and fulfillment of this request.",
       "unknownOutcome": "Give the reviewer the approval request ID so they can check the outcome in OA first.",
       "oaOutcomeApplied": "OA completed this action.",
       "oaOutcomeStale": "The OA work order's status or version changed. This action was not applied.",
