@@ -137,6 +137,11 @@ function Knowledge() {
   const { t } = useTranslation();
   const { busy, error, run } = useAction();
   const [bases, setBases] = useState<HubKnowledgeBase[]>([]);
+  const [chosen, setChosen] = useState<HubKnowledgeBase[]>([]);
+  const [catalogText, setCatalogText] = useState("");
+  const [catalogQuery, setCatalogQuery] = useState("");
+  const [catalogNext, setCatalogNext] = useState<number | null>(null);
+  const [catalogTotal, setCatalogTotal] = useState<number>();
   const [plan, setPlan] = useState<HubKnowledgePlan>();
   const [result, setResult] = useState<HubKnowledgeExcerpts>();
   const [searchedQuestion, setSearchedQuestion] = useState("");
@@ -145,6 +150,9 @@ function Knowledge() {
   const [topK, setTopK] = useState(5);
   const scope = result ?? plan;
   const selector = baseIds.length ? baseIds : undefined;
+  const options = [
+    ...new Map([...chosen, ...bases].map((item) => [item.id, item])).values(),
+  ];
 
   function clearResults() {
     setResult(undefined);
@@ -166,21 +174,67 @@ function Knowledge() {
     });
   }
 
+  function loadCatalog(term: string, offset = 0) {
+    void run(async () => {
+      if (!offset) {
+        clearResults();
+        setBases([]);
+        setCatalogTotal(undefined);
+        setCatalogNext(null);
+      }
+      const page = await hubApi.enterpriseKnowledgeCatalog(term, offset);
+      setCatalogQuery(term);
+      setCatalogTotal(page.total);
+      setCatalogNext(page.next_offset);
+      setBases((previous) =>
+        offset
+          ? [
+              ...new Map(
+                [...previous, ...page.items].map((item) => [item.id, item]),
+              ).values(),
+            ]
+          : page.items,
+      );
+    });
+  }
+
   return (
     <Space direction="vertical" style={{ width: "100%" }}>
-      <Button
-        onClick={() =>
-          void run(async () => {
-            clearResults();
-            setBases([]);
-            setBaseIds([]);
-            setBases(await hubApi.enterpriseKnowledgeBases());
-          })
-        }
-        disabled={busy}
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!busy) loadCatalog(catalogText.trim());
+        }}
       >
-        {t("hub.enterprise.loadBases")}
-      </Button>
+        <Space wrap>
+          <Input
+            aria-label={t("hub.enterprise.knowledgeCatalogQuery")}
+            placeholder={t("hub.enterprise.knowledgeCatalogQuery")}
+            maxLength={100}
+            value={catalogText}
+            onChange={(event) => setCatalogText(event.target.value)}
+            disabled={busy}
+          />
+          <Button htmlType="submit" disabled={busy}>
+            {t("hub.enterprise.loadBases")}
+          </Button>
+          {catalogNext !== null && (
+            <Button
+              disabled={busy || catalogText.trim() !== catalogQuery}
+              onClick={() => loadCatalog(catalogQuery, catalogNext)}
+            >
+              {t("hub.enterprise.knowledgeCatalogMore")}
+            </Button>
+          )}
+          {catalogTotal !== undefined && (
+            <Typography.Text>
+              {t("hub.enterprise.knowledgeCatalogTotal", {
+                count: catalogTotal,
+              })}
+            </Typography.Text>
+          )}
+        </Space>
+      </form>
       <Form layout="vertical" onFinish={() => retrieve(query.trim(), selector)}>
         <Form.Item label={t("hub.enterprise.base")} htmlFor="enterprise-base">
           <Select
@@ -193,9 +247,10 @@ function Knowledge() {
             value={baseIds}
             onChange={(value) => {
               setBaseIds(value);
+              setChosen(options.filter((item) => value.includes(item.id)));
               clearResults();
             }}
-            options={bases.map((item) => ({
+            options={options.map((item) => ({
               value: item.id,
               label: item.name,
               description: item.description,

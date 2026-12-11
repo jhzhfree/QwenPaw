@@ -22,7 +22,7 @@ vi.mock("../../api/modules/hub", () => ({
     myEnterpriseQueries: vi.fn(),
     myEnterpriseQuery: vi.fn(),
     enterpriseWorkOrder: vi.fn(),
-    enterpriseKnowledgeBases: vi.fn(),
+    enterpriseKnowledgeCatalog: vi.fn(),
     enterpriseKnowledgePlan: vi.fn(),
     enterpriseKnowledgeExcerpts: vi.fn(),
     enterpriseJiraProjects: vi.fn(),
@@ -1141,10 +1141,9 @@ it("previews live knowledge scope and renders readable excerpts for chosen libra
     name: "Leave",
     description: "Vacation policies",
   };
-  vi.mocked(hubApi.enterpriseKnowledgeBases).mockResolvedValue([
-    payroll,
-    leave,
-  ]);
+  vi.mocked(hubApi.enterpriseKnowledgeCatalog)
+    .mockResolvedValueOnce({ items: [payroll], total: 2, next_offset: 1 })
+    .mockResolvedValueOnce({ items: [leave], total: 2, next_offset: null });
   const scope = {
     selected: [payroll, leave],
     mode: "selected" as const,
@@ -1191,10 +1190,28 @@ it("previews live knowledge scope and renders readable excerpts for chosen libra
     name: "hub.enterprise.loadBases",
   });
   const library = screen.getByLabelText("hub.enterprise.base");
+  fireEvent.change(
+    screen.getByLabelText("hub.enterprise.knowledgeCatalogQuery"),
+    {
+      target: { value: "policy" },
+    },
+  );
   fireEvent.click(load);
-  await waitFor(() => expect(load).toBeEnabled());
+  await screen.findByRole("button", {
+    name: "hub.enterprise.knowledgeCatalogMore",
+  });
   fireEvent.mouseDown(library);
   fireEvent.click(await screen.findByText("Payroll", { exact: true }));
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.enterprise.knowledgeCatalogMore" }),
+  );
+  await waitFor(() =>
+    expect(hubApi.enterpriseKnowledgeCatalog).toHaveBeenLastCalledWith(
+      "policy",
+      1,
+    ),
+  );
+  await waitFor(() => expect(load).toBeEnabled());
   fireEvent.mouseDown(library);
   fireEvent.click(
     await screen.findByText("Vacation policies", { exact: true }),

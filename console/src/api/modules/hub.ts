@@ -474,6 +474,17 @@ export const hubApi = {
     ),
   enterpriseKnowledgeBases: () =>
     request<HubKnowledgeBase[]>("/hub/enterprise/knowledge/bases"),
+  enterpriseKnowledgeCatalog: (query: string, offset = 0) =>
+    request<{
+      items: HubKnowledgeBase[];
+      total: number;
+      next_offset: number | null;
+    }>(
+      `/hub/enterprise/knowledge/catalog?${new URLSearchParams({
+        q: query,
+        offset: String(offset),
+      })}`,
+    ),
   enterpriseKnowledgeSearch: (question: string, base?: string) =>
     request<{
       results: {
