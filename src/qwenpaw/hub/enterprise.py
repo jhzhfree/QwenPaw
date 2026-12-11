@@ -42,6 +42,7 @@ _OA_STATES = (
     "UNKNOWN",
     "RECONCILED",
     "EXPIRED",
+    "STALE",
 )
 OrderId = Annotated[str, StringConstraints(pattern=_ID)]
 Project = Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]{1,49}$")]

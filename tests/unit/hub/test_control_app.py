@@ -3180,6 +3180,20 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
             batches, headers=alice, json={"request_keys": [new_key]}
         )
         assert mismatched.json()["items"][0]["state"] == "CHECK_FAILED"
+        mismatched_assets.clear()
+        states[new_key] = "STALE"
+        stale = client.post(
+            batches, headers=alice, json={"request_keys": [new_key]}
+        )
+        assert stale.json()["items"] == [
+            {"request_key": new_key, "state": "STALE"}
+        ]
+        assert client.get(f"{collection}/{new_key}", headers=alice).json()[
+            "state"
+        ] == "STALE"
+        assert client.post(
+            f"{collection}/{new_key}/resume", headers=alice
+        ).status_code == 409
         assert executed == []
     with closing(sqlite3.connect(tmp_path / "control.db")) as db:
         (ciphertext,) = db.execute(

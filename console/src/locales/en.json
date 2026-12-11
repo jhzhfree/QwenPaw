@@ -5070,6 +5070,7 @@
         "UNKNOWN": "Needs reconciliation",
         "RECONCILED": "Reconciled",
         "EXPIRED": "Expired",
+        "STALE": "Previous approval invalidated",
         "UNAVAILABLE": "Status inaccessible",
         "CHECK_FAILED": "Status unconfirmed"
       },
@@ -5079,7 +5080,14 @@
       "requestSummary": "{{action}} · Version {{version}} · {{date}}",
       "legacyRequestKey": "Existing request key (optional)",
       "resumeApproved": "Continue approved request",
-      "unknownOutcome": "Ask the reviewer to reconcile this request with OA before starting another."
+      "unknownOutcome": "Give the reviewer the approval request ID so they can check the outcome in OA first.",
+      "oaOutcomeApplied": "OA completed this action.",
+      "oaOutcomeStale": "The OA work order's status or version changed. This action was not applied.",
+      "oaApprovalStale": "The previous approval is no longer valid. Read the work order again and submit a new request.",
+      "oaReconciledApplied": "The reviewer confirmed the action was applied in OA.",
+      "oaReconciledNotApplied": "The reviewer confirmed the action was not applied in OA.",
+      "oaPrepareNewRequest": "Read current work order and prepare a new request",
+      "oaOrderNoLongerActionable": "A new request cannot be prepared for this work order. Check its status and version."
     },
     "brand": {
       "title": "Hub administration",

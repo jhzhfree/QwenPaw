@@ -332,9 +332,57 @@ const oaStateColors: Record<HubOARequestState, string> = {
   UNKNOWN: "warning",
   RECONCILED: "default",
   EXPIRED: "default",
+  STALE: "warning",
   UNAVAILABLE: "default",
   CHECK_FAILED: "warning",
 };
+
+function oaReceiptOutcome(data?: Record<string, unknown>) {
+  const receipt = data?.receipt;
+  return receipt && typeof receipt === "object" && "outcome" in receipt
+    ? receipt.outcome
+    : data?.outcome;
+}
+
+function OAApplicationResult({ data }: { data?: Record<string, unknown> }) {
+  const { t } = useTranslation();
+  if (!data) return null;
+  const outcome = oaReceiptOutcome(data);
+  return (
+    <>
+      {outcome === "APPLIED" && (
+        <Alert type="success" message={t("hub.enterprise.oaOutcomeApplied")} />
+      )}
+      {outcome === "STALE" && (
+        <Alert type="warning" message={t("hub.enterprise.oaOutcomeStale")} />
+      )}
+      {data.state === "STALE" && (
+        <Alert type="warning" message={t("hub.enterprise.oaApprovalStale")} />
+      )}
+      {data.state === "UNKNOWN" && (
+        <Alert type="warning" message={t("hub.enterprise.unknownOutcome")} />
+      )}
+      {data.state === "RECONCILED" && (
+        <Alert
+          type="info"
+          message={t(
+            data.reconciliation === "APPLIED"
+              ? "hub.enterprise.oaReconciledApplied"
+              : data.reconciliation === "NOT_APPLIED"
+              ? "hub.enterprise.oaReconciledNotApplied"
+              : "hub.enterprise.oaStates.RECONCILED",
+          )}
+        />
+      )}
+      {typeof data.id === "string" && (
+        <Typography.Text copyable={{ text: data.id }}>
+          {t("hub.enterprise.fields.write_request_id")} {data.id}
+        </Typography.Text>
+      )}
+      <Result data={data} />
+    </>
+  );
+}
 
 async function readOARequestStates(keys: string[]) {
   const states: Record<string, HubOARequestState> = Object.fromEntries(
@@ -353,7 +401,13 @@ async function readOARequestStates(keys: string[]) {
   return states;
 }
 
-function OARequestHistory() {
+function OARequestHistory({
+  formBusy,
+  prepareNewRequest,
+}: {
+  formBusy: boolean;
+  prepareNewRequest: (request: HubOARequest) => Promise<void>;
+}) {
   const { t } = useTranslation();
   const { busy, error, run } = useAction();
   const [items, setItems] = useState<HubOARequest[]>([]);
@@ -427,6 +481,7 @@ function OARequestHistory() {
     filter === "all"
       ? items
       : items.filter((item) => states[item.request_key] === filter);
+  const details = result ?? status;
 
   return (
     <Card
@@ -546,14 +601,16 @@ function OARequestHistory() {
         <Space direction="vertical" style={{ width: "100%" }}>
           <Typography.Text strong>{selection.order_id}</Typography.Text>
           <Typography.Text copyable>{selection.request_key}</Typography.Text>
-          {status?.state === "UNKNOWN" && (
-            <Alert
-              type="warning"
-              message={t("hub.enterprise.unknownOutcome")}
-            />
+          <OAApplicationResult data={details} />
+          {(details?.state === "STALE" ||
+            oaReceiptOutcome(details) === "STALE") && (
+            <Button
+              disabled={busy || formBusy}
+              onClick={() => void run(() => prepareNewRequest(selection))}
+            >
+              {t("hub.enterprise.oaPrepareNewRequest")}
+            </Button>
           )}
-          <Result data={status} />
-          <Result data={result} />
           <Button
             type="primary"
             aria-label={t("hub.enterprise.resumeApproved")}
@@ -596,9 +653,42 @@ function WorkOrders() {
   const [submission, setSubmission] = useState<Record<string, unknown>>();
   const [status, setStatus] = useState<Record<string, unknown>>();
   const [revision, setRevision] = useState(0);
+  const [preparing, setPreparing] = useState(false);
   const attempt = useRef<{ fingerprint: string; key: string } | undefined>(
     undefined,
   );
+
+  async function prepareNewRequest(request: HubOARequest) {
+    setPreparing(true);
+    try {
+      const order = await hubApi.enterpriseWorkOrder(request.order_id);
+      const version = order.version;
+      if (
+        order.asset_id !== request.order_id ||
+        order.status !== "PENDING" ||
+        typeof version !== "number" ||
+        !Number.isSafeInteger(version) ||
+        version < 1 ||
+        version > 999999999
+      ) {
+        throw new Error(t("hub.enterprise.oaOrderNoLongerActionable"));
+      }
+      setOrderId(request.order_id);
+      setResult(order);
+      setStatus(undefined);
+      setSubmission(undefined);
+      attempt.current = undefined;
+      form.setFieldsValue({
+        action: request.action,
+        expected_version: version,
+        comment: "",
+        request_key: "",
+      });
+      form.scrollToField("comment", { block: "center" });
+    } finally {
+      setPreparing(false);
+    }
+  }
 
   function submit(values: DecisionValues) {
     void run(async () => {
@@ -640,6 +730,7 @@ function WorkOrders() {
     <Space direction="vertical" style={{ width: "100%" }}>
       <Form
         layout="vertical"
+        disabled={preparing}
         onFinish={() =>
           void run(async () => {
             setResult(undefined);
@@ -665,7 +756,11 @@ function WorkOrders() {
             maxLength={64}
           />
         </Form.Item>
-        <Button htmlType="submit" loading={busy} disabled={!orderId.trim()}>
+        <Button
+          htmlType="submit"
+          loading={busy}
+          disabled={preparing || !orderId.trim()}
+        >
           {t("hub.enterprise.search")}
         </Button>
       </Form>
@@ -676,6 +771,7 @@ function WorkOrders() {
       <Form
         form={form}
         layout="vertical"
+        disabled={preparing}
         onFinish={submit}
         initialValues={{ action: "COMPLETE" }}
       >
@@ -716,13 +812,13 @@ function WorkOrders() {
             type="primary"
             htmlType="submit"
             aria-label={t("hub.enterprise.submit")}
-            disabled={!orderId.trim() || busy}
+            disabled={preparing || !orderId.trim() || busy}
             loading={busy}
           >
             {t("hub.enterprise.submit")}
           </Button>
           <Button
-            disabled={!key || busy}
+            disabled={preparing || !key || busy}
             onClick={() =>
               void run(async () => {
                 setStatus(undefined);
@@ -738,9 +834,13 @@ function WorkOrders() {
       {submission?.code === "WRITE_APPROVAL_REQUIRED" && (
         <Alert type="info" message={t("hub.enterprise.awaiting")} />
       )}
-      <Result data={submission} />
-      <Result data={status} />
-      <OARequestHistory key={revision} />
+      <OAApplicationResult data={submission} />
+      <OAApplicationResult data={status} />
+      <OARequestHistory
+        key={revision}
+        formBusy={busy || preparing}
+        prepareNewRequest={prepareNewRequest}
+      />
     </Space>
   );
 }

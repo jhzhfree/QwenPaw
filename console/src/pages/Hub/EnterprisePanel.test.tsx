@@ -274,6 +274,7 @@ it("restores a saved request after reopening and enables continuation only after
   await waitFor(() => expect(resume).toBeEnabled(), { timeout: 5000 });
   fireEvent.click(resume);
   await screen.findByText("APPLIED", undefined, { timeout: 5000 });
+  expect(screen.getByText("hub.enterprise.oaOutcomeApplied")).toBeVisible();
   expect(hubApi.enterpriseResumeOARequest).toHaveBeenCalledWith(
     request.request_key,
   );
@@ -326,3 +327,113 @@ it("filters a batch to approved work and leaves failed status checks visible in 
   expect(screen.queryByText("OA-CHECK-FAILED")).toBeNull();
   expect(hubApi.enterpriseResumeOARequest).not.toHaveBeenCalled();
 });
+
+it("explains OA conflicts and prepares a fresh request only after a live eligible work order read", async () => {
+  vi.mocked(hubApi.enterpriseResumeOARequest).mockClear();
+  vi.mocked(hubApi.enterpriseCreateOARequest).mockClear();
+  vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({
+    knowledge: false,
+    jira: false,
+    oa: true,
+    client_id: "qwenpaw-fixture",
+    issuer: "https://hub.example.test/identity",
+  });
+  const requestKey = "33333333-3333-4333-8333-333333333333";
+  const orderId = "OA-1003";
+  vi.mocked(hubApi.enterpriseOARequests).mockResolvedValue({
+    items: [
+      {
+        request_key: requestKey,
+        order_id: orderId,
+        action: "RETURN",
+        expected_version: 3,
+        created_at: "2026-12-10T08:31:00Z",
+      },
+    ],
+    next_cursor: null,
+  });
+  vi.mocked(hubApi.enterpriseOARequestStatuses).mockResolvedValue({
+    items: [{ request_key: requestKey, state: "STALE" }],
+  });
+  vi.mocked(hubApi.enterpriseDecisionStatus)
+    .mockResolvedValueOnce({ state: "STALE" })
+    .mockResolvedValueOnce({ state: "UNKNOWN", id: "OA-review-17" })
+    .mockResolvedValueOnce({
+      state: "RECONCILED",
+      reconciliation: "NOT_APPLIED",
+    })
+    .mockResolvedValueOnce({
+      state: "SUCCEEDED",
+      receipt: { outcome: "STALE", receipt_id: "OA-receipt-17" },
+    });
+  vi.mocked(hubApi.enterpriseWorkOrder)
+    .mockResolvedValueOnce({
+      asset_id: orderId,
+      status: "COMPLETED",
+      version: 4,
+    })
+    .mockResolvedValueOnce({
+      asset_id: orderId,
+      status: "PENDING",
+      version: 5,
+    });
+  vi.mocked(hubApi.enterpriseCreateOARequest).mockResolvedValue({
+    code: "WRITE_APPROVAL_REQUIRED",
+  });
+
+  render(<EnterprisePanel revision={0} />);
+  await screen.findByText("hub.enterprise.oaStates.STALE");
+  const inspect = screen.getByRole("button", {
+    name: "hub.enterprise.inspectOrder",
+  });
+  const prepareName = "hub.enterprise.oaPrepareNewRequest";
+  fireEvent.click(inspect);
+  await screen.findByText("hub.enterprise.oaApprovalStale");
+  expect(
+    screen.getByRole("button", { name: "hub.enterprise.resumeApproved" }),
+  ).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: prepareName }));
+  await screen.findByText("hub.enterprise.oaOrderNoLongerActionable");
+  expect(screen.getByLabelText("hub.enterprise.orderId")).toHaveValue("");
+
+  fireEvent.click(inspect);
+  await screen.findByText("hub.enterprise.unknownOutcome");
+  expect(screen.getByText(/OA-review-17/)).toBeVisible();
+  expect(screen.queryByRole("button", { name: prepareName })).toBeNull();
+  fireEvent.click(inspect);
+  await screen.findByText("hub.enterprise.oaReconciledNotApplied");
+  fireEvent.click(inspect);
+  await screen.findByText("hub.enterprise.oaOutcomeStale");
+  expect(screen.getByText("OA-receipt-17")).toBeVisible();
+
+  const comment = screen.getByLabelText("hub.enterprise.comment");
+  const legacyKey = screen.getByLabelText("hub.enterprise.legacyRequestKey");
+  fireEvent.change(comment, { target: { value: "An older draft" } });
+  fireEvent.change(legacyKey, { target: { value: requestKey } });
+  fireEvent.click(screen.getByRole("button", { name: prepareName }));
+  await waitFor(() =>
+    expect(screen.getByLabelText("hub.enterprise.version")).toHaveValue("5"),
+  );
+  expect(screen.getByLabelText("hub.enterprise.orderId")).toHaveValue(orderId);
+  expect(comment).toHaveValue("");
+  expect(legacyKey).toHaveValue("");
+  expect(hubApi.enterpriseCreateOARequest).not.toHaveBeenCalled();
+  expect(hubApi.enterpriseResumeOARequest).not.toHaveBeenCalled();
+
+  fireEvent.change(comment, {
+    target: { value: "Reviewed the current version" },
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.enterprise.submit" }),
+  );
+  await screen.findByText("hub.enterprise.awaiting");
+  expect(hubApi.enterpriseCreateOARequest).toHaveBeenCalledOnce();
+  const fresh = vi.mocked(hubApi.enterpriseCreateOARequest).mock.calls[0][0];
+  expect(fresh).toMatchObject({
+    order_id: orderId,
+    action: "RETURN",
+    expected_version: 5,
+    comment: "Reviewed the current version",
+  });
+  expect(fresh.request_key).not.toBe(requestKey);
+}, 20000);

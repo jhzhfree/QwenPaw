@@ -29,6 +29,7 @@ export type HubOARequestState =
   | "UNKNOWN"
   | "RECONCILED"
   | "EXPIRED"
+  | "STALE"
   | "UNAVAILABLE"
   | "CHECK_FAILED";
 

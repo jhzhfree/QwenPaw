@@ -4891,6 +4891,7 @@
         "UNKNOWN": "结果待核对",
         "RECONCILED": "已对账",
         "EXPIRED": "已过期",
+        "STALE": "原审批已失效",
         "UNAVAILABLE": "状态不可访问",
         "CHECK_FAILED": "状态未能确认"
       },
@@ -4900,7 +4901,14 @@
       "requestSummary": "{{action}} · 版本 {{version}} · {{date}}",
       "legacyRequestKey": "原申请请求键（选填）",
       "resumeApproved": "继续办理已批准申请",
-      "unknownOutcome": "请审核人先向 OA 核对本次办理结果。"
+      "unknownOutcome": "请将审批申请编号交给审核人，先核对 OA 的办理结果。",
+      "oaOutcomeApplied": "OA 已执行本次办理动作。",
+      "oaOutcomeStale": "OA 工单的状态或版本已变化，本次动作未执行。",
+      "oaApprovalStale": "原审批已失效。请重新查询工单并提交新申请。",
+      "oaReconciledApplied": "审核人已核实本次动作在 OA 执行。",
+      "oaReconciledNotApplied": "审核人已核实本次动作在 OA 未执行。",
+      "oaPrepareNewRequest": "重新查单并准备新申请",
+      "oaOrderNoLongerActionable": "当前工单无法准备新申请。请核对工单状态和版本。"
     },
     "brand": {
       "title": "Hub 管理中心",
