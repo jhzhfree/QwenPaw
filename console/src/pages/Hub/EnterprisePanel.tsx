@@ -163,10 +163,26 @@ function Knowledge() {
   const [presets, setPresets] = useState<HubKnowledgePreset[]>([]);
   const [presetId, setPresetId] = useState<string>();
   const [presetName, setPresetName] = useState("");
+  const [resultLibrary, setResultLibrary] = useState<string>();
+  const [sourceFilter, setSourceFilter] = useState("");
   const activePreset = presets.find((item) => item.preset_id === presetId);
   const defaultPreset = presets.find((item) => item.is_default);
   const scope = result ?? plan;
   const selector = baseIds.length ? baseIds : undefined;
+  const currentScope = result?.selected.map((item) => item.id) ?? [];
+  const filter = sourceFilter.trim().toLocaleLowerCase();
+  const visible = (result?.results ?? [])
+    .filter(({ base }) => !resultLibrary || base.id === resultLibrary)
+    .map(({ base, chunks }) => ({
+      base,
+      chunks: filter
+        ? chunks.filter((excerpt) =>
+            [excerpt.title, excerpt.source_name, excerpt.evidence_code].some(
+              (value) => value?.toLocaleLowerCase().includes(filter),
+            ),
+          )
+        : chunks,
+    }));
   const failures =
     result?.unavailable.map((id) => ({
       id,
@@ -183,6 +199,8 @@ function Knowledge() {
     setResult(undefined);
     setPlan(undefined);
     setSearchedQuestion("");
+    setResultLibrary(undefined);
+    setSourceFilter("");
   }
 
   function retrieve(question: string, selected?: string[]) {
@@ -519,6 +537,65 @@ function Knowledge() {
           {t("hub.enterprise.knowledgeQueryId", { id: result.query_id })}
         </Typography.Text>
       )}
+      {result && currentScope.length > 0 && (
+        <Space wrap>
+          <Button
+            disabled={busy}
+            onClick={() => retrieve(searchedQuestion, currentScope)}
+          >
+            {t("hub.enterprise.refreshKnowledgeScope")}
+          </Button>
+          <Button
+            disabled={busy}
+            onClick={() =>
+              void run(async () => {
+                try {
+                  const next = await hubApi.downloadKnowledgeExcerpts(
+                    searchedQuestion,
+                    currentScope,
+                    topK,
+                  );
+                  setResult(next);
+                  downloadReceipt(
+                    `knowledge-excerpts-${next.query_id}.json`,
+                    next,
+                  );
+                } catch (failure) {
+                  clearResults();
+                  throw failure;
+                }
+              })
+            }
+          >
+            {t("hub.enterprise.downloadKnowledgeExcerpts")}
+          </Button>
+        </Space>
+      )}
+      {!!result?.results.length && (
+        <Space wrap>
+          {result.results.length > 1 && (
+            <Select
+              aria-label={t("hub.enterprise.knowledgeResultLibrary")}
+              allowClear
+              value={resultLibrary}
+              placeholder={t("hub.enterprise.knowledgeResultLibrary")}
+              onChange={setResultLibrary}
+              options={result.results.map(({ base }) => ({
+                value: base.id,
+                label: base.name,
+              }))}
+            />
+          )}
+          <Input
+            aria-label={t("hub.enterprise.knowledgeSourceFilter")}
+            placeholder={t("hub.enterprise.knowledgeSourceFilter")}
+            value={sourceFilter}
+            onChange={(event) => setSourceFilter(event.target.value)}
+            maxLength={128}
+            allowClear
+          />
+        </Space>
+      )}
       {!!failures.length && (
         <Alert
           type="warning"
@@ -554,7 +631,7 @@ function Knowledge() {
           }
         />
       )}
-      {result?.results.map((item) => (
+      {visible.map((item) => (
         <Card key={item.base.id} title={item.base.name} size="small">
           {item.chunks.length === 0 && (
             <Typography.Text>{t("hub.enterprise.noResults")}</Typography.Text>
@@ -603,6 +680,31 @@ function Knowledge() {
                       })}
                     </Typography.Text>
                   )}
+                  <Typography.Text
+                    copyable={{
+                      text:
+                        [
+                          item.base.name,
+                          excerpt.title,
+                          excerpt.source_name,
+                          excerpt.page_no
+                            ? t("hub.enterprise.knowledgePage", {
+                                page: excerpt.page_no,
+                              })
+                            : undefined,
+                          excerpt.evidence_code,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ") +
+                        "\n" +
+                        excerpt.content +
+                        (excerpt.truncated
+                          ? "\n" + t("hub.enterprise.knowledgeTruncated")
+                          : ""),
+                    }}
+                  >
+                    {t("hub.enterprise.copyKnowledgeCitation")}
+                  </Typography.Text>
                 </Space>
               </List.Item>
             )}

@@ -569,6 +569,18 @@ export const hubApi = {
       method: "POST",
       body: JSON.stringify({ question, bases, top_k: topK }),
     }),
+  downloadKnowledgeExcerpts: (
+    question: string,
+    bases: string[],
+    topK: number,
+  ) =>
+    request<HubKnowledgeExcerpts & { query_id: string }>(
+      "/hub/enterprise/knowledge/excerpts/download",
+      {
+        method: "POST",
+        body: JSON.stringify({ question, bases, top_k: topK }),
+      },
+    ),
   enterpriseJiraProjects: () =>
     request<
       { key: string; query: boolean; recent: boolean; search?: boolean }[]

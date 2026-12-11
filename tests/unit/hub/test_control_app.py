@@ -2842,6 +2842,16 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         assert partial["unavailable"] == ["KB_SHARED"]
         assert partial["failures"] == [{"base_id": "KB_SHARED", "status": 502, "reason": "unavailable"}]
         assert partial["results"][0]["base"]["id"] == "KB_ALICE"
+        exported = client.post(excerpts + "/download", headers=alice_headers, json={
+            "question": "Download this private test", "base": "KB_ALICE", "top_k": 1,
+        })
+        assert exported.status_code == 200 and "attachment" in exported.headers["Content-Disposition"]
+        assert "Download this private test" not in exported.text
+        assert exported.json()["results"][0]["base"]["id"] == "KB_ALICE"
+        assert client.post(excerpts + "/download", headers=alice_headers, json={
+            "question": "Purchase", "base": "KB_BOB",
+        }).status_code == 403
+
         single = client.post(excerpts, headers=alice_headers, json={
             "question": "Purchase", "base": "KB_ALICE", "top_k": 1,
         }).json()

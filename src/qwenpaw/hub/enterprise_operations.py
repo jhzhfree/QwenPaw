@@ -208,6 +208,17 @@ def employee_enterprise_router(
                 duration_ms=round((time.monotonic() - started) * 1000),
             )
 
+    @router.post("/knowledge/excerpts/download", dependencies=[Depends(private_response)])
+    async def download_excerpts(
+        body: KnowledgeExcerptQuery,
+        response: Response,
+        session: HubSession = Depends(require_session),
+    ) -> dict:
+        report = await knowledge_excerpts(body, response, session)
+        query_id = report["query_id"]
+        response.headers["Content-Disposition"] = f'attachment; filename="knowledge-excerpts-{query_id}.json"'
+        return report
+
     return router
 
 
