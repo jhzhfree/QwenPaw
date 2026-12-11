@@ -398,6 +398,7 @@ export const hubApi = {
     request<{
       knowledge: boolean;
       jira: boolean;
+      jira_browse_url?: string;
       oa: boolean;
       oa_submit_only_enabled?: boolean;
       oa_withdrawal_enabled?: boolean;

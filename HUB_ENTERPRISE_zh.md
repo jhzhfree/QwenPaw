@@ -278,6 +278,10 @@ API 可在 `POST /api/hub/enterprise/oa/requests` 中提供可选 `retry_of`。H
 
 API `POST /api/hub/enterprise/jira/search` 接收 `project`、可选 `start_at` 和 `updated_within_days`。Hub 用当前会话换证，网关重新核验工具和项目授权。Hub 复核返回项目、页偏移和各工单键后才向员工展示。
 
+## 第三十里程碑 · 打开 Jira 原页
+
+在 Hub 企业配置顶层设置 `jira_browse_url`，例如 `https://jira.example.com/tracker`，重启后已获准的工单可显示 **在 Jira 打开**。地址只接受 HTTPS 和可选 Jira 上下文路径。链接以服务器配置和所属项目已验证的工单键生成，不读取工单响应里的跳转地址。打开后仍使用员工自己的 Jira 登录与授权。
+
 ## 验收
 
 使用两名员工和部分不重叠的知识库、Jira 项目及 OA 工单。分别验证知识目录与检索、固定单库兼容、项目列表、单工单查询及越权拒绝。验证 OA 审批前无写入，审批后有回执，重复执行返回原回执。撤销一名员工的网关登记后，验证另一名员工可继续使用。切换为实际企业服务前验证真实 Jira 与 OA 的个人或受限账号、权限、状态映射和回执。

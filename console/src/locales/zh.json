@@ -4869,6 +4869,7 @@
       "jiraDays": "最近 {{days}} 天",
       "jiraPreviousPage": "上一页",
       "jiraNextPage": "下一页",
+      "jiraOpenInJira": "在 Jira 打开 {{key}}",
       "recent": "查询近期工单",
       "orderId": "工单号",
       "action": "办理动作",

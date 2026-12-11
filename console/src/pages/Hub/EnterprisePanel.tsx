@@ -222,7 +222,28 @@ function Knowledge() {
   );
 }
 
-function Jira() {
+function JiraBrowseLink({
+  base,
+  issueKey,
+}: {
+  base?: string;
+  issueKey: string;
+}) {
+  const { t } = useTranslation();
+  if (!base || !/^[A-Z][A-Z0-9_]{0,31}-[1-9][0-9]{0,17}$/.test(issueKey))
+    return null;
+  return (
+    <a
+      href={`${base}/browse/${issueKey}`}
+      target="_blank"
+      rel="noopener noreferrer"
+    >
+      {t("hub.enterprise.jiraOpenInJira", { key: issueKey })}
+    </a>
+  );
+}
+
+function Jira({ browseUrl }: { browseUrl?: string }) {
   const { t } = useTranslation();
   const { busy, error, run } = useAction();
   const [projects, setProjects] = useState<
@@ -381,13 +402,28 @@ function Jira() {
       </form>
       {error && <Alert type="error" message={error} />}
       <Result data={result} />
+      {issueKey && result?.issue_key === issueKey && !result.code && (
+        <JiraBrowseLink base={browseUrl} issueKey={issueKey} />
+      )}
       {page && (
         <>
           <List
             dataSource={page.issues}
             locale={{ emptyText: t("hub.enterprise.noResults") }}
             renderItem={(item) => (
-              <List.Item>
+              <List.Item
+                actions={
+                  browseUrl
+                    ? [
+                        <JiraBrowseLink
+                          key="browse"
+                          base={browseUrl}
+                          issueKey={item.issue_key}
+                        />,
+                      ]
+                    : []
+                }
+              >
                 <List.Item.Meta
                   title={`${item.issue_key} ${item.summary}`}
                   description={
@@ -1737,7 +1773,7 @@ export default function EnterprisePanel({
   if (!settings) return <Skeleton active />;
   const panels: { key: "knowledge" | "jira" | "oa"; children: ReactNode }[] = [
     { key: "knowledge", children: <Knowledge /> },
-    { key: "jira", children: <Jira /> },
+    { key: "jira", children: <Jira browseUrl={settings.jira_browse_url} /> },
     {
       key: "oa",
       children: (

@@ -984,6 +984,7 @@ it("keeps the project and update window when moving between Jira result pages", 
   vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({
     knowledge: false,
     jira: true,
+    jira_browse_url: "https://jira.example.test/tracker",
     oa: false,
     client_id: "fixture",
     issuer: "https://hub.example.test/identity",
@@ -1030,6 +1031,14 @@ it("keeps the project and update window when moving between Jira result pages", 
     screen.getByRole("button", { name: "hub.enterprise.recent" }),
   );
   await screen.findByText("OPS-41 Inspect equipment");
+  const browse = screen.getByRole("link", {
+    name: "hub.enterprise.jiraOpenInJira",
+  });
+  expect(browse).toHaveAttribute(
+    "href",
+    "https://jira.example.test/tracker/browse/OPS-41",
+  );
+  expect(browse).toHaveAttribute("rel", "noopener noreferrer");
   fireEvent.click(
     screen.getByRole("button", { name: "hub.enterprise.jiraNextPage" }),
   );

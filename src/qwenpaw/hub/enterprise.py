@@ -90,6 +90,7 @@ class EnterpriseSettings(BaseModel):
     ca_file: Path | None = None
     knowledge: KnowledgeSettings | None = None
     jira_endpoint: str | None = None
+    jira_browse_url: str | None = None
     oa_endpoint: str | None = None
     oa_submit_only_enabled: bool = Field(default=False, strict=True)
     oa_withdrawal_enabled: bool = Field(default=False, strict=True)
@@ -315,6 +316,10 @@ class EnterpriseAccess:
             )
             if endpoint is not None
         }
+        self.jira_browse_url = (
+            _https(settings.jira_browse_url, r"(?:/[A-Za-z0-9_-]+)*/?")
+            if settings.jira_browse_url is not None else None
+        )
         if self.endpoints and not re.fullmatch(
             r"[A-Za-z0-9_-]{43,128}", self.status_secret
         ):
@@ -745,6 +750,8 @@ def enterprise_router(
         return {
             "knowledge": access.knowledge is not None,
             "jira": "jira" in access.endpoints,
+            **({"jira_browse_url": access.jira_browse_url}
+               if "jira" in access.endpoints and access.jira_browse_url else {}),
             "oa": "oa" in access.endpoints,
             "oa_submit_only_enabled": (
                 oa is not None and access.settings.oa_submit_only_enabled

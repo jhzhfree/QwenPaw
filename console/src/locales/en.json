@@ -5048,6 +5048,7 @@
       "jiraDays": "Last {{days}} days",
       "jiraPreviousPage": "Previous page",
       "jiraNextPage": "Next page",
+      "jiraOpenInJira": "Open {{key}} in Jira",
       "recent": "List recent issues",
       "orderId": "Work order number",
       "action": "Decision",

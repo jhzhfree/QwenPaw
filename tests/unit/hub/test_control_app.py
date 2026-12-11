@@ -2623,6 +2623,7 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         "signing_key_file": str(key_path), "workload_status_secret_file": str(status_path),
         "knowledge": {"origin": "https://akb.example.test", "audience": "akb", "api_key_file": str(akb_path)},
         "jira_endpoint": "https://mcp.example.test/mcp/acme/jira/modern",
+        "jira_browse_url": "https://jira.example.test/tracker/",
         "oa_endpoint": "https://mcp.example.test/mcp/acme/oa/modern",
         "chat_tools_enabled": True,
     }))
@@ -2769,6 +2770,7 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
             {"key": "OPS", "query": True, "recent": False, "search": True},
         ]
         jira_search = {"project": "OPS", "start_at": 10, "updated_within_days": 30}
+        assert client.get(path, headers=alice_headers).json()["jira_browse_url"] == "https://jira.example.test/tracker"
         page = client.post(path + "/jira/search", headers=alice_headers, json=jira_search)
         assert page.json() == {"asset_id": "OPS", "start_at": 10, "has_more": False, "issues": [{
             "issue_key": "OPS-41", "summary": "New project results", "status": "Open", "issue_type": "Task",
