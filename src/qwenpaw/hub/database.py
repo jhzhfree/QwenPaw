@@ -463,6 +463,14 @@ CREATE TABLE IF NOT EXISTS hub_knowledge_presets (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_knowledge_preset_default
 ON hub_knowledge_presets(owner_user_id, service_scope) WHERE is_default = 1;
 
+CREATE TABLE IF NOT EXISTS hub_jira_bookmarks (
+    owner_user_id TEXT NOT NULL REFERENCES hub_users(user_id) ON DELETE CASCADE,
+    service_scope TEXT NOT NULL,
+    issue_key TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (owner_user_id, service_scope, issue_key)
+);
+
 CREATE INDEX IF NOT EXISTS idx_tenants_type_status
 ON hub_tenants(tenant_type, status);
 CREATE INDEX IF NOT EXISTS idx_runtimes_owner_created

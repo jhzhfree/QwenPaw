@@ -37,7 +37,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .auth import HubAuthService, HubSession, HubUser
 from .credentials import TenantCredentialVault
-from .employee_preferences import KnowledgePresetStore
+from .employee_preferences import JiraBookmarkStore, KnowledgePresetStore
 from .oa_requests import OARequestConflict, OARequestDataError, OARequestStore
 
 _MCP_VERSION = "2026-07-28"
@@ -74,6 +74,7 @@ _OA_DEADLINE = TypeAdapter(AwareDatetime)
 OrderId = Annotated[str, StringConstraints(pattern=_ID)]
 Project = Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]{0,49}$")]
 KnowledgeBaseId = Annotated[str, StringConstraints(pattern=_BASE)]
+JiraIssueId = Annotated[str, StringConstraints(pattern=_JIRA_ISSUE)]
 Comment = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)
 ]
@@ -771,6 +772,11 @@ def enterprise_router(
         )
         if access.knowledge else None
     )
+    jira = access.endpoints.get("jira")
+    bookmarks = (
+        JiraBookmarkStore(vault.database_path, f"{access.issuer}\n{access.settings.instance}\n{jira}")
+        if jira else None
+    )
     oa_status_slots = asyncio.Semaphore(4)
     oa = access.endpoints.get("oa")
     history = (
@@ -792,6 +798,11 @@ def enterprise_router(
         if presets is None:
             raise HTTPException(404, "AKB is not configured")
         return presets
+
+    def bookmark_store() -> JiraBookmarkStore:
+        if bookmarks is None:
+            raise HTTPException(404, "Jira is not configured")
+        return bookmarks
 
     def private_response(response: Response) -> None:
         response.headers["Cache-Control"] = "private, no-store"
@@ -829,6 +840,50 @@ def enterprise_router(
         if preset["bases"]:
             libraries, _ = await access._select_knowledge_bases(session, "", preset["bases"])
         return {**preset, "libraries": libraries}
+
+    async def authorized_jira_issue(session: HubSession, issue: str) -> JiraIssueSummary:
+        project = issue.rsplit("-", 1)[0]
+        data = await access.query_jira(session, JiraQuery(project=project, issue=issue))
+        if data.get("code") or data.get("asset_id") != project or data.get("issue_key") != issue:
+            raise HTTPException(403, "Jira issue unavailable")
+        try:
+            return JiraIssueSummary.model_validate(data)
+        except ValidationError as error:
+            raise HTTPException(502, "Invalid Jira issue response") from error
+
+    @router.get("/api/hub/enterprise/jira/bookmarks", dependencies=[Depends(private_response)])
+    async def list_bookmarks(
+        project: Annotated[str | None, Query(pattern=_JIRA_PROJECT)] = None,
+        session: HubSession = Depends(require_session),
+    ) -> dict:
+        saved = await run_in_threadpool(bookmark_store().list, session.user.user_id)
+        items = [row for row in saved if project is None or row["issue_key"].rsplit("-", 1)[0] == project]
+        grants = None
+        if items:
+            try:
+                grants = {item["key"] for item in await projects(session) if item["query"]}
+            except HTTPException as error:
+                if error.status_code not in (403, 429, 502):
+                    raise
+        for row in items:
+            row["query_granted"] = None if grants is None else row["issue_key"].rsplit("-", 1)[0] in grants
+        return {"items": items}
+
+    @router.put("/api/hub/enterprise/jira/bookmarks/{issue}", status_code=204)
+    async def save_bookmark(issue: JiraIssueId, session: HubSession = Depends(require_session)) -> None:
+        store = bookmark_store()
+        await authorized_jira_issue(session, issue)
+        await run_in_threadpool(store.save, session.user.user_id, issue)
+
+    @router.post("/api/hub/enterprise/jira/bookmarks/{issue}/open", dependencies=[Depends(private_response)])
+    async def open_bookmark(issue: JiraIssueId, session: HubSession = Depends(require_session)) -> JiraIssueSummary:
+        if not await run_in_threadpool(bookmark_store().exists, session.user.user_id, issue):
+            raise HTTPException(404, "Jira bookmark unavailable")
+        return await authorized_jira_issue(session, issue)
+
+    @router.delete("/api/hub/enterprise/jira/bookmarks/{issue}", status_code=204)
+    def remove_bookmark(issue: JiraIssueId, session: HubSession = Depends(require_session)) -> None:
+        bookmark_store().delete(session.user.user_id, issue)
 
     async def oa_resource(uri: str, session: HubSession) -> dict:
         result = await access.rpc(

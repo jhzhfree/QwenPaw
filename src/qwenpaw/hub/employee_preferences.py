@@ -103,3 +103,56 @@ class KnowledgePresetStore:
             )
             if result.rowcount == 0:
                 raise HTTPException(404, "Knowledge preset unavailable")
+
+
+_BOOKMARK_SCOPE = "owner_user_id = ? AND service_scope = ?"
+
+
+class JiraBookmarkStore:
+    """Persist only issue keys and timestamps, never Jira issue data."""
+
+    def __init__(self, database: Path, scope: str):
+        self.database = database
+        self.scope = scope
+
+    def list(self, owner: str) -> list[dict]:
+        with connect_hub_database(self.database) as db:
+            rows = db.execute(
+                f"SELECT issue_key, created_at FROM hub_jira_bookmarks WHERE {_BOOKMARK_SCOPE} "
+                "ORDER BY created_at DESC, issue_key",
+                (owner, self.scope),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def exists(self, owner: str, key: str) -> bool:
+        with connect_hub_database(self.database) as db:
+            return db.execute(
+                f"SELECT 1 FROM hub_jira_bookmarks WHERE {_BOOKMARK_SCOPE} AND issue_key = ?",
+                (owner, self.scope, key),
+            ).fetchone() is not None
+
+    def save(self, owner: str, key: str) -> None:
+        with connect_hub_database(self.database) as db:
+            db.execute("BEGIN IMMEDIATE")
+            current = db.execute(
+                f"SELECT issue_key FROM hub_jira_bookmarks WHERE {_BOOKMARK_SCOPE}",
+                (owner, self.scope),
+            ).fetchall()
+            if any(row["issue_key"] == key for row in current):
+                return
+            if len(current) >= 50:
+                raise HTTPException(409, "Jira bookmark limit reached")
+            db.execute(
+                "INSERT INTO hub_jira_bookmarks (owner_user_id, service_scope, issue_key, created_at) "
+                "VALUES (?, ?, ?, ?)",
+                (owner, self.scope, key, utc_now()),
+            )
+
+    def delete(self, owner: str, key: str) -> None:
+        with connect_hub_database(self.database) as db:
+            result = db.execute(
+                f"DELETE FROM hub_jira_bookmarks WHERE {_BOOKMARK_SCOPE} AND issue_key = ?",
+                (owner, self.scope, key),
+            )
+            if result.rowcount == 0:
+                raise HTTPException(404, "Jira bookmark unavailable")

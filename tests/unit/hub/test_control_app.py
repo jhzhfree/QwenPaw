@@ -2704,9 +2704,10 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
             assert request.headers["Mcp-Name"] == key
             if key == "get_jira_issue":
                 data = (
-                    {"code": "ASSET_UNAVAILABLE"}
-                    if arguments["issue_key"] == "OPS-9" else
-                    {"summary": employee + " Jira issue", "issue_key": arguments["issue_key"]}
+                    {"code": "ASSET_UNAVAILABLE"} if arguments["issue_key"] == "OPS-9" else {
+                        "summary": employee + " Jira issue", "issue_key": arguments["issue_key"],
+                        "asset_id": arguments["asset_id"], "status": "Open", "issue_type": "Task",
+                    }
                 )
             elif key == "search_jira_issues":
                 if employee != "alice" or arguments["asset_id"] != "OPS":
@@ -2895,6 +2896,17 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         ]
         jira_search = {"project": "OPS", "start_at": 10, "updated_within_days": 30}
         assert client.get(path, headers=alice_headers).json()["jira_browse_url"] == "https://jira.example.test/tracker"
+        bookmark = path + "/jira/bookmarks"
+        assert client.put(bookmark + "/OPS-9", headers=alice_headers).status_code == 403
+        assert client.put(bookmark + "/OPS-41", headers=alice_headers).status_code == 204
+        assert client.put(bookmark + "/OPS-41", headers=alice_headers).status_code == 204
+        marked = client.get(bookmark, headers=alice_headers, params={"project": "OPS"}).json()["items"]
+        assert len(marked) == 1 and marked[0]["issue_key"] == "OPS-41" and marked[0]["query_granted"]
+        assert "summary" not in marked[0]
+        assert client.get(bookmark, headers=alice_headers, params={"project": "FIN"}).json()["items"] == []
+        assert client.post(bookmark + "/OPS-41/open", headers=alice_headers).json()["issue_key"] == "OPS-41"
+        assert client.delete(bookmark + "/OPS-41", headers=alice_headers).status_code == 204
+        assert client.post(bookmark + "/OPS-41/open", headers=alice_headers).status_code == 404
         page = client.post(path + "/jira/search", headers=alice_headers, json=jira_search)
         assert page.json() == {"asset_id": "OPS", "start_at": 10, "has_more": False, "issues": [{
             "issue_key": "OPS-41", "summary": "New project results", "status": "Open", "issue_type": "Task",
