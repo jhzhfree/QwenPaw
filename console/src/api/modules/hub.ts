@@ -71,6 +71,12 @@ export interface HubJiraIssue {
   issue_type: string;
 }
 
+export interface HubJiraBookmark {
+  issue_key: string;
+  created_at: string;
+  query_granted: boolean | null;
+}
+
 export interface HubJiraPage {
   asset_id: string;
   start_at: number;
@@ -585,6 +591,25 @@ export const hubApi = {
     request<
       { key: string; query: boolean; recent: boolean; search?: boolean }[]
     >("/hub/enterprise/jira/projects"),
+  jiraBookmarks: (project?: string) =>
+    request<{ items: HubJiraBookmark[] }>(
+      `/hub/enterprise/jira/bookmarks${
+        project ? `?project=${encodeURIComponent(project)}` : ""
+      }`,
+    ),
+  saveJiraBookmark: (key: string) =>
+    request<void>(`/hub/enterprise/jira/bookmarks/${encodeURIComponent(key)}`, {
+      method: "PUT",
+    }),
+  openJiraBookmark: (key: string) =>
+    request<HubJiraIssue>(
+      `/hub/enterprise/jira/bookmarks/${encodeURIComponent(key)}/open`,
+      { method: "POST" },
+    ),
+  removeJiraBookmark: (key: string) =>
+    request<void>(`/hub/enterprise/jira/bookmarks/${encodeURIComponent(key)}`, {
+      method: "DELETE",
+    }),
   enterpriseJiraQuery: (project: string, issue?: string) =>
     request<Record<string, unknown>>("/hub/enterprise/jira/query", {
       method: "POST",

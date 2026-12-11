@@ -35,6 +35,7 @@ import {
   type HubKnowledgePreset,
   type HubJiraPage,
   type HubJiraIssue,
+  type HubJiraBookmark,
   type HubJiraWindow,
   type HubOATimelineEvent,
   type HubEnterpriseCheck,
@@ -748,6 +749,22 @@ function Jira({ browseUrl }: { browseUrl?: string }) {
   const [result, setResult] = useState<Record<string, unknown>>();
   const [page, setPage] = useState<HubJiraPage>();
   const [preview, setPreview] = useState<HubJiraIssue>();
+  const [bookmarks, setBookmarks] = useState<HubJiraBookmark[]>();
+  const [bookmarkProject, setBookmarkProject] = useState<string>();
+
+  async function loadBookmarks(projectFilter?: string) {
+    const found = await hubApi.jiraBookmarks(projectFilter);
+    setBookmarks(found.items);
+    setBookmarkProject(projectFilter);
+  }
+
+  function saveBookmark(issue: string) {
+    void run(async () => {
+      await hubApi.saveJiraBookmark(issue);
+      await loadBookmarks();
+    });
+  }
+
   const [pageOffsets, setPageOffsets] = useState([0]);
   const [days, setDays] = useState<HubJiraWindow | 0>(0);
   const selected = projects.find((entry) => entry.key === project);
@@ -831,6 +848,79 @@ function Jira({ browseUrl }: { browseUrl?: string }) {
       >
         {t("hub.enterprise.loadProjects")}
       </Button>
+      <Card size="small" title={t("hub.enterprise.jiraBookmarks")}>
+        <Space wrap>
+          <Button
+            disabled={busy}
+            onClick={() => void run(() => loadBookmarks())}
+          >
+            {t("hub.enterprise.loadJiraBookmarks")}
+          </Button>
+          <Button
+            disabled={busy || !project}
+            onClick={() => void run(() => loadBookmarks(project))}
+          >
+            {t("hub.enterprise.loadJiraProjectBookmarks")}
+          </Button>
+        </Space>
+        {bookmarks && (
+          <List
+            dataSource={bookmarks}
+            rowKey="issue_key"
+            locale={{ emptyText: t("hub.enterprise.noJiraBookmarks") }}
+            renderItem={(item) => (
+              <List.Item
+                actions={[
+                  <Button
+                    type="link"
+                    key="open"
+                    disabled={busy}
+                    onClick={() =>
+                      void run(async () => {
+                        setPreview(undefined);
+                        setPreview(
+                          await hubApi.openJiraBookmark(item.issue_key),
+                        );
+                      })
+                    }
+                  >
+                    {t("hub.enterprise.openJiraBookmark")}
+                  </Button>,
+                  <Popconfirm
+                    key="remove"
+                    title={t("hub.enterprise.removeJiraBookmark")}
+                    onConfirm={() =>
+                      run(async () => {
+                        await hubApi.removeJiraBookmark(item.issue_key);
+                        if (preview?.issue_key === item.issue_key)
+                          setPreview(undefined);
+                        await loadBookmarks(bookmarkProject);
+                      })
+                    }
+                  >
+                    <Button type="link" danger disabled={busy}>
+                      {t("hub.enterprise.removeJiraBookmark")}
+                    </Button>
+                  </Popconfirm>,
+                ]}
+              >
+                <Space wrap>
+                  {item.issue_key}
+                  {item.query_granted !== true && (
+                    <Tag>
+                      {t(
+                        item.query_granted === false
+                          ? "hub.enterprise.jiraBookmarkGrantMissing"
+                          : "hub.enterprise.jiraBookmarkGrantUnknown",
+                      )}
+                    </Tag>
+                  )}
+                </Space>
+              </List.Item>
+            )}
+          />
+        )}
+      </Card>
       {loaded && projects.length === 0 && (
         <Alert type="info" message={t("hub.enterprise.noProjects")} />
       )}
@@ -925,7 +1015,12 @@ function Jira({ browseUrl }: { browseUrl?: string }) {
       {error && <Alert type="error" message={error} />}
       <Result data={result} />
       {issueKey && result?.issue_key === issueKey && !result.code && (
-        <JiraBrowseLink base={browseUrl} issueKey={issueKey} />
+        <Space wrap>
+          <JiraBrowseLink base={browseUrl} issueKey={issueKey} />
+          <Button disabled={busy} onClick={() => saveBookmark(issueKey)}>
+            {t("hub.enterprise.saveJiraBookmark")}
+          </Button>
+        </Space>
       )}
       {page && (
         <>
@@ -995,23 +1090,30 @@ function Jira({ browseUrl }: { browseUrl?: string }) {
               </Button>
             )}
           </Space>
-          {preview && (
-            <Card
-              size="small"
-              title={`${preview.issue_key} ${preview.summary}`}
-              extra={
-                <Button onClick={() => setPreview(undefined)}>
-                  {t("common.close")}
-                </Button>
-              }
-            >
-              <Space wrap>
-                <Tag>{preview.status}</Tag>
-                {preview.issue_type}
-              </Space>
-            </Card>
-          )}
         </>
+      )}
+      {preview && (
+        <Card
+          size="small"
+          title={preview.issue_key + " " + preview.summary}
+          extra={
+            <Button onClick={() => setPreview(undefined)}>
+              {t("common.close")}
+            </Button>
+          }
+        >
+          <Space wrap>
+            <Tag>{preview.status}</Tag>
+            {preview.issue_type}
+            <JiraBrowseLink base={browseUrl} issueKey={preview.issue_key} />
+            <Button
+              disabled={busy}
+              onClick={() => saveBookmark(preview.issue_key)}
+            >
+              {t("hub.enterprise.saveJiraBookmark")}
+            </Button>
+          </Space>
+        </Card>
       )}
     </Space>
   );
