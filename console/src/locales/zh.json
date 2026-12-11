@@ -4791,6 +4791,16 @@
       "queryReceiptId": "完整查询编号",
       "findQueryReceipt": "按编号查看回执",
       "downloadQueryReceipt": "下载查询回执",
+      "historyOutcome": "查询结果",
+      "historyAllOutcomes": "所有结果",
+      "historySuccess": "成功",
+      "historyError": "失败",
+      "historyDate": {
+        "since": "开始日期（UTC）",
+        "until": "结束日期（UTC）"
+      },
+      "historyInvalidDates": "开始日期不能晚于结束日期。",
+      "historyMore": "加载更早回执",
       "loadMyQueries": "加载最近查询",
       "noQueries": "暂无即时查询记录。",
       "inspectQuery": "查看读取状态",

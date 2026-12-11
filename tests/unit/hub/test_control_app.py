@@ -2857,6 +2857,16 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
             "question": "Purchase", "base": "KB_ALICE", "top_k": 1,
         }).json()
         assert single["top_k"] == 1
+        history = path + "/me/query-history"
+        date = metadata.json()["created_at"][:10]
+        query = {"limit": 1, "source": "knowledge_console", "since": date, "until": date, "outcome": "success"}
+        first = client.get(history, headers=alice_headers, params=query).json()
+        assert first["items"][0]["query_id"] == single["query_id"] and first["next_before"] == single["query_id"]
+        second = client.get(history, headers=alice_headers, params={**query, "before": first["next_before"]}).json()
+        assert second["items"] and second["items"][0]["query_id"] != first["items"][0]["query_id"]
+        assert client.get(history, headers=alice_headers, params={**query, "before": first["next_before"], "outcome": "error"}).status_code == 404
+        assert client.get(history, headers=alice_headers, params={"since": "2026-02-01", "until": "2026-01-01"}).status_code == 422
+
         assert client.post(excerpts, headers=alice_headers, json={**search, "top_k": 6}).status_code == 422
         assert [item["id"] for item in single["selected"]] == ["KB_ALICE"]
         plan = path + "/knowledge/plan"

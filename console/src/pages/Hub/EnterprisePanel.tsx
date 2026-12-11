@@ -42,6 +42,7 @@ import {
   type HubEmployeeEnterpriseService,
   type HubEnterpriseQuerySummary,
   type HubEnterpriseQueryReceipt,
+  type HubEnterpriseHistoryFilters,
 } from "../../api/modules/hub";
 
 function useAction() {
@@ -2297,10 +2298,15 @@ function MyEnterpriseQueries() {
   const { busy, error, run } = useAction();
   const [items, setItems] = useState<HubEnterpriseQuerySummary[]>();
   const [receipt, setReceipt] = useState<HubEnterpriseQueryReceipt>();
-  const [source, setSource] = useState<"all" | "knowledge_console">("all");
+  const [filters, setFilters] = useState<HubEnterpriseHistoryFilters>({});
+  const [applied, setApplied] = useState<HubEnterpriseHistoryFilters>();
+  const [nextBefore, setNextBefore] = useState<string | null>(null);
   const [lookup, setLookup] = useState("");
   const key = lookup.trim().toLowerCase();
   const validKey = /^[0-9a-f]{32}$/.test(key);
+  const invalidDates = Boolean(
+    filters.since && filters.until && filters.since > filters.until,
+  );
 
   function open(id: string) {
     void run(async () => {
@@ -2309,15 +2315,19 @@ function MyEnterpriseQueries() {
     });
   }
 
-  function load(value: "all" | "knowledge_console") {
+  function load(before?: string) {
     void run(async () => {
-      setReceipt(undefined);
-      setItems(undefined);
-      const response =
-        value === "all"
-          ? await hubApi.myEnterpriseQueries()
-          : await hubApi.myEnterpriseQueries(value);
-      setItems(response.items);
+      if (!before) {
+        setReceipt(undefined);
+        setItems(undefined);
+        setNextBefore(null);
+      }
+      const response = await hubApi.enterpriseQueryHistory(filters, before);
+      setItems((previous) =>
+        before ? [...(previous ?? []), ...response.items] : response.items,
+      );
+      setApplied(filters);
+      setNextBefore(response.next_before);
     });
   }
   return (
@@ -2329,7 +2339,7 @@ function MyEnterpriseQueries() {
         <Select<"all" | "knowledge_console">
           aria-label={t("hub.enterprise.querySource")}
           disabled={busy}
-          value={source}
+          value={filters.source ?? "all"}
           options={[
             { value: "all", label: t("hub.enterprise.allQuerySources") },
             {
@@ -2337,15 +2347,55 @@ function MyEnterpriseQueries() {
               label: t("hub.enterprise.knowledgeConsole"),
             },
           ]}
-          onChange={(value) => {
-            setSource(value);
-            load(value);
-          }}
+          onChange={(value) =>
+            setFilters({
+              ...filters,
+              source: value === "all" ? undefined : value,
+            })
+          }
         />
-        <Button loading={busy} onClick={() => load(source)}>
+        <Select<"all" | "success" | "error">
+          aria-label={t("hub.enterprise.historyOutcome")}
+          disabled={busy}
+          value={filters.outcome ?? "all"}
+          options={[
+            { value: "all", label: t("hub.enterprise.historyAllOutcomes") },
+            { value: "success", label: t("hub.enterprise.historySuccess") },
+            { value: "error", label: t("hub.enterprise.historyError") },
+          ]}
+          onChange={(outcome) =>
+            setFilters({
+              ...filters,
+              outcome: outcome === "all" ? undefined : outcome,
+            })
+          }
+        />
+        {(["since", "until"] as const).map((field) => (
+          <label key={field}>
+            {t(`hub.enterprise.historyDate.${field}`)}
+            <Input
+              type="date"
+              disabled={busy}
+              value={filters[field] ?? ""}
+              onChange={(event) =>
+                setFilters({
+                  ...filters,
+                  [field]: event.target.value || undefined,
+                })
+              }
+            />
+          </label>
+        ))}
+        <Button loading={busy} disabled={invalidDates} onClick={() => load()}>
           {t("hub.enterprise.loadMyQueries")}
         </Button>
       </Space>
+      {invalidDates && (
+        <Alert
+          type="warning"
+          message={t("hub.enterprise.historyInvalidDates")}
+        />
+      )}
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -2398,6 +2448,14 @@ function MyEnterpriseQueries() {
             </List.Item>
           )}
         />
+      )}
+      {nextBefore && (
+        <Button
+          disabled={busy || applied !== filters}
+          onClick={() => load(nextBefore)}
+        >
+          {t("hub.enterprise.historyMore")}
+        </Button>
       )}
       {receipt && (
         <Card

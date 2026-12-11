@@ -19,7 +19,7 @@ vi.mock("../../api/modules/hub", () => ({
     enterpriseQuery: vi.fn(),
     enterpriseCheck: vi.fn(),
     myEnterpriseCheck: vi.fn(),
-    myEnterpriseQueries: vi.fn(),
+    enterpriseQueryHistory: vi.fn(),
     myEnterpriseQuery: vi.fn(),
     downloadEnterpriseQuery: vi.fn(),
     enterpriseWorkOrder: vi.fn(),
@@ -163,8 +163,9 @@ it("lets an employee check access and reopen a redacted query receipt", async ()
     created_at: "2026-12-10T00:00:00Z",
     status: 403,
   };
-  vi.mocked(hubApi.myEnterpriseQueries).mockResolvedValue({
+  vi.mocked(hubApi.enterpriseQueryHistory).mockResolvedValue({
     items: [previous],
+    next_before: null,
   });
   vi.mocked(hubApi.myEnterpriseQuery).mockResolvedValue({
     ...previous,
@@ -202,9 +203,25 @@ it("lets an employee check access and reopen a redacted query receipt", async ()
     screen.getByRole("combobox", { name: "hub.enterprise.querySource" }),
   );
   fireEvent.click(await screen.findByText("hub.enterprise.knowledgeConsole"));
+  fireEvent.change(screen.getByLabelText("hub.enterprise.historyDate.since"), {
+    target: { value: "2026-12-10" },
+  });
+  vi.mocked(hubApi.enterpriseQueryHistory)
+    .mockResolvedValueOnce({
+      items: [previous],
+      next_before: previous.query_id,
+    })
+    .mockResolvedValueOnce({ items: [], next_before: null });
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.enterprise.loadMyQueries" }),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "hub.enterprise.historyMore" }),
+  );
   await waitFor(() =>
-    expect(hubApi.myEnterpriseQueries).toHaveBeenLastCalledWith(
-      "knowledge_console",
+    expect(hubApi.enterpriseQueryHistory).toHaveBeenLastCalledWith(
+      { source: "knowledge_console", since: "2026-12-10" },
+      previous.query_id,
     ),
   );
   const input = await screen.findByLabelText("hub.enterprise.queryReceiptId");

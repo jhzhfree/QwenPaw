@@ -168,6 +168,50 @@ class HubOperationsStore:
         ]
         return {**self._enterprise_query_summary(summary), "reads": reads}
 
+    def enterprise_query_history(
+        self, actor_user_id: str, *, before: str | None, limit: int,
+        source: str | None, since: str | None, until: str | None, outcome: str | None,
+    ) -> dict | None:
+        """Page owned receipts in a stable order inside the requested filters."""
+        filters = [
+            "actor_user_id = ?", "resource_type = 'enterprise_query'", "action = 'enterprise.query'",
+            "length(resource_id) = 32", "resource_id NOT GLOB '*[^0-9a-f]*'",
+        ]
+        params = [actor_user_id]
+        for value, clause in (
+            (source, "json_extract(detail_json, '$.source') = ?"),
+            (since, "substr(created_at, 1, 10) >= ?"),
+            (until, "substr(created_at, 1, 10) <= ?"),
+        ):
+            if value is not None:
+                filters.append(clause)
+                params.append(value)
+        if outcome is not None:
+            filters.append("json_type(detail_json, '$.status') = 'integer'")
+            if outcome == "success":
+                filters.append("json_extract(detail_json, '$.status') BETWEEN 200 AND 299")
+            else:
+                filters.append("json_extract(detail_json, '$.status') BETWEEN 400 AND 599")
+        scope = " AND ".join(filters)
+        with self._connect() as db:
+            if before is not None:
+                cursor = db.execute(
+                    f"SELECT created_at, event_id FROM hub_audit_events WHERE {scope} AND resource_id = ? "
+                    "ORDER BY created_at DESC, event_id DESC LIMIT 1",
+                    (*params, before),
+                ).fetchone()
+                if cursor is None:
+                    return None
+                scope += " AND (created_at, event_id) < (?, ?)"
+                params.extend((cursor["created_at"], cursor["event_id"]))
+            rows = db.execute(
+                f"SELECT resource_id, created_at, detail_json FROM hub_audit_events WHERE {scope} "
+                "ORDER BY created_at DESC, event_id DESC LIMIT ?",
+                (*params, limit + 1),
+            ).fetchall()
+        items = [self._enterprise_query_summary(row) for row in rows[:limit]]
+        return {"items": items, "next_before": items[-1]["query_id"] if len(rows) > limit else None}
+
     def enterprise_query_diagnostics(self, query_id: str) -> dict | None:
         """Return safe timing and phase data for the administrator lookup."""
         result = self._enterprise_query_rows(query_id)

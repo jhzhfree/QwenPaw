@@ -6,10 +6,11 @@ import asyncio
 import logging
 import time
 from contextlib import aclosing
+from datetime import date
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from starlette.concurrency import run_in_threadpool
 
 from ..enterprise_chat import QUERY_ID_HEADER, QUERY_ID_PATTERN, QUERY_PHASES
@@ -145,6 +146,27 @@ def employee_enterprise_router(
             source,
         )
         return {"items": items}
+
+    @router.get("/me/query-history", dependencies=[Depends(private_response)])
+    async def my_query_history(
+        before: Annotated[str | None, Query(pattern=QUERY_ID_PATTERN)] = None,
+        limit: Annotated[int, Query(ge=1, le=50)] = 20,
+        source: Literal["knowledge_console"] | None = None,
+        since: date | None = None,
+        until: date | None = None,
+        outcome: Literal["success", "error"] | None = None,
+        session: HubSession = Depends(require_session),
+    ) -> dict:
+        if since and until and since > until:
+            raise HTTPException(422, "Query history start date must not follow end date")
+        page = await run_in_threadpool(
+            operations.enterprise_query_history, session.user.user_id, before=before, limit=limit,
+            source=source, since=since.isoformat() if since else None,
+            until=until.isoformat() if until else None, outcome=outcome,
+        )
+        if page is None:
+            raise HTTPException(404, "Query history cursor not found")
+        return page
 
     @router.get(
         "/me/queries/{query_id}", dependencies=[Depends(private_response)]

@@ -4966,6 +4966,16 @@
       "queryReceiptId": "Full query ID",
       "findQueryReceipt": "Find receipt by ID",
       "downloadQueryReceipt": "Download query receipt",
+      "historyOutcome": "Query outcome",
+      "historyAllOutcomes": "All outcomes",
+      "historySuccess": "Succeeded",
+      "historyError": "Failed",
+      "historyDate": {
+        "since": "Start date (UTC)",
+        "until": "End date (UTC)"
+      },
+      "historyInvalidDates": "The start date must not follow the end date.",
+      "historyMore": "Load older receipts",
       "loadMyQueries": "Load recent queries",
       "noQueries": "No live queries yet.",
       "inspectQuery": "View read status",

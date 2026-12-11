@@ -235,6 +235,13 @@ export interface HubEnterpriseQuerySummary {
   source?: "knowledge_console";
 }
 
+export interface HubEnterpriseHistoryFilters {
+  source?: "knowledge_console";
+  outcome?: "success" | "error";
+  since?: string;
+  until?: string;
+}
+
 export interface HubEnterpriseQueryReceipt extends HubEnterpriseQuerySummary {
   reads: { service: HubEmployeeEnterpriseService; status: number }[];
 }
@@ -472,6 +479,20 @@ export const hubApi = {
     request<{ items: HubEnterpriseQuerySummary[] }>(
       `/hub/enterprise/me/queries${source ? "?source=knowledge_console" : ""}`,
     ),
+  enterpriseQueryHistory: (
+    filters: HubEnterpriseHistoryFilters,
+    before?: string,
+  ) => {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(filters)) {
+      if (value) query.set(key, value);
+    }
+    if (before) query.set("before", before);
+    return request<{
+      items: HubEnterpriseQuerySummary[];
+      next_before: string | null;
+    }>(`/hub/enterprise/me/query-history?${query}`);
+  },
   myEnterpriseQuery: (id: string) =>
     request<HubEnterpriseQueryReceipt>(
       `/hub/enterprise/me/queries/${encodeURIComponent(id)}`,
