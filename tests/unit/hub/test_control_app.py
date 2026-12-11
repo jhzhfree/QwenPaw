@@ -2791,6 +2791,13 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         search = {"question": "Purchase", "bases": ["KB_SHARED", "KB_ALICE"]}
         response = client.post(excerpts, headers=alice_headers, json=search)
         assert "no-store" in response.headers["Cache-Control"]
+        receipt_id = response.headers[QUERY_ID_HEADER]
+        assert receipt_id == response.json()["query_id"]
+        metadata = client.get(path + "/me/queries/" + receipt_id, headers=alice_headers)
+        assert metadata.status_code == 200
+        assert metadata.json()["source"] == "knowledge_console"
+        assert metadata.json()["reads"] == [{"service": "knowledge", "status": 200}] * 2
+        assert "Purchase" not in metadata.text and "KB_ALICE" not in metadata.text
         assert [row["base"]["id"] for row in response.json()["results"]] == search["bases"]
         assert response.json()["results"][0]["chunks"][0] == {
             "content": "alice policy", "title": "Purchasing handbook", "truncated": False,

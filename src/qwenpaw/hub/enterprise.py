@@ -942,14 +942,6 @@ def enterprise_router(
     ):
         return await access.search(session, body)
 
-    @router.post("/api/hub/enterprise/knowledge/excerpts")
-    async def knowledge_excerpts(
-        body: KnowledgeExcerptQuery, response: Response,
-        session: HubSession = Depends(require_session),
-    ):
-        response.headers["Cache-Control"] = "private, no-store"
-        return await access.search_excerpts(session, body)
-
     @router.post("/api/hub/enterprise/knowledge/plan")
     async def knowledge_plan(
         body: KnowledgeExcerptQuery, response: Response,

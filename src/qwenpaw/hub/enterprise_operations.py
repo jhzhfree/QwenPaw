@@ -4,18 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from contextlib import aclosing
 from typing import Annotated
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Response
 from starlette.concurrency import run_in_threadpool
 
-from ..enterprise_chat import QUERY_ID_PATTERN, QUERY_PHASES
+from ..enterprise_chat import QUERY_ID_HEADER, QUERY_ID_PATTERN, QUERY_PHASES
 
 from .ad_auth import ActiveDirectory, DirectoryUnavailable
 from .auth import HubSession, HubUser
 from .database import utc_now
-from .enterprise import EnterpriseAccess
+from .enterprise import EnterpriseAccess, KnowledgeExcerptQuery
 from .operations import HubOperationsStore
 
 _logger = logging.getLogger(__name__)
@@ -117,13 +119,13 @@ def employee_enterprise_router(
     operations: HubOperationsStore,
     require_session,
 ) -> APIRouter:
-    router = APIRouter(prefix="/api/hub/enterprise/me")
+    router = APIRouter(prefix="/api/hub/enterprise")
     check_slots = asyncio.Semaphore(4)
 
     def private_response(response: Response) -> None:
         response.headers["Cache-Control"] = "private, no-store"
 
-    @router.post("/check", dependencies=[Depends(private_response)])
+    @router.post("/me/check", dependencies=[Depends(private_response)])
     async def my_check(session: HubSession = Depends(require_session)) -> dict:
         if check_slots.locked():
             raise HTTPException(
@@ -132,7 +134,7 @@ def employee_enterprise_router(
         async with check_slots:
             return await check_employee_access(access, session)
 
-    @router.get("/queries", dependencies=[Depends(private_response)])
+    @router.get("/me/queries", dependencies=[Depends(private_response)])
     async def my_queries(
         session: HubSession = Depends(require_session),
     ) -> dict:
@@ -143,7 +145,7 @@ def employee_enterprise_router(
         return {"items": items}
 
     @router.get(
-        "/queries/{query_id}", dependencies=[Depends(private_response)]
+        "/me/queries/{query_id}", dependencies=[Depends(private_response)]
     )
     async def my_query(
         query_id: Annotated[str, Path(pattern=QUERY_ID_PATTERN)],
@@ -158,6 +160,42 @@ def employee_enterprise_router(
             raise HTTPException(404, "Query receipt not found")
         return receipt
 
+    @router.post("/knowledge/excerpts", dependencies=[Depends(private_response)])
+    async def knowledge_excerpts(
+        body: KnowledgeExcerptQuery,
+        response: Response,
+        session: HubSession = Depends(require_session),
+    ) -> dict:
+        if access is None or access.knowledge is None:
+            raise HTTPException(404, "AKB is not configured")
+        query_id = uuid4().hex
+        response.headers[QUERY_ID_HEADER] = query_id
+        started = time.monotonic()
+        status = 500
+        try:
+            report = await access.search_excerpts(session, body)
+            status = 200
+            reads = [200] * len(report["results"])
+            reads.extend(item["status"] for item in report["failures"])
+            for read_status in reads:
+                await audit_enterprise_query(
+                    operations, session.user, query_id, read_status, service="knowledge",
+                )
+            return {**report, "query_id": query_id}
+        except HTTPException as error:
+            status = error.status_code
+            error.headers = {
+                **(error.headers or {}),
+                QUERY_ID_HEADER: query_id,
+                "Cache-Control": "private, no-store",
+            }
+            raise
+        finally:
+            await audit_enterprise_query(
+                operations, session.user, query_id, status, source="knowledge_console",
+                duration_ms=round((time.monotonic() - started) * 1000),
+            )
+
     return router
 
 
@@ -170,6 +208,7 @@ async def audit_enterprise_query(
     service: str | None = None,
     phase: str | None = None,
     duration_ms: int | None = None,
+    source: str | None = None,
 ) -> None:
     """Correlate operations without recording input, output or exceptions."""
     detail: dict = {"status": status}
@@ -179,6 +218,8 @@ async def audit_enterprise_query(
         detail["phase"] = phase
     if duration_ms is not None:
         detail["duration_ms"] = duration_ms
+    if source == "knowledge_console":
+        detail["source"] = source
     try:
         await run_in_threadpool(
             operations.record,

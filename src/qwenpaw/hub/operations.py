@@ -252,7 +252,8 @@ class HubOperationsStore:
 
     @staticmethod
     def _enterprise_query_summary(row: sqlite3.Row) -> dict:
-        status = json.loads(row["detail_json"]).get("status")
+        detail = json.loads(row["detail_json"])
+        status = detail.get("status")
         return {
             "query_id": row["resource_id"],
             "created_at": row["created_at"],
@@ -261,6 +262,7 @@ class HubOperationsStore:
                 if type(status) is int and 100 <= status <= 599
                 else None
             ),
+            **({"source": "knowledge_console"} if detail.get("source") == "knowledge_console" else {}),
         }
 
     @staticmethod
