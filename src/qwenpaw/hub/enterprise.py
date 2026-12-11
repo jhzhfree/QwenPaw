@@ -900,6 +900,32 @@ def enterprise_router(
         response.headers["Cache-Control"] = "private, no-store"
         return await access.bases(session)
 
+    @router.get("/api/hub/enterprise/knowledge/catalog")
+    async def knowledge_catalog(
+        response: Response,
+        q: Annotated[str, Query(max_length=100)] = "",
+        offset: Annotated[int, Query(ge=0)] = 0,
+        limit: Annotated[int, Query(ge=1, le=50)] = 20,
+        session: HubSession = Depends(require_session),
+    ) -> dict:
+        query = q.strip().casefold()
+        visible = await access.bases(session)
+        matches = [
+            entry for entry in visible
+            if not query or any(
+                query in entry[field].casefold() for field in ("id", "name", "description")
+            )
+        ]
+        matches.sort(key=lambda entry: (entry["name"].casefold(), entry["id"]))
+        items = matches[offset:offset + limit]
+        next_offset = offset + len(items)
+        response.headers["Cache-Control"] = "private, no-store"
+        return {
+            "items": items,
+            "total": len(matches),
+            "next_offset": next_offset if next_offset < len(matches) else None,
+        }
+
     @router.post("/api/hub/enterprise/knowledge/search")
     async def knowledge_search(
         body: KnowledgeQuery, session: HubSession = Depends(require_session)

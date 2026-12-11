@@ -2816,6 +2816,17 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         plan = path + "/knowledge/plan"
         before = list(searched_libraries)
         extra_libraries.extend(["KB_EXTRA1", "KB_EXTRA2", "KB_EXTRA3"])
+        catalog = path + "/knowledge/catalog"
+        filtered = client.get(catalog, headers=alice_headers, params={"q": " EXTRA ", "limit": 2})
+        assert "no-store" in filtered.headers["Cache-Control"]
+        assert filtered.json()["total"] == 3 and filtered.json()["next_offset"] == 2
+        next_page = client.get(catalog, headers=alice_headers,
+                               params={"q": "extra", "limit": 2, "offset": 2}).json()
+        assert [item["id"] for item in next_page["items"]] == ["KB_EXTRA3"]
+        assert next_page["next_offset"] is None
+        assert client.get(catalog, headers=alice_headers, params={"q": "kb_bob"}).json() == {
+            "items": [], "total": 0, "next_offset": None,
+        }
         planned = client.post(plan, headers=alice_headers, json={"question": "Handbook"})
         assert planned.status_code == 200 and "no-store" in planned.headers["Cache-Control"]
         assert planned.json()["mode"] == "automatic" and planned.json()["omitted"] == 1
