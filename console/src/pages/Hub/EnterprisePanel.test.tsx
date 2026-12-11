@@ -868,6 +868,7 @@ it("opens an owned OA application and follows related records outside the loaded
   });
   vi.mocked(hubApi.enterpriseDecisionStatus).mockResolvedValue({
     state: "PENDING",
+    expires_at: "2026-12-11T08:30:00Z",
   });
 
   render(<EnterprisePanel revision={0} />);
@@ -880,6 +881,7 @@ it("opens an owned OA application and follows related records outside the loaded
   fireEvent.click(
     screen.getByRole("button", { name: "hub.enterprise.openByRequestKey" }),
   );
+  await screen.findByText("hub.enterprise.oaApprovalDeadline");
   const follow = await screen.findByRole("button", {
     name: "hub.enterprise.oaLinkedReapplication " + childKey,
   });

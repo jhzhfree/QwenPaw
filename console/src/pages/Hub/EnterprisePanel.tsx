@@ -358,6 +358,8 @@ function OAApplicationResult({
   const { t } = useTranslation();
   if (!data) return null;
   const outcome = oaReceiptOutcome(data);
+  const expiry =
+    typeof data.expires_at === "string" ? new Date(data.expires_at) : undefined;
   return (
     <>
       {outcome === "APPLIED" && (
@@ -368,6 +370,20 @@ function OAApplicationResult({
       )}
       {data.state === "STALE" && (
         <Alert type="warning" message={t("hub.enterprise.oaApprovalStale")} />
+      )}
+      {expiry &&
+        Number.isFinite(expiry.getTime()) &&
+        (data.state === "PENDING" ||
+          data.state === "APPROVED" ||
+          data.state === "EXPIRED") && (
+          <Typography.Text>
+            {t("hub.enterprise.oaApprovalDeadline", {
+              date: expiry.toLocaleString(),
+            })}
+          </Typography.Text>
+        )}
+      {data.state === "EXPIRED" && (
+        <Alert type="warning" message={t("hub.enterprise.oaApprovalExpired")} />
       )}
       {data.state === "UNKNOWN" && (
         <Alert
@@ -655,12 +671,19 @@ function OARequestHistory({
           onChange={setFilter}
           options={[
             { value: "all", label: t("hub.enterprise.allRequests") },
-            ...(["APPROVED", "PENDING", "SUCCEEDED", "WITHDRAWN"] as const).map(
-              (state) => ({
-                value: state,
-                label: t(`hub.enterprise.oaStates.${state}`),
-              }),
-            ),
+            ...(
+              [
+                "APPROVED",
+                "PENDING",
+                "SUCCEEDED",
+                "WITHDRAWN",
+                "EXPIRED",
+                "REJECTED",
+              ] as const
+            ).map((state) => ({
+              value: state,
+              label: t(`hub.enterprise.oaStates.${state}`),
+            })),
           ]}
         />
       )}
