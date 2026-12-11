@@ -468,12 +468,15 @@ export const hubApi = {
     request<Record<string, unknown>>(
       `/hub/enterprise/oa/requests/${encodeURIComponent(key)}`,
     ),
-  enterpriseOARequests: (before?: string) =>
-    request<{ items: HubOARequest[]; next_cursor: string | null }>(
-      `/hub/enterprise/oa/requests${
-        before ? `?before=${encodeURIComponent(before)}` : ""
-      }`,
-    ),
+  enterpriseOARequests: (before?: string, orderId?: string) => {
+    const params = new URLSearchParams();
+    if (before) params.set("before", before);
+    if (orderId) params.set("order_id", orderId);
+    const query = params.toString();
+    return request<{ items: HubOARequest[]; next_cursor: string | null }>(
+      `/hub/enterprise/oa/requests${query ? `?${query}` : ""}`,
+    );
+  },
   enterpriseOARequestStatuses: (keys: string[]) =>
     request<{ items: { request_key: string; state: HubOARequestState }[] }>(
       "/hub/enterprise/oa/requests/statuses",

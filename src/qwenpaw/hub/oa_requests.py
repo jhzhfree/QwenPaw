@@ -109,26 +109,32 @@ class OARequestStore:
             ).fetchall()
         return {row["request_key"]: row["order_id"] for row in rows}
 
-    def list(self, owner: str, before: str | None, limit: int) -> dict:
+    def list(
+        self, owner: str, before: str | None, limit: int, order_id: str | None = None
+    ) -> dict:
+        order_filter = "AND order_id=?" if order_id is not None else ""
+        order_args = (order_id,) if order_id is not None else ()
         with connect_hub_database(self.database) as db:
             rows = db.execute(
-                """
+                f"""
                 SELECT request_key, order_id, action, expected_version, created_at
                 FROM hub_oa_requests
-                WHERE owner_user_id=? AND service_scope=?
+                WHERE owner_user_id=? AND service_scope=? {order_filter}
                 AND (? IS NULL OR sequence < (
                     SELECT sequence FROM hub_oa_requests
-                    WHERE owner_user_id=? AND service_scope=? AND request_key=?
+                    WHERE owner_user_id=? AND service_scope=? AND request_key=? {order_filter}
                 ))
                 ORDER BY sequence DESC LIMIT ?
                 """,
                 (
                     owner,
                     self.service_scope,
+                    *order_args,
                     before,
                     owner,
                     self.service_scope,
                     before,
+                    *order_args,
                     limit + 1,
                 ),
             ).fetchall()

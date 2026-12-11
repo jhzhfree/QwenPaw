@@ -3433,3 +3433,26 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
         assert recovered.get(missed_detail, headers=alice).json()["reconciliation_requested_at"] == requested.json()["reconciliation_requested_at"]
         assert recovered.post(missed_detail + "/resume", headers=alice).status_code == 409
         assert executed == [request_key, missed_key]
+
+        other_key = str(uuid.uuid4())
+        other_order = {**command, "order_id": "OA-99", "request_key": other_key}
+        assert recovered.post(collection, headers=alice, json=other_order).status_code == 200
+        reads_before = list(reads)
+        query = {"order_id": "OA-42", "limit": 1}
+        filtered = recovered.get(collection, headers=alice, params=query).json()
+        assert [row["request_key"] for row in filtered["items"]] == [candidate_key]
+        assert filtered["next_cursor"] == candidate_key
+        next_page = recovered.get(
+            collection, headers=alice, params={**query, "before": candidate_key}
+        ).json()
+        assert [row["request_key"] for row in next_page["items"]] == [missed_key]
+        assert recovered.get(
+            collection, headers=alice, params={**query, "before": other_key}
+        ).json() == {"items": [], "next_cursor": None}
+        assert recovered.get(collection, headers=bob, params=query).json() == {
+            "items": [], "next_cursor": None,
+        }
+        assert recovered.get(
+            collection, headers=alice, params={"order_id": "OA/%"}
+        ).status_code == 422
+        assert reads == reads_before

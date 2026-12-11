@@ -490,6 +490,8 @@ function OARequestHistory({
   const [items, setItems] = useState<HubOARequest[]>([]);
   const [states, setStates] = useState<Record<string, HubOARequestState>>({});
   const [filter, setFilter] = useState<HubOARequestState | "all">("all");
+  const [orderInput, setOrderInput] = useState("");
+  const [orderQuery, setOrderQuery] = useState("");
   const [loading, setLoading] = useState(true);
   const [cursor, setCursor] = useState<string | null>(null);
   const [listError, setListError] = useState("");
@@ -505,7 +507,7 @@ function OARequestHistory({
     setStates({});
     void (async () => {
       try {
-        const page = await hubApi.enterpriseOARequests();
+        const page = await hubApi.enterpriseOARequests(undefined, orderQuery);
         if (!current) return;
         setItems(page.items);
         setCursor(page.next_cursor);
@@ -526,7 +528,19 @@ function OARequestHistory({
     return () => {
       current = false;
     };
-  }, [refresh]);
+  }, [refresh, orderQuery]);
+
+  function searchOrder(value: string) {
+    setOrderInput(value);
+    setOrderQuery(value);
+    setItems([]);
+    setCursor(null);
+    setFilter("all");
+    setSelection(undefined);
+    setStatus(undefined);
+    setResult(undefined);
+    setRefresh((current) => current + 1);
+  }
 
   function inspect(request: HubOARequest) {
     setSelection(request);
@@ -581,6 +595,29 @@ function OARequestHistory({
     >
       {listError && <Alert type="error" message={listError} />}
       {error && <Alert type="error" message={error} />}
+      <Form onFinish={() => searchOrder(orderInput.trim())}>
+        <Space wrap>
+          <Input
+            aria-label={t("hub.enterprise.requestOrderFilter")}
+            placeholder={t("hub.enterprise.orderId")}
+            value={orderInput}
+            maxLength={64}
+            disabled={busy || loading}
+            onChange={(event) => setOrderInput(event.target.value)}
+          />
+          <Button
+            htmlType="submit"
+            disabled={busy || loading || !orderInput.trim()}
+          >
+            {t("hub.enterprise.requestOrderFilter")}
+          </Button>
+          {orderQuery && (
+            <Button disabled={busy || loading} onClick={() => searchOrder("")}>
+              {t("hub.enterprise.clearRequestOrderFilter")}
+            </Button>
+          )}
+        </Space>
+      </Form>
       {items.length > 0 && (
         <Select<HubOARequestState | "all">
           aria-label={t("hub.enterprise.filterRequests")}
@@ -605,6 +642,8 @@ function OARequestHistory({
           emptyText: t(
             items.length
               ? "hub.enterprise.noFilteredRequests"
+              : orderQuery
+              ? "hub.enterprise.noRequestsForOrder"
               : "hub.enterprise.noRequests",
           ),
         }}
@@ -656,7 +695,10 @@ function OARequestHistory({
           disabled={busy || loading}
           onClick={() =>
             void run(async () => {
-              const page = await hubApi.enterpriseOARequests(cursor);
+              const page = await hubApi.enterpriseOARequests(
+                cursor,
+                orderQuery,
+              );
               setItems((previous) => [
                 ...previous,
                 ...page.items.filter(

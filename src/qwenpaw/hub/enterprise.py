@@ -806,12 +806,14 @@ def enterprise_router(
     def requests(
         before: UUID4 | None = None,
         limit: int = Query(default=20, ge=1, le=50),
+        order_id: OrderId | None = None,
         session: HubSession = Depends(require_session),
     ):
         return request_store().list(
             session.user.user_id,
             str(before) if before else None,
             limit,
+            order_id,
         )
 
     @router.post("/api/hub/enterprise/oa/requests")

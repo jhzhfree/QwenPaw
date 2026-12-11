@@ -461,6 +461,8 @@ CREATE INDEX IF NOT EXISTS idx_extensions_namespace
 ON hub_resource_extensions(namespace, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_oa_requests_owner
 ON hub_oa_requests(owner_user_id, service_scope, sequence DESC);
+CREATE INDEX IF NOT EXISTS idx_oa_requests_order
+ON hub_oa_requests(owner_user_id, service_scope, order_id, sequence DESC);
 """
 
 _REQUIRED_COLUMNS = {

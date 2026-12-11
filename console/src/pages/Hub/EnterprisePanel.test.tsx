@@ -552,6 +552,57 @@ it("requests reconciliation for an uncertain outcome and confirms it after a los
   expect(screen.queryByText("Lost reconciliation response")).toBeNull();
 });
 
+it("searches the full request history by work order and paginates inside that search", async () => {
+  vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({
+    knowledge: false,
+    jira: false,
+    oa: true,
+    client_id: "qwenpaw-fixture",
+    issuer: "https://hub.example.test/identity",
+  });
+  const first = {
+    request_key: "search-first",
+    order_id: "OA-OLD",
+    action: "RETURN",
+    expected_version: 1,
+    created_at: "2026-12-11T08:31:00Z",
+  } as const;
+  const unrelated = { ...first, request_key: "search-new", order_id: "OA-NEW" };
+  const second = { ...first, request_key: "search-second" };
+  const list = vi.mocked(hubApi.enterpriseOARequests);
+  list.mockClear().mockImplementation(async (before, order) => ({
+    items: order ? (before ? [second] : [first]) : [unrelated],
+    next_cursor: order && !before ? first.request_key : null,
+  }));
+  vi.mocked(hubApi.enterpriseOARequestStatuses).mockImplementation(
+    async (keys) => ({
+      items: keys.map((request_key) => ({ request_key, state: "PENDING" })),
+    }),
+  );
+  render(<EnterprisePanel revision={0} />);
+  await screen.findByText("OA-NEW");
+  fireEvent.change(
+    screen.getByRole("textbox", { name: "hub.enterprise.requestOrderFilter" }),
+    { target: { value: "  OA-OLD  " } },
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.enterprise.requestOrderFilter" }),
+  );
+  await screen.findByText("OA-OLD");
+  expect(screen.queryByText("OA-NEW")).toBeNull();
+  const more = screen.getByRole("button", {
+    name: "hub.enterprise.moreRequests",
+  });
+  await waitFor(() => expect(more).toBeEnabled());
+  fireEvent.click(more);
+  await waitFor(() => expect(screen.getAllByText("OA-OLD")).toHaveLength(2));
+  expect(list.mock.calls).toEqual([
+    [undefined, ""],
+    [undefined, "OA-OLD"],
+    [first.request_key, "OA-OLD"],
+  ]);
+});
+
 it("filters a batch to approved work and leaves failed status checks visible in the full list", async () => {
   vi.mocked(hubApi.enterpriseResumeOARequest).mockClear();
   vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({
