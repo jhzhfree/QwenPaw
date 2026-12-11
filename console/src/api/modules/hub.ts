@@ -28,6 +28,14 @@ export interface HubKnowledgeBase {
   description: string;
 }
 
+export interface HubKnowledgePreset {
+  preset_id: string;
+  name: string;
+  bases: string[];
+  top_k: number;
+  is_default: boolean;
+}
+
 export interface HubKnowledgePlan {
   selected: HubKnowledgeBase[];
   omitted: number;
@@ -486,6 +494,41 @@ export const hubApi = {
     ),
   enterpriseKnowledgeBases: () =>
     request<HubKnowledgeBase[]>("/hub/enterprise/knowledge/bases"),
+  knowledgePresets: () =>
+    request<{ items: HubKnowledgePreset[] }>(
+      "/hub/enterprise/knowledge/presets",
+    ),
+  createKnowledgePreset: (name: string, bases: string[], topK: number) =>
+    request<HubKnowledgePreset>("/hub/enterprise/knowledge/presets", {
+      method: "POST",
+      body: JSON.stringify({ name, bases, top_k: topK }),
+    }),
+  applyKnowledgePreset: (id: string) =>
+    request<HubKnowledgePreset & { libraries: HubKnowledgeBase[] }>(
+      `/hub/enterprise/knowledge/presets/${encodeURIComponent(id)}/apply`,
+      { method: "POST" },
+    ),
+  renameKnowledgePreset: (id: string, name: string) =>
+    request<HubKnowledgePreset>(
+      `/hub/enterprise/knowledge/presets/${encodeURIComponent(id)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ name }),
+      },
+    ),
+  setDefaultKnowledgePreset: (id: string, enabled: boolean) =>
+    request<HubKnowledgePreset>(
+      `/hub/enterprise/knowledge/presets/${encodeURIComponent(id)}/default`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ enabled }),
+      },
+    ),
+  removeKnowledgePreset: (id: string) =>
+    request<void>(
+      `/hub/enterprise/knowledge/presets/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    ),
   enterpriseKnowledgeCatalog: (query: string, offset = 0) =>
     request<{
       items: HubKnowledgeBase[];

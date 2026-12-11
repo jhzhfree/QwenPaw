@@ -32,6 +32,7 @@ import {
   type HubKnowledgeBase,
   type HubKnowledgeExcerpts,
   type HubKnowledgePlan,
+  type HubKnowledgePreset,
   type HubJiraPage,
   type HubJiraIssue,
   type HubJiraWindow,
@@ -159,6 +160,11 @@ function Knowledge() {
   const [query, setQuery] = useState("");
   const [baseIds, setBaseIds] = useState<string[]>([]);
   const [topK, setTopK] = useState(5);
+  const [presets, setPresets] = useState<HubKnowledgePreset[]>([]);
+  const [presetId, setPresetId] = useState<string>();
+  const [presetName, setPresetName] = useState("");
+  const activePreset = presets.find((item) => item.preset_id === presetId);
+  const defaultPreset = presets.find((item) => item.is_default);
   const scope = result ?? plan;
   const selector = baseIds.length ? baseIds : undefined;
   const failures =
@@ -217,8 +223,146 @@ function Knowledge() {
     });
   }
 
+  async function refreshPresets() {
+    setPresets((await hubApi.knowledgePresets()).items);
+  }
+
+  function applyPreset(id: string) {
+    void run(async () => {
+      clearResults();
+      const preset = await hubApi.applyKnowledgePreset(id);
+      setChosen(preset.libraries);
+      setBaseIds(preset.bases);
+      setTopK(preset.top_k);
+      setPresetId(id);
+      setPresetName(preset.name);
+    });
+  }
+
   return (
     <Space direction="vertical" style={{ width: "100%" }}>
+      <Card size="small" title={t("hub.enterprise.knowledgePresets")}>
+        <Space direction="vertical" style={{ width: "100%" }}>
+          <Space wrap>
+            <Button disabled={busy} onClick={() => void run(refreshPresets)}>
+              {t("hub.enterprise.loadPresets")}
+            </Button>
+            <Select
+              aria-label={t("hub.enterprise.knowledgePresets")}
+              value={presetId}
+              disabled={busy}
+              style={{ minWidth: 170 }}
+              options={presets.map((item) => ({
+                value: item.preset_id,
+                label: item.is_default
+                  ? t("hub.enterprise.defaultPresetName", { name: item.name })
+                  : item.name,
+              }))}
+              onChange={(id) => {
+                setPresetId(id);
+                setPresetName(
+                  presets.find((item) => item.preset_id === id)?.name ?? "",
+                );
+              }}
+            />
+            {activePreset && (
+              <Button
+                disabled={busy}
+                onClick={() => applyPreset(activePreset.preset_id)}
+              >
+                {t("hub.enterprise.applyPreset")}
+              </Button>
+            )}
+            {defaultPreset && (
+              <Button
+                disabled={busy}
+                onClick={() => applyPreset(defaultPreset.preset_id)}
+              >
+                {t("hub.enterprise.applyDefaultPreset")}
+              </Button>
+            )}
+          </Space>
+          <Space wrap>
+            <Input
+              aria-label={t("hub.enterprise.presetName")}
+              placeholder={t("hub.enterprise.presetName")}
+              value={presetName}
+              maxLength={80}
+              disabled={busy}
+              onChange={(event) => setPresetName(event.target.value)}
+            />
+            <Button
+              disabled={busy || !presetName.trim()}
+              onClick={() =>
+                void run(async () => {
+                  const saved = await hubApi.createKnowledgePreset(
+                    presetName.trim(),
+                    baseIds,
+                    topK,
+                  );
+                  setPresetId(saved.preset_id);
+                  await refreshPresets();
+                })
+              }
+            >
+              {t("hub.enterprise.savePreset")}
+            </Button>
+            {activePreset && (
+              <>
+                <Button
+                  disabled={busy || !presetName.trim()}
+                  onClick={() =>
+                    void run(async () => {
+                      await hubApi.renameKnowledgePreset(
+                        activePreset.preset_id,
+                        presetName.trim(),
+                      );
+                      await refreshPresets();
+                    })
+                  }
+                >
+                  {t("hub.enterprise.renamePreset")}
+                </Button>
+                <Button
+                  disabled={busy}
+                  onClick={() =>
+                    void run(async () => {
+                      await hubApi.setDefaultKnowledgePreset(
+                        activePreset.preset_id,
+                        !activePreset.is_default,
+                      );
+                      await refreshPresets();
+                    })
+                  }
+                >
+                  {t(
+                    activePreset.is_default
+                      ? "hub.enterprise.clearDefaultPreset"
+                      : "hub.enterprise.setDefaultPreset",
+                  )}
+                </Button>
+                <Popconfirm
+                  title={t("hub.enterprise.removePreset")}
+                  onConfirm={() =>
+                    run(async () => {
+                      await hubApi.removeKnowledgePreset(
+                        activePreset.preset_id,
+                      );
+                      setPresetId(undefined);
+                      setPresetName("");
+                      await refreshPresets();
+                    })
+                  }
+                >
+                  <Button danger disabled={busy}>
+                    {t("hub.enterprise.removePreset")}
+                  </Button>
+                </Popconfirm>
+              </>
+            )}
+          </Space>
+        </Space>
+      </Card>
       <form
         onSubmit={(event) => {
           event.preventDefault();
