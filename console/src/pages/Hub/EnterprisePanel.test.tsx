@@ -758,3 +758,78 @@ it("explains OA conflicts and prepares a fresh request only after a live eligibl
   });
   expect(fresh.request_key).not.toBe(requestKey);
 }, 20000);
+
+it("links a new OA application to the reconciliation result and refreshed order", async () => {
+  const requestKey = "33333333-3333-4333-8333-333333333333";
+  const orderId = "OA-1003";
+  vi.mocked(hubApi.enterpriseCreateOARequest).mockClear();
+  vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({
+    knowledge: false,
+    jira: false,
+    oa: true,
+    oa_submit_only_enabled: true,
+    client_id: "qwenpaw-fixture",
+    issuer: "https://hub.example.test/identity",
+  });
+  vi.mocked(hubApi.enterpriseOARequests).mockResolvedValue({
+    items: [
+      {
+        request_key: requestKey,
+        order_id: orderId,
+        action: "RETURN",
+        expected_version: 3,
+        created_at: "2026-12-10T08:31:00Z",
+      },
+    ],
+    next_cursor: null,
+  });
+  vi.mocked(hubApi.enterpriseOARequestStatuses).mockResolvedValue({
+    items: [{ request_key: requestKey, state: "RECONCILED" }],
+  });
+  vi.mocked(hubApi.enterpriseDecisionStatus).mockResolvedValue({
+    state: "RECONCILED",
+    reconciliation: "NOT_APPLIED",
+  });
+  vi.mocked(hubApi.enterpriseWorkOrder).mockResolvedValue({
+    asset_id: orderId,
+    status: "PENDING",
+    version: 6,
+  });
+  vi.mocked(hubApi.enterpriseCreateOARequest).mockResolvedValue({
+    state: "PENDING",
+  });
+
+  render(<EnterprisePanel revision={0} />);
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "hub.enterprise.inspectOrder",
+    }),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "hub.enterprise.oaPrepareReconciledReapplication",
+    }),
+  );
+  const version = screen.getByLabelText("hub.enterprise.version");
+  await waitFor(() => expect(version).toHaveValue("6"));
+  expect(version).toBeDisabled();
+  expect(screen.getByLabelText("hub.enterprise.orderId")).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("hub.enterprise.comment"), {
+    target: { value: "Rechecked the work order" },
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.enterprise.submit" }),
+  );
+  await waitFor(() =>
+    expect(hubApi.enterpriseCreateOARequest).toHaveBeenCalledOnce(),
+  );
+  const fresh = vi.mocked(hubApi.enterpriseCreateOARequest).mock.calls[0][0];
+  expect(fresh).toMatchObject({
+    order_id: orderId,
+    action: "RETURN",
+    expected_version: 6,
+    comment: "Rechecked the work order",
+    retry_of: requestKey,
+  });
+  expect(fresh.request_key).not.toBe(requestKey);
+}, 20000);

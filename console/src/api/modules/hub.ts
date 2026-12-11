@@ -18,6 +18,8 @@ export interface HubOARequest {
   action: "COMPLETE" | "RETURN";
   expected_version: number;
   created_at: string;
+  retry_of?: string;
+  successor_key?: string;
 }
 
 export type HubOARequestState =
@@ -486,7 +488,7 @@ export const hubApi = {
     body: Pick<
       HubOARequest,
       "order_id" | "action" | "expected_version" | "request_key"
-    > & { comment: string },
+    > & { comment: string; retry_of?: string },
   ) =>
     request<Record<string, unknown>>("/hub/enterprise/oa/requests", {
       method: "POST",

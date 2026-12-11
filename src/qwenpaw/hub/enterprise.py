@@ -126,6 +126,7 @@ class Decision(BaseModel):
 
 class OARequest(Decision):
     order_id: OrderId
+    retry_of: UUID4 | None = None
 
 
 class OATimelineEvent(BaseModel):
@@ -823,11 +824,14 @@ def enterprise_router(
     ):
         arguments = {
             "asset_id": body.order_id,
-            **body.model_dump(mode="json", exclude={"order_id"}),
+            **body.model_dump(mode="json", exclude={"order_id", "retry_of"}),
         }
+        retry_of = str(body.retry_of) if body.retry_of else None
+        if retry_of is not None:
+            await check_reapplication(body, session, retry_of)
         try:
             inserted = await run_in_threadpool(
-                request_store().save, session.user.user_id, arguments
+                request_store().save, session.user.user_id, arguments, retry_of
             )
         except OARequestConflict as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
@@ -840,6 +844,44 @@ def enterprise_router(
         return await access.tool(
             session, "oa", "process_oa_work_order", arguments
         )
+
+    async def check_reapplication(
+        body: OARequest, session: HubSession, retry_of: str
+    ) -> None:
+        if not access.settings.oa_submit_only_enabled:
+            raise HTTPException(404, "Linked OA reapplication is not enabled")
+        new_key = str(body.request_key)
+        if new_key == retry_of:
+            raise HTTPException(409, "A new request key is required")
+        prior = await stored_oa_arguments(retry_of, session)
+        if prior["asset_id"] != body.order_id or prior["action"] != body.action:
+            raise HTTPException(409, "Original work order and action must match")
+        successor = await run_in_threadpool(
+            request_store().successor, session.user.user_id, retry_of
+        )
+        if successor == new_key:
+            return
+        if successor is not None:
+            raise HTTPException(
+                409, "OA request already has a linked reapplication"
+            )
+        status = await oa_status(retry_of, session)
+        if (
+            not _matching_oa_status(status, body.order_id)
+            or status.get("state") != "RECONCILED"
+            or status.get("reconciliation") != "NOT_APPLIED"
+        ):
+            raise HTTPException(
+                409, "Original OA execution has not been ruled out"
+            )
+        current = await work_order(body.order_id, session)
+        if (
+            current.get("asset_id") != body.order_id
+            or current.get("status") != "PENDING"
+            or type(current.get("version")) is not int
+            or current["version"] != body.expected_version
+        ):
+            raise HTTPException(409, "Refresh the OA work order before reapplying")
 
     @router.get("/api/hub/enterprise/oa/requests/{request_key}")
     async def status(

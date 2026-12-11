@@ -42,7 +42,9 @@ class OARequestStore:
             raise OARequestDataError("OA request data unavailable") from error
         raise OARequestDataError("OA request data unavailable")
 
-    def save(self, owner: str, arguments: dict[str, Any]) -> bool:
+    def save(
+        self, owner: str, arguments: dict[str, Any], retry_of: str | None = None
+    ) -> bool:
         identity = self._identity(owner, arguments["request_key"])
         ciphertext = self.cipher.encrypt(
             json.dumps(
@@ -54,10 +56,10 @@ class OARequestStore:
                 """
                 INSERT INTO hub_oa_requests(
                     owner_user_id, service_scope, request_key, order_id,
-                    action, expected_version, encrypted_payload, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT (owner_user_id, service_scope, request_key)
-                DO NOTHING
+                    action, expected_version, encrypted_payload, created_at,
+                    retry_of
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT DO NOTHING
                 """,
                 (
                     *identity,
@@ -66,20 +68,36 @@ class OARequestStore:
                     arguments["expected_version"],
                     ciphertext,
                     utc_now(),
+                    retry_of,
                 ),
             )
             if inserted.rowcount:
                 return True
             row = db.execute(
                 """
-                SELECT encrypted_payload FROM hub_oa_requests
+                SELECT encrypted_payload, retry_of FROM hub_oa_requests
                 WHERE owner_user_id=? AND service_scope=? AND request_key=?
                 """,
                 identity,
             ).fetchone()
-            if self._open(identity, row["encrypted_payload"]) != arguments:
+            if row is None:
+                raise OARequestConflict(
+                    "OA request already has a linked reapplication"
+                )
+            if row["retry_of"] != retry_of or self._open(
+                identity, row["encrypted_payload"]
+            ) != arguments:
                 raise OARequestConflict("OA request key already in use")
             return False
+
+    def successor(self, owner: str, key: str) -> str | None:
+        with connect_hub_database(self.database) as db:
+            row = db.execute(
+                "SELECT request_key FROM hub_oa_requests "
+                "WHERE owner_user_id=? AND service_scope=? AND retry_of=?",
+                self._identity(owner, key),
+            ).fetchone()
+        return row["request_key"] if row is not None else None
 
     def get(self, owner: str, key: str) -> dict | None:
         identity = self._identity(owner, key)
@@ -117,8 +135,13 @@ class OARequestStore:
         with connect_hub_database(self.database) as db:
             rows = db.execute(
                 f"""
-                SELECT request_key, order_id, action, expected_version, created_at
-                FROM hub_oa_requests
+                SELECT request_key, order_id, action, expected_version,
+                  created_at, retry_of,
+                  (SELECT successor.request_key FROM hub_oa_requests AS successor
+                   WHERE successor.owner_user_id=application.owner_user_id
+                     AND successor.service_scope=application.service_scope
+                     AND successor.retry_of=application.request_key) AS successor_key
+                FROM hub_oa_requests AS application
                 WHERE owner_user_id=? AND service_scope=? {order_filter}
                 AND (? IS NULL OR sequence < (
                     SELECT sequence FROM hub_oa_requests
@@ -138,7 +161,10 @@ class OARequestStore:
                     limit + 1,
                 ),
             ).fetchall()
-        items = [dict(row) for row in rows[:limit]]
+        items = [
+            {key: value for key, value in dict(row).items() if value is not None}
+            for row in rows[:limit]
+        ]
         return {
             "items": items,
             "next_cursor": items[-1]["request_key"]

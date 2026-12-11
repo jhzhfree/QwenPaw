@@ -78,6 +78,15 @@ def initialize_hub_database(database_path: Path) -> None:
             _migrate_usernames(connection)
         for index in _HUB_USER_INDEXES:
             connection.execute(index)
+        if "retry_of" not in _table_columns(connection, "hub_oa_requests"):
+            connection.execute(
+                "ALTER TABLE hub_oa_requests ADD COLUMN retry_of TEXT"
+            )
+        connection.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_oa_requests_retry "
+            "ON hub_oa_requests(owner_user_id, service_scope, retry_of) "
+            "WHERE retry_of IS NOT NULL"
+        )
         migrated = migrate_hub_settings(connection, utc_now())
         connection.execute(
             "INSERT OR IGNORE INTO hub_schema(key, value) VALUES (?, ?)",
@@ -436,6 +445,7 @@ CREATE TABLE IF NOT EXISTS hub_oa_requests (
     expected_version INTEGER NOT NULL,
     encrypted_payload BLOB NOT NULL,
     created_at TEXT NOT NULL,
+    retry_of TEXT,
     UNIQUE (owner_user_id, service_scope, request_key)
 );
 

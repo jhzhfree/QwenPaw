@@ -3032,6 +3032,7 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
     withdrawal_attempts = []
     reconciliation_requests = {}
     reconciliation_attempts = []
+    reconciliation_outcomes = {}
     timeline_reads = []
     timeline_events = [
         {
@@ -3064,6 +3065,8 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
             }
             if data["state"] == "SUCCEEDED":
                 data["receipt"] = receipt
+            if data["state"] == "RECONCILED":
+                data["reconciliation"] = reconciliation_outcomes[request_key]
             if request_key in reconciliation_requests:
                 data["reconciliation_requested_at"] = reconciliation_requests[request_key]
             if uri.startswith("emp://write-requests/timeline?key="):
@@ -3120,6 +3123,15 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
                 }}
             else:
                 result = {"isError": True, "structuredContent": {"code": "WRITE_RECONCILIATION_NOT_NEEDED"}}
+        elif (
+            call["method"] == "tools/call"
+            and call["params"]["name"] == "get_oa_work_order"
+        ):
+            result = {"structuredContent": {
+                "asset_id": call["params"]["arguments"]["asset_id"],
+                "status": "PENDING",
+                "version": 4,
+            }}
         else:
             args = call["params"]["arguments"]
             request_key = args["request_key"]
@@ -3279,6 +3291,10 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
             (request_key,),
         ).fetchone()
         assert command["comment"].encode() not in ciphertext
+        # Recreate the previous release's schema while retaining its data.
+        db.execute("DROP INDEX idx_oa_requests_retry")
+        db.execute("ALTER TABLE hub_oa_requests DROP COLUMN retry_of")
+        db.commit()
 
     with _client(tmp_path, enterprise_transport=transport) as restarted:
         assert (
@@ -3456,3 +3472,45 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
             collection, headers=alice, params={"order_id": "OA/%"}
         ).status_code == 422
         assert reads == reads_before
+
+        child_key = str(uuid.uuid4())
+        child = {
+            **command,
+            "request_key": child_key,
+            "retry_of": missed_key,
+            "expected_version": 4,
+            "comment": "New OA approval",
+        }
+        assert recovered.post(collection, headers=bob, json=child).status_code == 404
+        assert reads == reads_before
+        assert recovered.post(collection, headers=alice, json=child).status_code == 409
+        states[missed_key] = "RECONCILED"
+        reconciliation_outcomes[missed_key] = "APPLIED"
+        assert recovered.post(collection, headers=alice, json=child).status_code == 409
+        reconciliation_outcomes[missed_key] = "NOT_APPLIED"
+        for invalid_change in (
+            {"order_id": "OA-99"}, {"action": "RETURN"},
+            {"expected_version": 3}, {"request_key": missed_key},
+        ):
+            assert recovered.post(
+                collection, headers=alice, json={**child, **invalid_change}
+            ).status_code == 409
+
+        created = recovered.post(collection, headers=alice, json=child)
+        assert created.status_code == 200
+        assert created.json()["state"] == "PENDING"
+        assert "retry_of" not in payloads[child_key]
+        assert recovered.post(collection, headers=alice, json=child).json()["state"] == "PENDING"
+        for invalid_change in (
+            {"request_key": str(uuid.uuid4())}, {"comment": "Changed content"},
+        ):
+            assert recovered.post(
+                collection, headers=alice, json={**child, **invalid_change}
+            ).status_code == 409
+        linked = recovered.get(collection, headers=alice, params={"order_id": "OA-42"}).json()
+        rows = {row["request_key"]: row for row in linked["items"]}
+        assert rows[missed_key]["successor_key"] == child_key
+        assert rows[child_key]["retry_of"] == missed_key
+        assert "retry_of" not in rows[request_key]
+        assert recovered.post(f"{collection}/{child_key}/resume", headers=alice).status_code == 409
+        assert executed == [request_key, missed_key]

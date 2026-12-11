@@ -479,7 +479,7 @@ function OARequestHistory({
   canRequestReconciliation,
 }: {
   formBusy: boolean;
-  prepareNewRequest: (request: HubOARequest) => Promise<void>;
+  prepareNewRequest: (request: HubOARequest, linked?: boolean) => Promise<void>;
   canResubmit: boolean;
   canWithdraw: boolean;
   canViewTimeline: boolean;
@@ -723,6 +723,17 @@ function OARequestHistory({
         <Space direction="vertical" style={{ width: "100%" }}>
           <Typography.Text strong>{selection.order_id}</Typography.Text>
           <Typography.Text copyable>{selection.request_key}</Typography.Text>
+          {selection.retry_of && (
+            <Typography.Text copyable={{ text: selection.retry_of }}>
+              {t("hub.enterprise.oaOriginalRequest")} {selection.retry_of}
+            </Typography.Text>
+          )}
+          {selection.successor_key && (
+            <Typography.Text copyable={{ text: selection.successor_key }}>
+              {t("hub.enterprise.oaLinkedReapplication")}{" "}
+              {selection.successor_key}
+            </Typography.Text>
+          )}
           <OAApplicationResult
             data={details}
             canRequestReconciliation={canRequestReconciliation}
@@ -797,6 +808,19 @@ function OARequestHistory({
               {t("hub.enterprise.oaPrepareNewRequest")}
             </Button>
           )}
+          {canResubmit &&
+            !selection.successor_key &&
+            status?.state === "RECONCILED" &&
+            status.reconciliation === "NOT_APPLIED" && (
+              <Button
+                disabled={busy || formBusy}
+                onClick={() =>
+                  void run(() => prepareNewRequest(selection, true))
+                }
+              >
+                {t("hub.enterprise.oaPrepareReconciledReapplication")}
+              </Button>
+            )}
           {canWithdraw &&
             (status?.state === "PENDING" || status?.state === "APPROVED") && (
               <Popconfirm
@@ -880,6 +904,7 @@ function WorkOrders({
   const [form] = Form.useForm<DecisionValues>();
   const key = Form.useWatch("request_key", form);
   const [orderId, setOrderId] = useState("");
+  const [retryOf, setRetryOf] = useState<string>();
   const [result, setResult] = useState<Record<string, unknown>>();
   const [submission, setSubmission] = useState<Record<string, unknown>>();
   const [status, setStatus] = useState<Record<string, unknown>>();
@@ -889,7 +914,7 @@ function WorkOrders({
     undefined,
   );
 
-  async function prepareNewRequest(request: HubOARequest) {
+  async function prepareNewRequest(request: HubOARequest, linked = false) {
     setPreparing(true);
     try {
       const order = await hubApi.enterpriseWorkOrder(request.order_id);
@@ -905,6 +930,7 @@ function WorkOrders({
         throw new Error(t("hub.enterprise.oaOrderNoLongerActionable"));
       }
       setOrderId(request.order_id);
+      setRetryOf(linked ? request.request_key : undefined);
       setResult(order);
       setStatus(undefined);
       setSubmission(undefined);
@@ -927,7 +953,7 @@ function WorkOrders({
       setSubmission(undefined);
       const { request_key: legacyKey, ...parameters } = values;
       const id = orderId.trim();
-      if (legacyKey?.trim()) {
+      if (!retryOf && legacyKey?.trim()) {
         setSubmission(
           await hubApi.enterpriseDecision(id, {
             ...parameters,
@@ -940,6 +966,7 @@ function WorkOrders({
         order_id: id,
         ...parameters,
         comment: parameters.comment.trim(),
+        ...(retryOf ? { retry_of: retryOf } : {}),
       };
       const fingerprint = JSON.stringify(payload);
       if (attempt.current?.fingerprint !== fingerprint) {
@@ -980,6 +1007,7 @@ function WorkOrders({
           <Input
             id="enterprise-order"
             value={orderId}
+            disabled={Boolean(retryOf) || preparing}
             onChange={(event) => {
               setOrderId(event.target.value);
               setResult(undefined);
@@ -996,6 +1024,24 @@ function WorkOrders({
         </Button>
       </Form>
       <Result data={result} />
+      {retryOf && (
+        <Space wrap>
+          <Typography.Text>
+            {t("hub.enterprise.oaOriginalRequest")} {retryOf}
+          </Typography.Text>
+          <Button
+            disabled={busy || preparing}
+            onClick={() => {
+              setRetryOf(undefined);
+              setOrderId("");
+              setResult(undefined);
+              form.resetFields();
+            }}
+          >
+            {t("hub.enterprise.oaCancelReapplication")}
+          </Button>
+        </Space>
+      )}
       <Typography.Text type="secondary">
         {t("hub.enterprise.approvalHelp")}
       </Typography.Text>
@@ -1012,6 +1058,7 @@ function WorkOrders({
           rules={[{ required: true }]}
         >
           <Select
+            disabled={Boolean(retryOf) || preparing}
             options={[
               { value: "COMPLETE", label: t("hub.enterprise.complete") },
               { value: "RETURN", label: t("hub.enterprise.return") },
@@ -1023,7 +1070,12 @@ function WorkOrders({
           label={t("hub.enterprise.version")}
           rules={[{ required: true }]}
         >
-          <InputNumber min={1} max={999999999} precision={0} />
+          <InputNumber
+            min={1}
+            max={999999999}
+            precision={0}
+            disabled={Boolean(retryOf) || preparing}
+          />
         </Form.Item>
         <Form.Item
           name="comment"
@@ -1035,6 +1087,7 @@ function WorkOrders({
         <Form.Item
           name="request_key"
           label={t("hub.enterprise.legacyRequestKey")}
+          hidden={Boolean(retryOf)}
         >
           <Input maxLength={36} spellCheck={false} />
         </Form.Item>
