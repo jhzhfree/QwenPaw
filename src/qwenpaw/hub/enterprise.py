@@ -37,6 +37,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .auth import HubAuthService, HubSession, HubUser
 from .credentials import TenantCredentialVault
+from .employee_preferences import KnowledgePresetStore
 from .oa_requests import OARequestConflict, OARequestDataError, OARequestStore
 
 _MCP_VERSION = "2026-07-28"
@@ -124,6 +125,23 @@ class KnowledgeExcerptQuery(KnowledgeQuery):
         default=None, min_length=1, max_length=_KNOWLEDGE_BASE_LIMIT,
     )
     top_k: int = Field(default=_KNOWLEDGE_CHUNK_LIMIT, strict=True, ge=1, le=_KNOWLEDGE_CHUNK_LIMIT)
+
+
+class KnowledgePresetName(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+
+
+class KnowledgePresetCreate(KnowledgePresetName):
+    bases: list[KnowledgeBaseId] = Field(default_factory=list, max_length=_KNOWLEDGE_BASE_LIMIT)
+    top_k: int = Field(default=_KNOWLEDGE_CHUNK_LIMIT, strict=True, ge=1, le=_KNOWLEDGE_CHUNK_LIMIT)
+
+
+class KnowledgePresetDefault(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = Field(strict=True)
 
 
 class KnowledgeExcerpt(BaseModel):
@@ -746,6 +764,13 @@ def enterprise_router(
     vault: TenantCredentialVault,
 ) -> APIRouter:
     router = APIRouter()
+    presets = (
+        KnowledgePresetStore(
+            vault.database_path,
+            f"{access.issuer}\n{access.settings.instance}\n{access.akb_origin}\n{access.knowledge.audience}",
+        )
+        if access.knowledge else None
+    )
     oa_status_slots = asyncio.Semaphore(4)
     oa = access.endpoints.get("oa")
     history = (
@@ -762,6 +787,48 @@ def enterprise_router(
         if history is None:
             raise HTTPException(status_code=404, detail="OA is not configured")
         return history
+
+    def preset_store() -> KnowledgePresetStore:
+        if presets is None:
+            raise HTTPException(404, "AKB is not configured")
+        return presets
+
+    def private_response(response: Response) -> None:
+        response.headers["Cache-Control"] = "private, no-store"
+
+    @router.get("/api/hub/enterprise/knowledge/presets", dependencies=[Depends(private_response)])
+    def list_presets(session: HubSession = Depends(require_session)) -> dict:
+        return {"items": preset_store().list(session.user.user_id)}
+
+    @router.post("/api/hub/enterprise/knowledge/presets", status_code=201,
+                 dependencies=[Depends(private_response)])
+    async def create_preset(body: KnowledgePresetCreate, session: HubSession = Depends(require_session)) -> dict:
+        store = preset_store()
+        if len(set(body.bases)) != len(body.bases):
+            raise HTTPException(422, "Knowledge presets require unique libraries")
+        if body.bases:
+            await access._select_knowledge_bases(session, "", body.bases)
+        return await run_in_threadpool(store.create, session.user.user_id, body.name, body.bases, body.top_k)
+
+    @router.patch("/api/hub/enterprise/knowledge/presets/{key}", dependencies=[Depends(private_response)])
+    def rename_preset(key: UUID4, body: KnowledgePresetName, session: HubSession = Depends(require_session)) -> dict:
+        return preset_store().rename(session.user.user_id, str(key), body.name)
+
+    @router.put("/api/hub/enterprise/knowledge/presets/{key}/default", dependencies=[Depends(private_response)])
+    def default_preset(key: UUID4, body: KnowledgePresetDefault, session: HubSession = Depends(require_session)) -> dict:
+        return preset_store().set_default(session.user.user_id, str(key), body.enabled)
+
+    @router.delete("/api/hub/enterprise/knowledge/presets/{key}", status_code=204)
+    def remove_preset(key: UUID4, session: HubSession = Depends(require_session)) -> None:
+        preset_store().delete(session.user.user_id, str(key))
+
+    @router.post("/api/hub/enterprise/knowledge/presets/{key}/apply", dependencies=[Depends(private_response)])
+    async def apply_preset(key: UUID4, session: HubSession = Depends(require_session)) -> dict:
+        preset = await run_in_threadpool(preset_store().get, session.user.user_id, str(key))
+        libraries = []
+        if preset["bases"]:
+            libraries, _ = await access._select_knowledge_bases(session, "", preset["bases"])
+        return {**preset, "libraries": libraries}
 
     async def oa_resource(uri: str, session: HubSession) -> dict:
         result = await access.rpc(

@@ -2787,6 +2787,20 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         }).json()["results"][0]["chunks"][0]["content"] == "bob policy"
         lookup.return_value = alice_identity
         extra_libraries.append("KB_SHARED")
+        presets = path + "/knowledge/presets"
+        preset = client.post(presets, headers=alice_headers, json={
+            "name": "Monthly review", "bases": ["KB_SHARED"], "top_k": 2,
+        })
+        assert preset.status_code == 201
+        preset_id = preset.json()["preset_id"]
+        preset_url = presets + "/" + preset_id
+        assert client.post(presets, headers=alice_headers, json={
+            "name": "Outside scope", "bases": ["KB_BOB"],
+        }).status_code == 403
+        assert client.patch(preset_url, headers=alice_headers, json={"name": "Operations"}).json()["name"] == "Operations"
+        assert client.put(preset_url + "/default", headers=alice_headers, json={"enabled": True}).json()["is_default"]
+        applied = client.post(preset_url + "/apply", headers=alice_headers).json()
+        assert applied["top_k"] == 2 and applied["libraries"][0]["id"] == "KB_SHARED"
         excerpts = path + "/knowledge/excerpts"
         search = {"question": "Purchase", "bases": ["KB_SHARED", "KB_ALICE"]}
         response = client.post(excerpts, headers=alice_headers, json=search)
@@ -2860,6 +2874,9 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         assert searched_libraries == before
         extra_libraries.clear()
         unavailable_libraries.clear()
+        assert client.post(preset_url + "/apply", headers=alice_headers).status_code == 403
+        assert client.delete(preset_url, headers=alice_headers).status_code == 204
+        assert client.get(presets, headers=alice_headers).json()["items"] == []
         assert client.post(excerpts, headers=alice_headers, json={
             "question": "Purchase", "bases": ["KB_SHARED"],
         }).status_code == 403

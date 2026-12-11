@@ -449,6 +449,20 @@ CREATE TABLE IF NOT EXISTS hub_oa_requests (
     UNIQUE (owner_user_id, service_scope, request_key)
 );
 
+CREATE TABLE IF NOT EXISTS hub_knowledge_presets (
+    owner_user_id TEXT NOT NULL REFERENCES hub_users(user_id) ON DELETE CASCADE,
+    service_scope TEXT NOT NULL,
+    preset_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    bases_json TEXT NOT NULL CHECK(json_valid(bases_json)),
+    top_k INTEGER NOT NULL CHECK(top_k BETWEEN 1 AND 5),
+    is_default INTEGER NOT NULL DEFAULT 0 CHECK(is_default IN (0, 1)),
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (owner_user_id, service_scope, preset_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_knowledge_preset_default
+ON hub_knowledge_presets(owner_user_id, service_scope) WHERE is_default = 1;
+
 CREATE INDEX IF NOT EXISTS idx_tenants_type_status
 ON hub_tenants(tenant_type, status);
 CREATE INDEX IF NOT EXISTS idx_runtimes_owner_created

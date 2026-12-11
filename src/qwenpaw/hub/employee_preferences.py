@@ -1,0 +1,105 @@
+"""Employee-owned enterprise settings, scoped to the configured service."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+from uuid import uuid4
+
+from fastapi import HTTPException
+
+from .database import connect_hub_database, utc_now
+
+_PRESET_COLUMNS = "preset_id, name, bases_json, top_k, is_default"
+_PRESET_SCOPE = "owner_user_id = ? AND service_scope = ?"
+
+
+class KnowledgePresetStore:
+    """Persist search settings without questions or retrieved content."""
+
+    def __init__(self, database: Path, scope: str):
+        self.database = database
+        self.scope = scope
+
+    @staticmethod
+    def _preset(row: sqlite3.Row) -> dict:
+        result = dict(row)
+        result["bases"] = json.loads(result.pop("bases_json"))
+        result["is_default"] = bool(result["is_default"])
+        return result
+
+    def list(self, owner: str) -> list[dict]:
+        with connect_hub_database(self.database) as db:
+            rows = db.execute(
+                f"SELECT {_PRESET_COLUMNS} FROM hub_knowledge_presets "
+                f"WHERE {_PRESET_SCOPE} ORDER BY is_default DESC, created_at DESC, preset_id",
+                (owner, self.scope),
+            ).fetchall()
+        return [self._preset(row) for row in rows]
+
+    def _get(self, db: sqlite3.Connection, owner: str, key: str) -> dict:
+        row = db.execute(
+            f"SELECT {_PRESET_COLUMNS} FROM hub_knowledge_presets "
+            f"WHERE {_PRESET_SCOPE} AND preset_id = ?",
+            (owner, self.scope, key),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(404, "Knowledge preset unavailable")
+        return self._preset(row)
+
+    def get(self, owner: str, key: str) -> dict:
+        with connect_hub_database(self.database) as db:
+            return self._get(db, owner, key)
+
+    def create(self, owner: str, name: str, bases: list[str], top_k: int) -> dict:
+        key = str(uuid4())
+        with connect_hub_database(self.database) as db:
+            db.execute("BEGIN IMMEDIATE")
+            count = db.execute(
+                f"SELECT COUNT(*) FROM hub_knowledge_presets WHERE {_PRESET_SCOPE}",
+                (owner, self.scope),
+            ).fetchone()[0]
+            if count >= 20:
+                raise HTTPException(409, "Knowledge preset limit reached")
+            db.execute(
+                """
+                INSERT INTO hub_knowledge_presets
+                    (owner_user_id, service_scope, preset_id, name, bases_json, top_k, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (owner, self.scope, key, name, json.dumps(bases), top_k, utc_now()),
+            )
+            return self._get(db, owner, key)
+
+    def rename(self, owner: str, key: str, name: str) -> dict:
+        with connect_hub_database(self.database) as db:
+            db.execute(
+                f"UPDATE hub_knowledge_presets SET name = ? WHERE {_PRESET_SCOPE} AND preset_id = ?",
+                (name, owner, self.scope, key),
+            )
+            return self._get(db, owner, key)
+
+    def set_default(self, owner: str, key: str, enabled: bool) -> dict:
+        with connect_hub_database(self.database) as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._get(db, owner, key)
+            if enabled:
+                db.execute(
+                    f"UPDATE hub_knowledge_presets SET is_default = 0 WHERE {_PRESET_SCOPE} AND is_default = 1",
+                    (owner, self.scope),
+                )
+            db.execute(
+                f"UPDATE hub_knowledge_presets SET is_default = ? WHERE {_PRESET_SCOPE} AND preset_id = ?",
+                (enabled, owner, self.scope, key),
+            )
+            return self._get(db, owner, key)
+
+    def delete(self, owner: str, key: str) -> None:
+        with connect_hub_database(self.database) as db:
+            result = db.execute(
+                f"DELETE FROM hub_knowledge_presets WHERE {_PRESET_SCOPE} AND preset_id = ?",
+                (owner, self.scope, key),
+            )
+            if result.rowcount == 0:
+                raise HTTPException(404, "Knowledge preset unavailable")
