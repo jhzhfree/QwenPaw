@@ -206,9 +206,11 @@ it("lets an employee check access and reopen a redacted query receipt", async ()
   await screen.findByText("hub.enterprise.queryReads");
   expect(hubApi.myEnterpriseQuery).toHaveBeenCalledWith(previous.query_id);
   expect(screen.getAllByText(/403/)).toHaveLength(2);
-  fireEvent.mouseDown(
-    screen.getByRole("combobox", { name: "hub.enterprise.querySource" }),
-  );
+  const source = screen.getByRole("combobox", {
+    name: "hub.enterprise.querySource",
+  });
+  await waitFor(() => expect(source).toBeEnabled());
+  fireEvent.mouseDown(source);
   fireEvent.click(await screen.findByText("hub.enterprise.knowledgeConsole"));
   fireEvent.change(screen.getByLabelText("hub.enterprise.historyDate.since"), {
     target: { value: "2026-12-10" },
@@ -220,7 +222,7 @@ it("lets an employee check access and reopen a redacted query receipt", async ()
     })
     .mockResolvedValueOnce({ items: [], next_before: null });
   fireEvent.click(
-    screen.getByRole("button", { name: "hub.enterprise.loadMyQueries" }),
+    screen.getByRole("button", { name: /hub\.enterprise\.loadMyQueries$/ }),
   );
   fireEvent.click(
     await screen.findByRole("button", { name: "hub.enterprise.historyMore" }),
