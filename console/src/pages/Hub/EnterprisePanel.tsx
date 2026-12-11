@@ -9,6 +9,7 @@ import {
   Alert,
   Button,
   Card,
+  Checkbox,
   Form,
   Input,
   InputNumber,
@@ -29,13 +30,17 @@ import {
   type HubOARequest,
   type HubOARequestState,
   type HubOARequestStatus,
+  type HubOAFollowUp,
+  type HubOAFollowUpBucket,
   type HubKnowledgeBase,
   type HubKnowledgeExcerpts,
   type HubKnowledgePlan,
   type HubKnowledgePreset,
+  type HubKnowledgePresetScope,
   type HubJiraPage,
   type HubJiraIssue,
   type HubJiraBookmark,
+  type HubJiraBookmarkState,
   type HubJiraWindow,
   type HubOATimelineEvent,
   type HubEnterpriseCheck,
@@ -165,6 +170,7 @@ function Knowledge() {
   const [presets, setPresets] = useState<HubKnowledgePreset[]>([]);
   const [presetId, setPresetId] = useState<string>();
   const [presetName, setPresetName] = useState("");
+  const [presetScope, setPresetScope] = useState<HubKnowledgePresetScope>();
   const [resultLibrary, setResultLibrary] = useState<string>();
   const [sourceFilter, setSourceFilter] = useState("");
   const activePreset = presets.find((item) => item.preset_id === presetId);
@@ -244,12 +250,14 @@ function Knowledge() {
   }
 
   async function refreshPresets() {
+    setPresetScope(undefined);
     setPresets((await hubApi.knowledgePresets()).items);
   }
 
   function applyPreset(id: string) {
     void run(async () => {
       clearResults();
+      setPresetScope(undefined);
       const preset = await hubApi.applyKnowledgePreset(id);
       setChosen(preset.libraries);
       setBaseIds(preset.bases);
@@ -279,6 +287,7 @@ function Knowledge() {
                   : item.name,
               }))}
               onChange={(id) => {
+                setPresetScope(undefined);
                 setPresetId(id);
                 setPresetName(
                   presets.find((item) => item.preset_id === id)?.name ?? "",
@@ -286,12 +295,29 @@ function Knowledge() {
               }}
             />
             {activePreset && (
-              <Button
-                disabled={busy}
-                onClick={() => applyPreset(activePreset.preset_id)}
-              >
-                {t("hub.enterprise.applyPreset")}
-              </Button>
+              <>
+                <Button
+                  disabled={busy}
+                  onClick={() => applyPreset(activePreset.preset_id)}
+                >
+                  {t("hub.enterprise.applyPreset")}
+                </Button>
+                <Button
+                  disabled={busy}
+                  onClick={() =>
+                    void run(async () => {
+                      setPresetScope(undefined);
+                      setPresetScope(
+                        await hubApi.inspectKnowledgePresetScope(
+                          activePreset.preset_id,
+                        ),
+                      );
+                    })
+                  }
+                >
+                  {t("hub.enterprise.inspectPresetScope")}
+                </Button>
+              </>
             )}
             {defaultPreset && (
               <Button
@@ -302,6 +328,37 @@ function Knowledge() {
               </Button>
             )}
           </Space>
+          {activePreset && presetScope && (
+            <Space wrap>
+              <Tag color={presetScope.unavailable_count ? "warning" : "blue"}>
+                {presetScope.mode === "automatic"
+                  ? t("hub.enterprise.automaticPresetScope", {
+                      count: presetScope.catalog_count,
+                    })
+                  : t("hub.enterprise.selectedPresetScope", {
+                      available: presetScope.available.length,
+                      unavailable: presetScope.unavailable_count,
+                    })}
+              </Tag>
+              {presetScope.available.map((entry) => (
+                <Tag key={entry.id}>{entry.name}</Tag>
+              ))}
+              {presetScope.unavailable_count > 0 &&
+                presetScope.available.length > 0 && (
+                  <Button
+                    disabled={busy}
+                    onClick={() => {
+                      clearResults();
+                      setChosen(presetScope.available);
+                      setBaseIds(presetScope.available.map(({ id }) => id));
+                      setTopK(activePreset.top_k);
+                    }}
+                  >
+                    {t("hub.enterprise.useAvailablePresetScope")}
+                  </Button>
+                )}
+            </Space>
+          )}
           <Space wrap>
             <Input
               aria-label={t("hub.enterprise.presetName")}
@@ -329,6 +386,25 @@ function Knowledge() {
             </Button>
             {activePreset && (
               <>
+                <Popconfirm
+                  title={t("hub.enterprise.confirmReplacePresetScope", {
+                    name: activePreset.name,
+                  })}
+                  onConfirm={() =>
+                    run(async () => {
+                      await hubApi.replaceKnowledgePresetScope(
+                        activePreset.preset_id,
+                        baseIds,
+                        topK,
+                      );
+                      await refreshPresets();
+                    })
+                  }
+                >
+                  <Button disabled={busy}>
+                    {t("hub.enterprise.replacePresetScope")}
+                  </Button>
+                </Popconfirm>
                 <Button
                   disabled={busy || !presetName.trim()}
                   onClick={() =>
@@ -752,11 +828,17 @@ function Jira({ browseUrl }: { browseUrl?: string }) {
   const [preview, setPreview] = useState<HubJiraIssue>();
   const [bookmarks, setBookmarks] = useState<HubJiraBookmark[]>();
   const [bookmarkProject, setBookmarkProject] = useState<string>();
+  const [selectedBookmarks, setSelectedBookmarks] = useState<string[]>([]);
+  const [bookmarkChecks, setBookmarkChecks] = useState<
+    Record<string, HubJiraBookmarkState>
+  >({});
 
   async function loadBookmarks(projectFilter?: string) {
     const found = await hubApi.jiraBookmarks(projectFilter);
     setBookmarks(found.items);
     setBookmarkProject(projectFilter);
+    setSelectedBookmarks([]);
+    setBookmarkChecks({});
   }
 
   function saveBookmark(issue: string) {
@@ -863,6 +945,64 @@ function Jira({ browseUrl }: { browseUrl?: string }) {
           >
             {t("hub.enterprise.loadJiraProjectBookmarks")}
           </Button>
+          {bookmarks && bookmarks.length > 0 && (
+            <>
+              <Button
+                disabled={busy || selectedBookmarks.length === 0}
+                onClick={() =>
+                  void run(async () => {
+                    setPreview(undefined);
+                    setBookmarkChecks({});
+                    const { items } = await hubApi.checkJiraBookmarks(
+                      selectedBookmarks,
+                    );
+                    setBookmarkChecks(
+                      Object.fromEntries(
+                        items.map(({ issue_key, state }) => [issue_key, state]),
+                      ),
+                    );
+                  })
+                }
+              >
+                {t("hub.enterprise.checkSelectedBookmarks")}
+              </Button>
+              <Popconfirm
+                title={t("hub.enterprise.confirmRemoveBookmarks", {
+                  count: selectedBookmarks.length,
+                })}
+                onConfirm={() =>
+                  run(async () => {
+                    await hubApi.removeJiraBookmarks(selectedBookmarks);
+                    if (
+                      preview &&
+                      selectedBookmarks.includes(preview.issue_key)
+                    )
+                      setPreview(undefined);
+                    setBookmarks(
+                      (current) =>
+                        current?.filter(
+                          (item) => !selectedBookmarks.includes(item.issue_key),
+                        ),
+                    );
+                    setSelectedBookmarks([]);
+                    setBookmarkChecks({});
+                  })
+                }
+              >
+                <Button
+                  danger
+                  disabled={busy || selectedBookmarks.length === 0}
+                >
+                  {t("hub.enterprise.removeSelectedBookmarks")}
+                </Button>
+              </Popconfirm>
+              <Typography.Text type="secondary">
+                {t("hub.enterprise.bookmarkSelection", {
+                  count: selectedBookmarks.length,
+                })}
+              </Typography.Text>
+            </>
+          )}
         </Space>
         {bookmarks && (
           <List
@@ -906,15 +1046,47 @@ function Jira({ browseUrl }: { browseUrl?: string }) {
                 ]}
               >
                 <Space wrap>
-                  {item.issue_key}
-                  {item.query_granted !== true && (
-                    <Tag>
+                  <Checkbox
+                    checked={selectedBookmarks.includes(item.issue_key)}
+                    disabled={
+                      busy ||
+                      (selectedBookmarks.length >= 10 &&
+                        !selectedBookmarks.includes(item.issue_key))
+                    }
+                    onChange={(event) =>
+                      setSelectedBookmarks((keys) =>
+                        event.target.checked
+                          ? [...keys, item.issue_key]
+                          : keys.filter((key) => key !== item.issue_key),
+                      )
+                    }
+                  >
+                    {item.issue_key}
+                  </Checkbox>
+                  {bookmarkChecks[item.issue_key] ? (
+                    <Tag
+                      color={
+                        bookmarkChecks[item.issue_key] === "readable"
+                          ? "success"
+                          : "warning"
+                      }
+                    >
                       {t(
-                        item.query_granted === false
-                          ? "hub.enterprise.jiraBookmarkGrantMissing"
-                          : "hub.enterprise.jiraBookmarkGrantUnknown",
+                        `hub.enterprise.bookmarkCheck.${
+                          bookmarkChecks[item.issue_key]
+                        }`,
                       )}
                     </Tag>
+                  ) : (
+                    item.query_granted !== true && (
+                      <Tag>
+                        {t(
+                          item.query_granted === false
+                            ? "hub.enterprise.jiraBookmarkGrantMissing"
+                            : "hub.enterprise.jiraBookmarkGrantUnknown",
+                        )}
+                      </Tag>
+                    )
                   )}
                 </Space>
               </List.Item>
@@ -1291,6 +1463,148 @@ function OARequestTimeline({ requestKey }: { requestKey: string }) {
   );
 }
 
+function OAFollowUp({
+  orderId,
+  onOpen,
+  blocked,
+}: {
+  orderId?: string;
+  onOpen: (key: string) => void;
+  blocked: boolean;
+}) {
+  const { t } = useTranslation();
+  const { busy, error, run } = useAction();
+  const [page, setPage] = useState<HubOAFollowUp>();
+  const [cursor, setCursor] = useState<string>();
+  const [group, setGroup] = useState<HubOAFollowUpBucket | "all">("all");
+  const groups = [
+    "ready",
+    "waiting",
+    "attention",
+    "finished",
+    "unconfirmed",
+  ] as const;
+
+  function load(before?: string) {
+    void run(async () => {
+      setPage(undefined);
+      setCursor(before);
+      setPage(await hubApi.enterpriseOAFollowUp(before, orderId));
+    });
+  }
+
+  return (
+    <Card size="small" title={t("hub.enterprise.oaFollowUp")}>
+      <Space direction="vertical" style={{ width: "100%" }}>
+        <Space wrap>
+          <Button disabled={blocked || busy} onClick={() => load(cursor)}>
+            {t("hub.enterprise.loadOAFollowUp")}
+          </Button>
+          {cursor && (
+            <Button disabled={busy || blocked} onClick={() => load()}>
+              {t("hub.enterprise.latestOAFollowUp")}
+            </Button>
+          )}
+          {page?.next_cursor && (
+            <Button
+              disabled={busy || blocked}
+              onClick={() => load(page.next_cursor ?? undefined)}
+            >
+              {t("hub.enterprise.olderOAFollowUp")}
+            </Button>
+          )}
+        </Space>
+        {error && <Alert type="error" message={error} />}
+        {page && (
+          <>
+            <Space wrap>
+              <Select<HubOAFollowUpBucket | "all">
+                aria-label={t("hub.enterprise.oaFollowUpGroup")}
+                value={group}
+                onChange={setGroup}
+                options={[
+                  { value: "all", label: t("hub.enterprise.allRequests") },
+                  ...groups.map((bucket) => ({
+                    value: bucket,
+                    label: `${t(
+                      `hub.enterprise.oaFollowUpGroups.${bucket}`,
+                    )} (${page.counts[bucket]})`,
+                  })),
+                ]}
+              />
+              <Typography.Text type="secondary">
+                {t("hub.enterprise.oaFollowUpObserved", {
+                  time: new Date(page.observed_at).toLocaleString(),
+                })}
+              </Typography.Text>
+            </Space>
+            <List
+              dataSource={page.items.filter(
+                (item) => group === "all" || group === item.bucket,
+              )}
+              rowKey="request_key"
+              locale={{ emptyText: t("hub.enterprise.emptyOAFollowUp") }}
+              renderItem={(item) => (
+                <List.Item
+                  actions={
+                    item.bucket === "unconfirmed"
+                      ? undefined
+                      : [
+                          <Button
+                            key="open"
+                            type="link"
+                            disabled={blocked}
+                            onClick={() => onOpen(item.request_key)}
+                          >
+                            {t("hub.enterprise.openOAFollowUp")}
+                          </Button>,
+                        ]
+                  }
+                >
+                  <Space wrap>
+                    {item.order_id ?? (
+                      <Typography.Text copyable>
+                        {item.request_key}
+                      </Typography.Text>
+                    )}
+                    <Tag color={oaStateColors[item.state]}>
+                      {t(`hub.enterprise.oaStates.${item.state}`)}
+                    </Tag>
+                    {item.reason && (
+                      <Tag color="warning">
+                        {t(`hub.enterprise.oaFollowUpReason.${item.reason}`)}
+                      </Tag>
+                    )}
+                    {item.deadline && (
+                      <Tag
+                        color={
+                          item.deadline === "overdue" ||
+                          item.deadline === "within_24h"
+                            ? "warning"
+                            : undefined
+                        }
+                      >
+                        {t(
+                          `hub.enterprise.oaFollowUpDeadline.${item.deadline}`,
+                        )}
+                      </Tag>
+                    )}
+                    {item.expires_at && (
+                      <time dateTime={item.expires_at}>
+                        {new Date(item.expires_at).toLocaleString()}
+                      </time>
+                    )}
+                  </Space>
+                </List.Item>
+              )}
+            />
+          </>
+        )}
+      </Space>
+    </Card>
+  );
+}
+
 function OARequestHistory({
   formBusy,
   prepareNewRequest,
@@ -1485,6 +1799,12 @@ function OARequestHistory({
           </Button>
         </Space>
       </Form>
+      <OAFollowUp
+        key={orderQuery}
+        orderId={orderQuery || undefined}
+        onOpen={inspectByKey}
+        blocked={busy || loading}
+      />
       {items.length > 0 && (
         <Select<HubOARequestState | "all">
           aria-label={t("hub.enterprise.filterRequests")}

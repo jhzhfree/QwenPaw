@@ -80,6 +80,15 @@ class KnowledgePresetStore:
             )
             return self._get(db, owner, key)
 
+    def replace_scope(self, owner: str, key: str, bases: list[str], top_k: int) -> dict:
+        with connect_hub_database(self.database) as db:
+            db.execute(
+                f"UPDATE hub_knowledge_presets SET bases_json = ?, top_k = ? "
+                f"WHERE {_PRESET_SCOPE} AND preset_id = ?",
+                (json.dumps(bases), top_k, owner, self.scope, key),
+            )
+            return self._get(db, owner, key)
+
     def set_default(self, owner: str, key: str, enabled: bool) -> dict:
         with connect_hub_database(self.database) as db:
             db.execute("BEGIN IMMEDIATE")
@@ -131,6 +140,16 @@ class JiraBookmarkStore:
                 (owner, self.scope, key),
             ).fetchone() is not None
 
+    def existing(self, owner: str, keys: list[str]) -> set[str]:
+        placeholders = ",".join("?" for _ in keys)
+        with connect_hub_database(self.database) as db:
+            rows = db.execute(
+                f"SELECT issue_key FROM hub_jira_bookmarks WHERE {_BOOKMARK_SCOPE} "
+                f"AND issue_key IN ({placeholders})",
+                (owner, self.scope, *keys),
+            ).fetchall()
+        return {row["issue_key"] for row in rows}
+
     def save(self, owner: str, key: str) -> None:
         with connect_hub_database(self.database) as db:
             db.execute("BEGIN IMMEDIATE")
@@ -149,10 +168,15 @@ class JiraBookmarkStore:
             )
 
     def delete(self, owner: str, key: str) -> None:
+        self.delete_many(owner, [key])
+
+    def delete_many(self, owner: str, keys: list[str]) -> None:
+        placeholders = ",".join("?" for _ in keys)
         with connect_hub_database(self.database) as db:
             result = db.execute(
-                f"DELETE FROM hub_jira_bookmarks WHERE {_BOOKMARK_SCOPE} AND issue_key = ?",
-                (owner, self.scope, key),
+                f"DELETE FROM hub_jira_bookmarks WHERE {_BOOKMARK_SCOPE} "
+                f"AND issue_key IN ({placeholders})",
+                (owner, self.scope, *keys),
             )
-            if result.rowcount == 0:
+            if result.rowcount != len(keys):
                 raise HTTPException(404, "Jira bookmark unavailable")

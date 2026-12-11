@@ -38,6 +38,7 @@ from starlette.concurrency import run_in_threadpool
 from .auth import HubAuthService, HubSession, HubUser
 from .credentials import TenantCredentialVault
 from .employee_preferences import JiraBookmarkStore, KnowledgePresetStore
+from .oa_follow_up import follow_up_page
 from .oa_requests import OARequestConflict, OARequestDataError, OARequestStore
 
 _MCP_VERSION = "2026-07-28"
@@ -139,6 +140,13 @@ class KnowledgePresetCreate(KnowledgePresetName):
     top_k: int = Field(default=_KNOWLEDGE_CHUNK_LIMIT, strict=True, ge=1, le=_KNOWLEDGE_CHUNK_LIMIT)
 
 
+class KnowledgePresetScope(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    bases: list[KnowledgeBaseId] = Field(max_length=_KNOWLEDGE_BASE_LIMIT)
+    top_k: int = Field(strict=True, ge=1, le=_KNOWLEDGE_CHUNK_LIMIT)
+
+
 class KnowledgePresetDefault(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -210,6 +218,12 @@ class JiraSearchPage(BaseModel):
     start_at: int = Field(ge=0, le=_JIRA_MAX_OFFSET, strict=True)
     issues: list[JiraIssueSummary] = Field(max_length=10)
     has_more: bool = Field(strict=True)
+
+
+class JiraBookmarkBatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    issue_keys: list[JiraIssueId] = Field(min_length=1, max_length=10)
 
 
 class Decision(BaseModel):
@@ -777,6 +791,7 @@ def enterprise_router(
         JiraBookmarkStore(vault.database_path, f"{access.issuer}\n{access.settings.instance}\n{jira}")
         if jira else None
     )
+    jira_bookmark_slots = asyncio.Semaphore(4)
     oa_status_slots = asyncio.Semaphore(4)
     oa = access.endpoints.get("oa")
     history = (
@@ -807,6 +822,12 @@ def enterprise_router(
     def private_response(response: Response) -> None:
         response.headers["Cache-Control"] = "private, no-store"
 
+    async def validate_preset_scope(session: HubSession, bases: list[str]) -> None:
+        if len(set(bases)) != len(bases):
+            raise HTTPException(422, "Knowledge presets require unique libraries")
+        if bases:
+            await access._select_knowledge_bases(session, "", bases)
+
     @router.get("/api/hub/enterprise/knowledge/presets", dependencies=[Depends(private_response)])
     def list_presets(session: HubSession = Depends(require_session)) -> dict:
         return {"items": preset_store().list(session.user.user_id)}
@@ -815,11 +836,31 @@ def enterprise_router(
                  dependencies=[Depends(private_response)])
     async def create_preset(body: KnowledgePresetCreate, session: HubSession = Depends(require_session)) -> dict:
         store = preset_store()
-        if len(set(body.bases)) != len(body.bases):
-            raise HTTPException(422, "Knowledge presets require unique libraries")
-        if body.bases:
-            await access._select_knowledge_bases(session, "", body.bases)
+        await validate_preset_scope(session, body.bases)
         return await run_in_threadpool(store.create, session.user.user_id, body.name, body.bases, body.top_k)
+
+    @router.get("/api/hub/enterprise/knowledge/presets/{key}/scope", dependencies=[Depends(private_response)])
+    async def inspect_preset_scope(key: UUID4, session: HubSession = Depends(require_session)) -> dict:
+        preset = await run_in_threadpool(preset_store().get, session.user.user_id, str(key))
+        catalog = {entry["id"]: entry for entry in await access.bases(session)}
+        available = [catalog[base] for base in preset["bases"] if base in catalog]
+        missing = len(preset["bases"]) - len(available)
+        return {
+            "mode": "selected" if preset["bases"] else "automatic",
+            "available": available,
+            "unavailable_count": missing,
+            "catalog_count": len(catalog),
+        }
+
+    @router.put("/api/hub/enterprise/knowledge/presets/{key}/scope", dependencies=[Depends(private_response)])
+    async def replace_preset_scope(
+        key: UUID4, body: KnowledgePresetScope, session: HubSession = Depends(require_session),
+    ) -> dict:
+        store = preset_store()
+        owner = session.user.user_id
+        await run_in_threadpool(store.get, owner, str(key))
+        await validate_preset_scope(session, body.bases)
+        return await run_in_threadpool(store.replace_scope, owner, str(key), body.bases, body.top_k)
 
     @router.patch("/api/hub/enterprise/knowledge/presets/{key}", dependencies=[Depends(private_response)])
     def rename_preset(key: UUID4, body: KnowledgePresetName, session: HubSession = Depends(require_session)) -> dict:
@@ -868,6 +909,35 @@ def enterprise_router(
         for row in items:
             row["query_granted"] = None if grants is None else row["issue_key"].rsplit("-", 1)[0] in grants
         return {"items": items}
+
+    @router.post("/api/hub/enterprise/jira/bookmarks/check", dependencies=[Depends(private_response)])
+    async def check_bookmarks(
+        body: JiraBookmarkBatch, session: HubSession = Depends(require_session),
+    ) -> dict:
+        keys = list(dict.fromkeys(body.issue_keys))
+        owned = await run_in_threadpool(bookmark_store().existing, session.user.user_id, keys)
+        states = {key: "unconfirmed" if key in owned else "unavailable" for key in keys}
+
+        async def check(key: str) -> None:
+            try:
+                async with jira_bookmark_slots:
+                    await authorized_jira_issue(session, key)
+            except HTTPException as error:
+                if error.status_code in (401, 403, 404):
+                    states[key] = "unavailable"
+            else:
+                states[key] = "readable"
+
+        try:
+            async with asyncio.timeout(12):
+                await asyncio.gather(*(check(key) for key in keys if key in owned))
+        except TimeoutError:
+            pass  # Keep finished checks and mark the rest as unconfirmed.
+        return {"items": [{"issue_key": key, "state": states[key]} for key in keys]}
+
+    @router.post("/api/hub/enterprise/jira/bookmarks/remove", status_code=204)
+    def remove_bookmarks(body: JiraBookmarkBatch, session: HubSession = Depends(require_session)) -> None:
+        bookmark_store().delete_many(session.user.user_id, list(dict.fromkeys(body.issue_keys)))
 
     @router.put("/api/hub/enterprise/jira/bookmarks/{issue}", status_code=204)
     async def save_bookmark(issue: JiraIssueId, session: HubSession = Depends(require_session)) -> None:
@@ -1237,6 +1307,28 @@ def enterprise_router(
         ):
             raise HTTPException(409, "Refresh the OA work order before reapplying")
 
+    @router.get("/api/hub/enterprise/oa/requests/follow-up", dependencies=[Depends(private_response)])
+    async def oa_follow_up(
+        before: UUID4 | None = None,
+        limit: int = Query(default=20, ge=1, le=20),
+        order_id: OrderId | None = None,
+        session: HubSession = Depends(require_session),
+    ) -> dict:
+        store = request_store()
+        owner = session.user.user_id
+        cursor = str(before) if before else None
+        if cursor:
+            row = await run_in_threadpool(store.summary, owner, cursor)
+            if row is None or (order_id and row["order_id"] != order_id):
+                raise HTTPException(404, "OA follow-up cursor not found")
+        page = await run_in_threadpool(store.list, owner, cursor, limit, order_id)
+        owned = {
+            item["request_key"]: item["order_id"]
+            for item in page["items"]
+        }
+        statuses = await collect_oa_statuses(list(owned), owned, True, session, include_follow_up_reason=True)
+        return follow_up_page(page, statuses, datetime.now(timezone.utc))
+
     @router.get("/api/hub/enterprise/oa/requests/{request_key}")
     async def status(
         request_key: UUID4, session: HubSession = Depends(require_session)
@@ -1329,19 +1421,10 @@ def enterprise_router(
         response.headers["Cache-Control"] = "private, no-store"
         return result
 
-    @router.post("/api/hub/enterprise/oa/requests/statuses")
-    async def request_statuses(
-        body: OAStatusQuery,
-        response: Response,
-        session: HubSession = Depends(require_session),
-    ) -> dict:
-        response.headers["Cache-Control"] = "private, no-store"
-        keys = list(dict.fromkeys(str(key) for key in body.request_keys))
-        owned = await run_in_threadpool(
-            request_store().order_ids,
-            session.user.user_id,
-            keys,
-        )
+    async def collect_oa_statuses(
+        keys: list[str], owned: dict[str, str], include_deadline: bool, session: HubSession,
+        *, include_follow_up_reason: bool = False,
+    ) -> list[dict[str, str]]:
         statuses: dict[str, dict[str, str]] = {}
 
         async def check(key: str, order_id: str) -> None:
@@ -1359,9 +1442,15 @@ def enterprise_router(
             state = current.get("state")
             if _matching_oa_status(current, order_id) and state in _OA_STATES:
                 status = {"state": state}
+                if include_follow_up_reason:
+                    receipt = current.get("receipt")
+                    if state == "SUCCEEDED" and isinstance(receipt, dict) and receipt.get("outcome") == "STALE":
+                        status["reason"] = "stale_receipt"
+                    elif state == "RECONCILED" and current.get("reconciliation") == "NOT_APPLIED":
+                        status["reason"] = "not_applied"
                 deadline = current.get("expires_at")
                 if (
-                    body.include_deadline
+                    include_deadline
                     and state in ("PENDING", "APPROVED", "EXPIRED")
                     and isinstance(deadline, str)
                 ):
@@ -1379,18 +1468,21 @@ def enterprise_router(
         except TimeoutError:
             # Return completed reads. Pending ones stay unconfirmed.
             pass
-        return {
-            "items": [
-                {
-                    "request_key": key,
-                    **statuses.get(
-                        key,
-                        {"state": "CHECK_FAILED" if key in owned else "UNAVAILABLE"},
-                    ),
-                }
-                for key in keys
-            ],
-        }
+        return [
+            {
+                "request_key": key,
+                **statuses.get(key, {"state": "CHECK_FAILED" if key in owned else "UNAVAILABLE"}),
+            }
+            for key in keys
+        ]
+
+    @router.post("/api/hub/enterprise/oa/requests/statuses", dependencies=[Depends(private_response)])
+    async def request_statuses(
+        body: OAStatusQuery, session: HubSession = Depends(require_session),
+    ) -> dict:
+        keys = list(dict.fromkeys(str(key) for key in body.request_keys))
+        owned = await run_in_threadpool(request_store().order_ids, session.user.user_id, keys)
+        return {"items": await collect_oa_statuses(keys, owned, body.include_deadline, session)}
 
     @router.post("/api/hub/enterprise/oa/requests/{request_key}/resubmit")
     async def resubmit(

@@ -36,6 +36,13 @@ export interface HubKnowledgePreset {
   is_default: boolean;
 }
 
+export interface HubKnowledgePresetScope {
+  mode: "selected" | "automatic";
+  available: HubKnowledgeBase[];
+  unavailable_count: number;
+  catalog_count: number;
+}
+
 export interface HubKnowledgePlan {
   selected: HubKnowledgeBase[];
   omitted: number;
@@ -77,6 +84,8 @@ export interface HubJiraBookmark {
   query_granted: boolean | null;
 }
 
+export type HubJiraBookmarkState = "readable" | "unavailable" | "unconfirmed";
+
 export interface HubJiraPage {
   asset_id: string;
   start_at: number;
@@ -102,6 +111,26 @@ export type HubOARequestStatus = {
   state: HubOARequestState;
   expires_at?: string;
 };
+
+export type HubOAFollowUpBucket =
+  | "ready"
+  | "waiting"
+  | "attention"
+  | "finished"
+  | "unconfirmed";
+
+export interface HubOAFollowUp {
+  items: (HubOARequestStatus & {
+    request_key: string;
+    order_id?: string;
+    bucket: HubOAFollowUpBucket;
+    reason?: "stale_receipt" | "not_applied";
+    deadline?: "overdue" | "within_24h" | "later" | "unknown";
+  })[];
+  counts: Record<HubOAFollowUpBucket, number>;
+  observed_at: string;
+  next_cursor: string | null;
+}
 
 export type HubOATimelineEvent = {
   event:
@@ -535,6 +564,15 @@ export const hubApi = {
       `/hub/enterprise/knowledge/presets/${encodeURIComponent(id)}/apply`,
       { method: "POST" },
     ),
+  inspectKnowledgePresetScope: (id: string) =>
+    request<HubKnowledgePresetScope>(
+      `/hub/enterprise/knowledge/presets/${encodeURIComponent(id)}/scope`,
+    ),
+  replaceKnowledgePresetScope: (id: string, bases: string[], topK: number) =>
+    request<HubKnowledgePreset>(
+      `/hub/enterprise/knowledge/presets/${encodeURIComponent(id)}/scope`,
+      { method: "PUT", body: JSON.stringify({ bases, top_k: topK }) },
+    ),
   renameKnowledgePreset: (id: string, name: string) =>
     request<HubKnowledgePreset>(
       `/hub/enterprise/knowledge/presets/${encodeURIComponent(id)}`,
@@ -697,6 +735,15 @@ export const hubApi = {
         body: JSON.stringify({ request_keys: keys, include_deadline: true }),
       },
     ),
+  enterpriseOAFollowUp: (before?: string, orderId?: string) => {
+    const params = new URLSearchParams();
+    if (before) params.set("before", before);
+    if (orderId) params.set("order_id", orderId);
+    const query = params.toString();
+    return request<HubOAFollowUp>(
+      `/hub/enterprise/oa/requests/follow-up${query ? `?${query}` : ""}`,
+    );
+  },
   enterpriseCreateOARequest: (
     body: Pick<
       HubOARequest,
@@ -822,6 +869,16 @@ export const hubApi = {
       )}`,
       { method: "DELETE" },
     ),
+  checkJiraBookmarks: (keys: string[]) =>
+    request<{ items: { issue_key: string; state: HubJiraBookmarkState }[] }>(
+      "/hub/enterprise/jira/bookmarks/check",
+      { method: "POST", body: JSON.stringify({ issue_keys: keys }) },
+    ),
+  removeJiraBookmarks: (keys: string[]) =>
+    request<void>("/hub/enterprise/jira/bookmarks/remove", {
+      method: "POST",
+      body: JSON.stringify({ issue_keys: keys }),
+    }),
   getOverview: () => request<HubOverview>("/hub/admin/overview"),
   listAuditEvents: (params: HubListParams & { action?: string } = {}) =>
     request<HubPage<HubAuditEvent>>(listPath("/hub/admin/audit", params)),
