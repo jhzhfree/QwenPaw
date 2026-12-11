@@ -516,20 +516,20 @@ class EnterpriseAccess:
 
     async def _select_knowledge_bases(
         self, session: HubSession, question: str, requested: list[str] | None,
-    ) -> list[dict]:
+    ) -> tuple[list[dict], int]:
         entries = await self.bases(session)
         if requested is not None:
             index = {entry["id"]: entry for entry in entries}
             if any(base not in index for base in requested):
                 raise HTTPException(403, "Knowledge base unavailable")
-            return [index[base] for base in requested]
+            return [index[base] for base in requested], 0
         terms = _terms(question)
         entries.sort(
             key=lambda base: -len(
                 terms & _terms(f"{base['name']} {base['description']}")
             )
         )
-        return entries[:_KNOWLEDGE_BASE_LIMIT]
+        return entries[:_KNOWLEDGE_BASE_LIMIT], max(0, len(entries) - _KNOWLEDGE_BASE_LIMIT)
 
     async def _knowledge_chunks(
         self, session: HubSession, question: str, base: str, *, excerpt: bool,
@@ -576,21 +576,34 @@ class EnterpriseAccess:
         return {"results": completed, "unavailable": unavailable}
 
     async def search(self, session: HubSession, query: KnowledgeQuery):
-        selected = await self._select_knowledge_bases(
+        selected, _ = await self._select_knowledge_bases(
             session, query.question, [query.base] if query.base else None,
         )
         return await self._retrieve_knowledge(
             session, query.question, selected, excerpt=False,
         )
 
-    async def search_excerpts(self, session: HubSession, query: KnowledgeExcerptQuery):
-        if query.bases is not None and (query.base or len(set(query.bases)) != len(query.bases)):
+    async def plan_excerpts(self, session: HubSession, query: KnowledgeExcerptQuery) -> dict:
+        if query.bases is not None and (
+            query.base or len(set(query.bases)) != len(query.bases)
+        ):
             raise HTTPException(422, "Choose unique knowledge bases using one selector")
-        selected = await self._select_knowledge_bases(
-            session, query.question, [query.base] if query.base else query.bases,
+        requested = [query.base] if query.base else query.bases
+        selected, omitted = await self._select_knowledge_bases(
+            session, query.question, requested,
         )
-        result = await self._retrieve_knowledge(session, query.question, selected, excerpt=True)
-        return {"selected": selected, **result}
+        if self.knowledge and self.knowledge.fixed_base:
+            mode = "fixed"
+        else:
+            mode = "selected" if requested is not None else "automatic"
+        return {"selected": selected, "omitted": omitted, "mode": mode}
+
+    async def search_excerpts(self, session: HubSession, query: KnowledgeExcerptQuery):
+        scope = await self.plan_excerpts(session, query)
+        result = await self._retrieve_knowledge(
+            session, query.question, scope["selected"], excerpt=True,
+        )
+        return {**scope, **result}
 
     async def rpc(
         self,
@@ -867,7 +880,10 @@ def enterprise_router(
         )
 
     @router.get("/api/hub/enterprise/knowledge/bases")
-    async def knowledge_bases(session: HubSession = Depends(require_session)):
+    async def knowledge_bases(
+        response: Response, session: HubSession = Depends(require_session),
+    ):
+        response.headers["Cache-Control"] = "private, no-store"
         return await access.bases(session)
 
     @router.post("/api/hub/enterprise/knowledge/search")
@@ -883,6 +899,14 @@ def enterprise_router(
     ):
         response.headers["Cache-Control"] = "private, no-store"
         return await access.search_excerpts(session, body)
+
+    @router.post("/api/hub/enterprise/knowledge/plan")
+    async def knowledge_plan(
+        body: KnowledgeExcerptQuery, response: Response,
+        session: HubSession = Depends(require_session),
+    ):
+        response.headers["Cache-Control"] = "private, no-store"
+        return await access.plan_excerpts(session, body)
 
     @router.post("/api/hub/enterprise/jira/query")
     async def jira(

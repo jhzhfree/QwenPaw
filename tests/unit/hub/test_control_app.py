@@ -2648,7 +2648,7 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
             library = "KB_" + employee.upper()
             allowed_libraries = [library, *(extra_libraries if employee == "alice" else [])]
             if request.method == "GET":
-                data = [{"knowledgeBaseId": item, "name": "Procurement", "description": "Purchase policy"}
+                data = [{"knowledgeBaseId": item, "name": "Handbook" if item == "KB_SHARED" else "Procurement", "description": "Purchase policy"}
                         for item in allowed_libraries]
             else:
                 requested = json.loads(request.content)["knowledgeBaseId"]
@@ -2808,6 +2808,19 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         assert partial["results"][0]["base"]["id"] == "KB_ALICE"
         single = client.post(excerpts, headers=alice_headers, json={"question": "Purchase", "base": "KB_ALICE"}).json()
         assert [item["id"] for item in single["selected"]] == ["KB_ALICE"]
+        plan = path + "/knowledge/plan"
+        before = list(searched_libraries)
+        extra_libraries.extend(["KB_EXTRA1", "KB_EXTRA2", "KB_EXTRA3"])
+        planned = client.post(plan, headers=alice_headers, json={"question": "Handbook"})
+        assert planned.status_code == 200 and "no-store" in planned.headers["Cache-Control"]
+        assert planned.json()["mode"] == "automatic" and planned.json()["omitted"] == 1
+        assert [row["id"] for row in planned.json()["selected"]] == [
+            "KB_SHARED", "KB_ALICE", "KB_EXTRA1", "KB_EXTRA2",
+        ]
+        assert client.post(plan, headers=alice_headers, json={
+            "question": "Handbook", "bases": ["KB_BOB"],
+        }).status_code == 403
+        assert searched_libraries == before
         extra_libraries.clear()
         unavailable_libraries.clear()
         assert client.get(path + "/jira/projects", headers=alice_headers).json() == [
@@ -2910,6 +2923,8 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         time.sleep(0.3)
         assert client.get(policy, headers=_headers(secret)).json() == {"active": False}
         assert client.get(path + "/knowledge/bases", headers=alice_headers).status_code == 401
+        assert client.post(path + "/knowledge/plan", headers=alice_headers,
+                           json={"question": "Handbook"}).status_code == 401
         assert client.get(path + "/me/queries", headers=alice_headers).status_code == 401
         assert client.get(path + "/me/queries/" + query_id, headers=alice_headers).status_code == 401
         with TestClient(state.model_listener.app) as internal:
