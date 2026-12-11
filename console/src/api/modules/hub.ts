@@ -479,9 +479,11 @@ export const hubApi = {
     request<HubOARequest>(
       `/hub/enterprise/oa/requests/${encodeURIComponent(key)}/metadata`,
     ),
-  enterpriseOAStatusReceipt: (key: string) =>
+  enterpriseOAStatusReceipt: (key: string, includeTimeline = false) =>
     request<Record<string, unknown>>(
-      `/hub/enterprise/oa/requests/${encodeURIComponent(key)}/status-receipt`,
+      `/hub/enterprise/oa/requests/${encodeURIComponent(key)}/status-receipt${
+        includeTimeline ? "?include_timeline=true" : ""
+      }`,
     ),
   enterpriseOARequests: (before?: string, orderId?: string) => {
     const params = new URLSearchParams();

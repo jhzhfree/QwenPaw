@@ -882,6 +882,7 @@ it("opens an owned OA application and follows related records outside the loaded
     knowledge: false,
     jira: false,
     oa: true,
+    oa_timeline_enabled: true,
     client_id: "fixture",
     issuer: "https://hub.example.test/identity",
   });
@@ -947,13 +948,26 @@ it("opens an owned OA application and follows related records outside the loaded
       }),
     );
     await waitFor(() => expect(click).toHaveBeenCalledOnce());
-    expect(hubApi.enterpriseOAStatusReceipt).toHaveBeenCalledWith(childKey);
+    expect(hubApi.enterpriseOAStatusReceipt).toHaveBeenCalledWith(
+      childKey,
+      false,
+    );
     expect(click.mock.contexts[0]).toHaveProperty(
       "download",
       `oa-status-${childKey}.json`,
     );
     expect(createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:fixture");
+    const withTimeline = screen.getByRole("button", {
+      name: "hub.enterprise.oaDownloadStatusReceiptWithTimeline",
+    });
+    await waitFor(() => expect(withTimeline).toBeEnabled());
+    fireEvent.click(withTimeline);
+    await waitFor(() => expect(click).toHaveBeenCalledTimes(2));
+    expect(hubApi.enterpriseOAStatusReceipt).toHaveBeenLastCalledWith(
+      childKey,
+      true,
+    );
   } finally {
     click.mockRestore();
     vi.unstubAllGlobals();

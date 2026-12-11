@@ -3542,6 +3542,14 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
         assert data["state"] == "RECONCILED"
         assert data["reconciliation"] == "NOT_APPLIED"
         assert "private-review" not in exported.text
+        bundled_url = receipt_url + "?include_timeline=true"
+        assert recovered.get(bundled_url, headers=bob).status_code == 404
+        assert recovered.get(bundled_url, headers=alice).status_code == 502
+        timeline_events[0]["at"] = "2026-12-11T08:30:10Z"
+        bundled = recovered.get(bundled_url, headers=alice)
+        assert bundled.json()["events"] == [{"event": "SUBMITTED", "at": "2026-12-11T08:30:10Z"}]
+        assert "private-review" not in bundled.text
+        assert bundled.json()["approval_id"] == exported.json()["approval_id"]
         mismatched_assets.add(missed_key)
         assert recovered.get(receipt_url, headers=alice).status_code == 502
         mismatched_assets.clear()

@@ -584,6 +584,25 @@ function OARequestHistory({
     });
   }
 
+  function downloadStatusReceipt(key: string, includeTimeline: boolean) {
+    void run(async () => {
+      const receipt = await hubApi.enterpriseOAStatusReceipt(
+        key,
+        includeTimeline,
+      );
+      const url = URL.createObjectURL(
+        new Blob([JSON.stringify(receipt, null, 2)], {
+          type: "application/json",
+        }),
+      );
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `oa-status-${key}.json`;
+      link.click();
+      URL.revokeObjectURL(url);
+    });
+  }
+
   async function loadStatus(key: string) {
     let entry: HubOARequestStatus = { state: "CHECK_FAILED" };
     try {
@@ -818,27 +837,26 @@ function OARequestHistory({
             canRequestReconciliation={canRequestReconciliation}
           />
           {typeof status?.id === "string" && (
-            <Button
-              disabled={busy || formBusy}
-              onClick={() =>
-                void run(async () => {
-                  const key = selection.request_key;
-                  const receipt = await hubApi.enterpriseOAStatusReceipt(key);
-                  const url = URL.createObjectURL(
-                    new Blob([JSON.stringify(receipt, null, 2)], {
-                      type: "application/json",
-                    }),
-                  );
-                  const link = document.createElement("a");
-                  link.href = url;
-                  link.download = `oa-status-${key}.json`;
-                  link.click();
-                  URL.revokeObjectURL(url);
-                })
-              }
-            >
-              {t("hub.enterprise.oaDownloadStatusReceipt")}
-            </Button>
+            <Space wrap>
+              <Button
+                disabled={busy || formBusy}
+                onClick={() =>
+                  downloadStatusReceipt(selection.request_key, false)
+                }
+              >
+                {t("hub.enterprise.oaDownloadStatusReceipt")}
+              </Button>
+              {canViewTimeline && (
+                <Button
+                  disabled={busy || formBusy}
+                  onClick={() =>
+                    downloadStatusReceipt(selection.request_key, true)
+                  }
+                >
+                  {t("hub.enterprise.oaDownloadStatusReceiptWithTimeline")}
+                </Button>
+              )}
+            </Space>
           )}
           {canRequestReconciliation &&
             status?.state === "UNKNOWN" &&

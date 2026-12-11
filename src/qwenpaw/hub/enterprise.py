@@ -177,6 +177,7 @@ class OAStatusReceipt(BaseModel):
     expires_at: AwareDatetime | None = None
     reconciliation: Literal["APPLIED", "NOT_APPLIED"] | None = None
     receipt_outcome: Literal["APPLIED", "STALE"] | None = None
+    events: list[OATimelineEvent] | None = None
 
 
 def _matching_oa_status(status: dict, order_id: str) -> bool:
@@ -653,6 +654,23 @@ def enterprise_router(
             f"emp://write-requests/status?key={request_key}", session
         )
 
+    async def read_oa_timeline(
+        key: str, order_id: str, session: HubSession,
+    ) -> OATimeline:
+        if not access.settings.oa_timeline_enabled:
+            raise HTTPException(404, "OA request timeline is not enabled")
+        data = await oa_resource(
+            f"emp://write-requests/timeline?key={key}", session
+        )
+        if not _matching_oa_status(data, order_id):
+            raise HTTPException(
+                502, "OA timeline does not match the original request"
+            )
+        try:
+            return OATimeline.model_validate(data)
+        except ValidationError as error:
+            raise HTTPException(502, "Invalid OA timeline response") from error
+
     async def stored_oa_arguments(key: str, session: HubSession) -> dict:
         try:
             arguments = await run_in_threadpool(
@@ -925,6 +943,7 @@ def enterprise_router(
     async def status_receipt(
         request_key: UUID4,
         response: Response,
+        include_timeline: bool = False,
         session: HubSession = Depends(require_session),
     ) -> OAStatusReceipt:
         key = str(request_key)
@@ -933,6 +952,10 @@ def enterprise_router(
         )
         if summary is None:
             raise HTTPException(404, "OA request unavailable")
+        events = (
+            (await read_oa_timeline(key, summary["order_id"], session)).events
+            if include_timeline else None
+        )
         current = await oa_status(key, session)
         state = current.get("state")
         if (
@@ -951,6 +974,7 @@ def enterprise_router(
                 state=state,
                 observed_at=datetime.now(timezone.utc),
                 expires_at=current.get("expires_at"),
+                events=events,
                 reconciliation=(
                     current.get("reconciliation") if state == "RECONCILED" else None
                 ),
@@ -982,17 +1006,7 @@ def enterprise_router(
         )
         if key not in owned:
             raise HTTPException(404, "OA request unavailable")
-        data = await oa_resource(
-            f"emp://write-requests/timeline?key={key}", session
-        )
-        if not _matching_oa_status(data, owned[key]):
-            raise HTTPException(
-                502, "OA timeline does not match the original request"
-            )
-        try:
-            result = OATimeline.model_validate(data)
-        except ValidationError as error:
-            raise HTTPException(502, "Invalid OA timeline response") from error
+        result = await read_oa_timeline(key, owned[key], session)
         response.headers["Cache-Control"] = "private, no-store"
         return result
 

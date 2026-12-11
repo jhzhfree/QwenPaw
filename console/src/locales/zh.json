@@ -4937,6 +4937,7 @@
       "unknownOutcome": "请将审批申请编号交给审核人，先核对 OA 的办理结果。",
       "oaOutcomeApplied": "OA 已执行本次办理动作。",
       "oaOutcomeStale": "OA 工单的状态或版本已变化，本次动作未执行。",
+      "oaDownloadStatusReceiptWithTimeline": "下载含时间线的状态凭证",
       "oaDownloadStatusReceipt": "下载状态凭证",
       "oaApprovalDeadline": "审批截止时间 {{date}}",
       "oaApprovalExpired": "原审批已过期，无法继续办理。",
