@@ -761,80 +761,87 @@ it("explains OA conflicts and prepares a fresh request only after a live eligibl
   expect(fresh.request_key).not.toBe(requestKey);
 }, 20000);
 
-it("links a new OA application to the reconciliation result and refreshed order", async () => {
-  const requestKey = "33333333-3333-4333-8333-333333333333";
-  const orderId = "OA-1003";
-  vi.mocked(hubApi.enterpriseCreateOARequest).mockClear();
-  vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({
-    knowledge: false,
-    jira: false,
-    oa: true,
-    oa_submit_only_enabled: true,
-    client_id: "qwenpaw-fixture",
-    issuer: "https://hub.example.test/identity",
-  });
-  vi.mocked(hubApi.enterpriseOARequests).mockResolvedValue({
-    items: [
-      {
-        request_key: requestKey,
-        order_id: orderId,
-        action: "RETURN",
-        expected_version: 3,
-        created_at: "2026-12-10T08:31:00Z",
-      },
-    ],
-    next_cursor: null,
-  });
-  vi.mocked(hubApi.enterpriseOARequestStatuses).mockResolvedValue({
-    items: [{ request_key: requestKey, state: "RECONCILED" }],
-  });
-  vi.mocked(hubApi.enterpriseDecisionStatus).mockResolvedValue({
-    state: "RECONCILED",
-    reconciliation: "NOT_APPLIED",
-  });
-  vi.mocked(hubApi.enterpriseWorkOrder).mockResolvedValue({
-    asset_id: orderId,
-    status: "PENDING",
-    version: 6,
-  });
-  vi.mocked(hubApi.enterpriseCreateOARequest).mockResolvedValue({
-    state: "PENDING",
-  });
+it.each([
+  ["RECONCILED", "NOT_APPLIED", "oaPrepareReconciledReapplication"],
+  ["EXPIRED", undefined, "oaPrepareExpiredReapplication"],
+] as const)(
+  "links a new OA application after %s with the refreshed order",
+  async (state, reconciliation, button) => {
+    const requestKey = "33333333-3333-4333-8333-333333333333";
+    const orderId = "OA-1003";
+    vi.mocked(hubApi.enterpriseCreateOARequest).mockClear();
+    vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({
+      knowledge: false,
+      jira: false,
+      oa: true,
+      oa_submit_only_enabled: true,
+      client_id: "qwenpaw-fixture",
+      issuer: "https://hub.example.test/identity",
+    });
+    vi.mocked(hubApi.enterpriseOARequests).mockResolvedValue({
+      items: [
+        {
+          request_key: requestKey,
+          order_id: orderId,
+          action: "RETURN",
+          expected_version: 3,
+          created_at: "2026-12-10T08:31:00Z",
+        },
+      ],
+      next_cursor: null,
+    });
+    vi.mocked(hubApi.enterpriseOARequestStatuses).mockResolvedValue({
+      items: [{ request_key: requestKey, state }],
+    });
+    vi.mocked(hubApi.enterpriseDecisionStatus).mockResolvedValue({
+      state,
+      reconciliation,
+    });
+    vi.mocked(hubApi.enterpriseWorkOrder).mockResolvedValue({
+      asset_id: orderId,
+      status: "PENDING",
+      version: 6,
+    });
+    vi.mocked(hubApi.enterpriseCreateOARequest).mockResolvedValue({
+      state: "PENDING",
+    });
 
-  render(<EnterprisePanel revision={0} />);
-  fireEvent.click(
-    await screen.findByRole("button", {
-      name: "hub.enterprise.inspectOrder",
-    }),
-  );
-  fireEvent.click(
-    await screen.findByRole("button", {
-      name: "hub.enterprise.oaPrepareReconciledReapplication",
-    }),
-  );
-  const version = screen.getByLabelText("hub.enterprise.version");
-  await waitFor(() => expect(version).toHaveValue("6"));
-  expect(version).toBeDisabled();
-  expect(screen.getByLabelText("hub.enterprise.orderId")).toBeDisabled();
-  fireEvent.change(screen.getByLabelText("hub.enterprise.comment"), {
-    target: { value: "Rechecked the work order" },
-  });
-  fireEvent.click(
-    screen.getByRole("button", { name: "hub.enterprise.submit" }),
-  );
-  await waitFor(() =>
-    expect(hubApi.enterpriseCreateOARequest).toHaveBeenCalledOnce(),
-  );
-  const fresh = vi.mocked(hubApi.enterpriseCreateOARequest).mock.calls[0][0];
-  expect(fresh).toMatchObject({
-    order_id: orderId,
-    action: "RETURN",
-    expected_version: 6,
-    comment: "Rechecked the work order",
-    retry_of: requestKey,
-  });
-  expect(fresh.request_key).not.toBe(requestKey);
-}, 20000);
+    render(<EnterprisePanel revision={0} />);
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "hub.enterprise.inspectOrder",
+      }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: `hub.enterprise.${button}`,
+      }),
+    );
+    const version = screen.getByLabelText("hub.enterprise.version");
+    await waitFor(() => expect(version).toHaveValue("6"));
+    expect(version).toBeDisabled();
+    expect(screen.getByLabelText("hub.enterprise.orderId")).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("hub.enterprise.comment"), {
+      target: { value: "Rechecked the work order" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "hub.enterprise.submit" }),
+    );
+    await waitFor(() =>
+      expect(hubApi.enterpriseCreateOARequest).toHaveBeenCalledOnce(),
+    );
+    const fresh = vi.mocked(hubApi.enterpriseCreateOARequest).mock.calls[0][0];
+    expect(fresh).toMatchObject({
+      order_id: orderId,
+      action: "RETURN",
+      expected_version: 6,
+      comment: "Rechecked the work order",
+      retry_of: requestKey,
+    });
+    expect(fresh.request_key).not.toBe(requestKey);
+  },
+  20000,
+);
 
 it("opens an owned OA application and follows related records outside the loaded page", async () => {
   const parentKey = "33333333-3333-4333-8333-333333333333";
@@ -926,7 +933,10 @@ it("opens an owned OA application and follows related records outside the loaded
     );
     await waitFor(() => expect(click).toHaveBeenCalledOnce());
     expect(hubApi.enterpriseOAStatusReceipt).toHaveBeenCalledWith(childKey);
-    expect(click.mock.contexts[0].download).toBe(`oa-status-${childKey}.json`);
+    expect(click.mock.contexts[0]).toHaveProperty(
+      "download",
+      `oa-status-${childKey}.json`,
+    );
     expect(createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:fixture");
   } finally {

@@ -5093,6 +5093,7 @@
       "openByRequestKey": "Open by request key",
       "oaOriginalRequest": "Original request",
       "oaLinkedReapplication": "Linked reapplication",
+      "oaPrepareExpiredReapplication": "Reapply after approval expiry",
       "oaPrepareReconciledReapplication": "Prepare reapplication after reconciliation",
       "oaCancelReapplication": "Cancel reapplication",
       "oaReconciliationPending": "A reviewer needs to check the OA execution outcome.",

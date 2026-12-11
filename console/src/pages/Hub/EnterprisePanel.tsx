@@ -894,15 +894,20 @@ function OARequestHistory({
           )}
           {canResubmit &&
             !selection.successor_key &&
-            status?.state === "RECONCILED" &&
-            status.reconciliation === "NOT_APPLIED" && (
+            (status?.state === "EXPIRED" ||
+              (status?.state === "RECONCILED" &&
+                status.reconciliation === "NOT_APPLIED")) && (
               <Button
                 disabled={busy || formBusy}
                 onClick={() =>
                   void run(() => prepareNewRequest(selection, true))
                 }
               >
-                {t("hub.enterprise.oaPrepareReconciledReapplication")}
+                {t(
+                  status.state === "EXPIRED"
+                    ? "hub.enterprise.oaPrepareExpiredReapplication"
+                    : "hub.enterprise.oaPrepareReconciledReapplication",
+                )}
               </Button>
             )}
           {canWithdraw &&

@@ -880,13 +880,13 @@ def enterprise_router(
                 409, "OA request already has a linked reapplication"
             )
         status = await oa_status(retry_of, session)
-        if (
-            not _matching_oa_status(status, body.order_id)
-            or status.get("state") != "RECONCILED"
-            or status.get("reconciliation") != "NOT_APPLIED"
-        ):
+        may_reapply = status.get("state") == "EXPIRED" or (
+            status.get("state") == "RECONCILED"
+            and status.get("reconciliation") == "NOT_APPLIED"
+        )
+        if not _matching_oa_status(status, body.order_id) or not may_reapply:
             raise HTTPException(
-                409, "Original OA execution has not been ruled out"
+                409, "OA reapplication requires expiry or confirmed non-execution"
             )
         current = await work_order(body.order_id, session)
         if (

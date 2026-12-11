@@ -4914,6 +4914,7 @@
       "openByRequestKey": "按请求键打开申请",
       "oaOriginalRequest": "原申请",
       "oaLinkedReapplication": "关联新申请",
+      "oaPrepareExpiredReapplication": "审批过期后重新申请",
       "oaPrepareReconciledReapplication": "按对账结论重新申请",
       "oaCancelReapplication": "取消重新申请",
       "oaReconciliationPending": "OA 执行结果待审核人核对。",

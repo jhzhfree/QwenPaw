@@ -3546,4 +3546,22 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
         assert recovered.get(receipt_url, headers=alice).status_code == 502
         mismatched_assets.clear()
         assert recovered.post(f"{collection}/{child_key}/resume", headers=alice).status_code == 409
+        expired_link = {
+            **other_order,
+            "retry_of": other_key,
+            "request_key": str(uuid.uuid4()),
+            "expected_version": 4,
+            "comment": "Reapply after expiry",
+        }
+        assert recovered.post(collection, headers=alice, json=expired_link).status_code == 409
+        states[other_key] = "APPROVED"
+        assert recovered.post(collection, headers=alice, json=expired_link).status_code == 409
+        states[other_key] = "EXPIRED"
+        assert recovered.post(f"{collection}/{other_key}/resume", headers=alice).status_code == 409
+        assert recovered.post(collection, headers=bob, json=expired_link).status_code == 404
+        retried = recovered.post(collection, headers=alice, json=expired_link)
+        assert retried.json()["state"] == "PENDING"
+        assert recovered.get(f"{collection}/{other_key}/metadata", headers=alice).json()[
+            "successor_key"
+        ] == expired_link["request_key"]
         assert executed == [request_key, missed_key]
