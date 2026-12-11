@@ -999,6 +999,14 @@ it("keeps the project and update window when moving between Jira result pages", 
     issue_type: "Task",
   };
   const second = { ...first, issue_key: "OPS-42", summary: "Inspect delivery" };
+  vi.mocked(hubApi.enterpriseJiraQuery)
+    .mockClear()
+    .mockResolvedValueOnce({ ...second, asset_id: "OTHER" })
+    .mockResolvedValueOnce({
+      ...second,
+      asset_id: "OPS",
+      summary: "Authorized fresh detail",
+    });
   vi.mocked(hubApi.enterpriseJiraSearch)
     .mockClear()
     .mockResolvedValueOnce({
@@ -1044,6 +1052,19 @@ it("keeps the project and update window when moving between Jira result pages", 
   );
   await screen.findByText("OPS-42 Inspect delivery");
   expect(screen.queryByText("OPS-41 Inspect equipment")).toBeNull();
+  const details = screen.getByRole("button", {
+    name: "hub.enterprise.jiraInspectIssue",
+  });
+  fireEvent.click(details);
+  await screen.findByText("hub.enterprise.jiraIssueUnavailable");
+  expect(screen.getByText("OPS-42 Inspect delivery")).toBeVisible();
+  await waitFor(() => expect(details).toBeEnabled());
+  fireEvent.click(details);
+  await screen.findByText("OPS-42 Authorized fresh detail");
+  expect(hubApi.enterpriseJiraQuery).toHaveBeenLastCalledWith("OPS", "OPS-42");
+  fireEvent.click(screen.getByRole("button", { name: "common.close" }));
+  expect(screen.queryByText("OPS-42 Authorized fresh detail")).toBeNull();
+  expect(screen.getByText("OPS-42 Inspect delivery")).toBeVisible();
   fireEvent.click(
     screen.getByRole("button", { name: "hub.enterprise.jiraPreviousPage" }),
   );
@@ -1051,4 +1072,50 @@ it("keeps the project and update window when moving between Jira result pages", 
   expect(hubApi.enterpriseJiraSearch).toHaveBeenNthCalledWith(1, "OPS", 0, 30);
   expect(hubApi.enterpriseJiraSearch).toHaveBeenNthCalledWith(2, "OPS", 1, 30);
   expect(hubApi.enterpriseJiraSearch).toHaveBeenNthCalledWith(3, "OPS", 0, 30);
+}, 20000);
+
+it("keeps Jira project search available without a separate detail grant", async () => {
+  vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({
+    knowledge: false,
+    jira: true,
+    oa: false,
+    client_id: "fixture",
+    issuer: "https://hub.example.test/identity",
+  });
+  vi.mocked(hubApi.enterpriseJiraProjects).mockResolvedValue([
+    { key: "OPS", query: false, recent: false, search: true },
+  ]);
+  vi.mocked(hubApi.enterpriseJiraSearch).mockResolvedValue({
+    asset_id: "OPS",
+    start_at: 0,
+    has_more: false,
+    issues: [
+      {
+        issue_key: "OPS-41",
+        summary: "Search only",
+        status: "Open",
+        issue_type: "Task",
+      },
+    ],
+  });
+  render(<EnterprisePanel revision={0} />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "hub.enterprise.loadProjects" }),
+  );
+  await screen.findByLabelText("hub.enterprise.jiraUpdatedWithin");
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "hub.enterprise.recent" }),
+    ).toBeEnabled(),
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.enterprise.recent" }),
+  );
+  await screen.findByText("OPS-41 Search only");
+  expect(
+    screen.queryByRole("button", { name: "hub.enterprise.jiraInspectIssue" }),
+  ).toBeNull();
+  expect(
+    screen.queryByRole("link", { name: "hub.enterprise.jiraOpenInJira" }),
+  ).toBeNull();
 }, 20000);

@@ -5049,6 +5049,8 @@
       "jiraPreviousPage": "Previous page",
       "jiraNextPage": "Next page",
       "jiraOpenInJira": "Open {{key}} in Jira",
+      "jiraInspectIssue": "View {{key}} details",
+      "jiraIssueUnavailable": "This Jira issue is unavailable.",
       "recent": "List recent issues",
       "orderId": "Work order number",
       "action": "Decision",

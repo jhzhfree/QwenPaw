@@ -30,6 +30,7 @@ import {
   type HubOARequestState,
   type HubOARequestStatus,
   type HubJiraPage,
+  type HubJiraIssue,
   type HubJiraWindow,
   type HubOATimelineEvent,
   type HubEnterpriseCheck,
@@ -254,6 +255,7 @@ function Jira({ browseUrl }: { browseUrl?: string }) {
   const [issue, setIssue] = useState("");
   const [result, setResult] = useState<Record<string, unknown>>();
   const [page, setPage] = useState<HubJiraPage>();
+  const [preview, setPreview] = useState<HubJiraIssue>();
   const [pageOffsets, setPageOffsets] = useState([0]);
   const [days, setDays] = useState<HubJiraWindow | 0>(0);
   const selected = projects.find((entry) => entry.key === project);
@@ -265,12 +267,14 @@ function Jira({ browseUrl }: { browseUrl?: string }) {
   function clearResults() {
     setResult(undefined);
     setPage(undefined);
+    setPreview(undefined);
     setPageOffsets([0]);
   }
 
   function changePage(offsets: number[]) {
     void run(async () => {
       setPage(undefined);
+      setPreview(undefined);
       setPage(
         await hubApi.enterpriseJiraSearch(
           project,
@@ -279,6 +283,29 @@ function Jira({ browseUrl }: { browseUrl?: string }) {
         ),
       );
       setPageOffsets(offsets);
+    });
+  }
+
+  function inspectIssue(key: string) {
+    void run(async () => {
+      setPreview(undefined);
+      const data = await hubApi.enterpriseJiraQuery(project, key);
+      if (
+        data.code ||
+        data.asset_id !== project ||
+        data.issue_key !== key ||
+        typeof data.summary !== "string" ||
+        typeof data.status !== "string" ||
+        typeof data.issue_type !== "string"
+      ) {
+        throw new Error(t("hub.enterprise.jiraIssueUnavailable"));
+      }
+      setPreview({
+        issue_key: key,
+        summary: data.summary,
+        status: data.status,
+        issue_type: data.issue_type,
+      });
     });
   }
 
@@ -395,6 +422,9 @@ function Jira({ browseUrl }: { browseUrl?: string }) {
             htmlType="submit"
             disabled={!project || !allowed}
             loading={busy}
+            aria-label={t(
+              issueKey ? "hub.enterprise.search" : "hub.enterprise.recent",
+            )}
           >
             {t(issueKey ? "hub.enterprise.search" : "hub.enterprise.recent")}
           </Button>
@@ -412,8 +442,22 @@ function Jira({ browseUrl }: { browseUrl?: string }) {
             locale={{ emptyText: t("hub.enterprise.noResults") }}
             renderItem={(item) => (
               <List.Item
-                actions={
-                  browseUrl
+                actions={[
+                  ...(selected?.query
+                    ? [
+                        <Button
+                          key="inspect"
+                          type="link"
+                          disabled={busy}
+                          onClick={() => inspectIssue(item.issue_key)}
+                        >
+                          {t("hub.enterprise.jiraInspectIssue", {
+                            key: item.issue_key,
+                          })}
+                        </Button>,
+                      ]
+                    : []),
+                  ...(browseUrl
                     ? [
                         <JiraBrowseLink
                           key="browse"
@@ -421,8 +465,8 @@ function Jira({ browseUrl }: { browseUrl?: string }) {
                           issueKey={item.issue_key}
                         />,
                       ]
-                    : []
-                }
+                    : []),
+                ]}
               >
                 <List.Item.Meta
                   title={`${item.issue_key} ${item.summary}`}
@@ -459,6 +503,22 @@ function Jira({ browseUrl }: { browseUrl?: string }) {
               </Button>
             )}
           </Space>
+          {preview && (
+            <Card
+              size="small"
+              title={`${preview.issue_key} ${preview.summary}`}
+              extra={
+                <Button onClick={() => setPreview(undefined)}>
+                  {t("common.close")}
+                </Button>
+              }
+            >
+              <Space wrap>
+                <Tag>{preview.status}</Tag>
+                {preview.issue_type}
+              </Space>
+            </Card>
+          )}
         </>
       )}
     </Space>
