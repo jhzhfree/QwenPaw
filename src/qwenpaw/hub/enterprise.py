@@ -29,6 +29,7 @@ from pydantic import (
     ConfigDict,
     Field,
     StringConstraints,
+    TypeAdapter,
     UUID4,
     ValidationError,
 )
@@ -59,6 +60,7 @@ _OA_STATES = (
     "STALE",
     "WITHDRAWN",
 )
+_OA_DEADLINE = TypeAdapter(AwareDatetime)
 OrderId = Annotated[str, StringConstraints(pattern=_ID)]
 Project = Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]{1,49}$")]
 Comment = Annotated[
@@ -161,6 +163,7 @@ class OAStatusQuery(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     request_keys: list[UUID4] = Field(min_length=1, max_length=20)
+    include_deadline: bool = False
 
 
 class OAStatusReceipt(BaseModel):
@@ -1006,22 +1009,34 @@ def enterprise_router(
             session.user.user_id,
             keys,
         )
-        states: dict[str, str] = {}
+        statuses: dict[str, dict[str, str]] = {}
 
         async def check(key: str, order_id: str) -> None:
             try:
                 async with oa_status_slots:
                     current = await oa_status(key, session)
             except HTTPException as error:
-                states[key] = (
+                state = (
                     "UNAVAILABLE"
                     if error.status_code in (401, 403, 404)
                     else "CHECK_FAILED"
                 )
+                statuses[key] = {"state": state}
                 return
             state = current.get("state")
             if _matching_oa_status(current, order_id) and state in _OA_STATES:
-                states[key] = state
+                status = {"state": state}
+                deadline = current.get("expires_at")
+                if (
+                    body.include_deadline
+                    and state in ("PENDING", "APPROVED", "EXPIRED")
+                    and isinstance(deadline, str)
+                ):
+                    try:
+                        status["expires_at"] = _OA_DEADLINE.validate_python(deadline).isoformat()
+                    except ValidationError:
+                        pass  # Preserve the confirmed state on older gateways.
+                statuses[key] = status
 
         try:
             async with asyncio.timeout(12):
@@ -1035,9 +1050,9 @@ def enterprise_router(
             "items": [
                 {
                     "request_key": key,
-                    "state": states.get(
+                    **statuses.get(
                         key,
-                        "CHECK_FAILED" if key in owned else "UNAVAILABLE",
+                        {"state": "CHECK_FAILED" if key in owned else "UNAVAILABLE"},
                     ),
                 }
                 for key in keys

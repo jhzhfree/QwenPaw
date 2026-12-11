@@ -3557,6 +3557,21 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
         states[other_key] = "APPROVED"
         assert recovered.post(collection, headers=alice, json=expired_link).status_code == 409
         states[other_key] = "EXPIRED"
+        deadline_query = {
+            "request_keys": [other_key, missed_key], "include_deadline": True,
+        }
+        assert recovered.post(batches, headers=alice, json=deadline_query).json() == {
+            "items": [
+                {"request_key": other_key, "state": "EXPIRED", "expires_at": "2026-12-11T10:30:12+00:00"},
+                {"request_key": missed_key, "state": "RECONCILED"},
+            ]
+        }
+        assert recovered.post(batches, headers=bob, json=deadline_query).json() == {
+            "items": [
+                {"request_key": other_key, "state": "UNAVAILABLE"},
+                {"request_key": missed_key, "state": "UNAVAILABLE"},
+            ]
+        }
         assert recovered.post(f"{collection}/{other_key}/resume", headers=alice).status_code == 409
         assert recovered.post(collection, headers=bob, json=expired_link).status_code == 404
         retried = recovered.post(collection, headers=alice, json=expired_link)

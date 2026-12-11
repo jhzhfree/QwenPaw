@@ -791,7 +791,13 @@ it.each([
       next_cursor: null,
     });
     vi.mocked(hubApi.enterpriseOARequestStatuses).mockResolvedValue({
-      items: [{ request_key: requestKey, state }],
+      items: [
+        {
+          request_key: requestKey,
+          state,
+          expires_at: "2026-12-11T08:30:00Z",
+        },
+      ],
     });
     vi.mocked(hubApi.enterpriseDecisionStatus).mockResolvedValue({
       state,
@@ -807,6 +813,15 @@ it.each([
     });
 
     render(<EnterprisePanel revision={0} />);
+    await screen.findByText(`hub.enterprise.oaStates.${state}`);
+    if (state === "EXPIRED")
+      expect(
+        screen.getByText("hub.enterprise.oaApprovalDeadline"),
+      ).toBeVisible();
+    else
+      expect(
+        screen.queryByText("hub.enterprise.oaApprovalDeadline"),
+      ).toBeNull();
     fireEvent.click(
       await screen.findByRole("button", {
         name: "hub.enterprise.inspectOrder",

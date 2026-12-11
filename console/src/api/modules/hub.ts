@@ -36,6 +36,11 @@ export type HubOARequestState =
   | "UNAVAILABLE"
   | "CHECK_FAILED";
 
+export type HubOARequestStatus = {
+  state: HubOARequestState;
+  expires_at?: string;
+};
+
 export type HubOATimelineEvent = {
   event:
     | "SUBMITTED"
@@ -488,9 +493,12 @@ export const hubApi = {
     );
   },
   enterpriseOARequestStatuses: (keys: string[]) =>
-    request<{ items: { request_key: string; state: HubOARequestState }[] }>(
+    request<{ items: ({ request_key: string } & HubOARequestStatus)[] }>(
       "/hub/enterprise/oa/requests/statuses",
-      { method: "POST", body: JSON.stringify({ request_keys: keys }) },
+      {
+        method: "POST",
+        body: JSON.stringify({ request_keys: keys, include_deadline: true }),
+      },
     ),
   enterpriseCreateOARequest: (
     body: Pick<

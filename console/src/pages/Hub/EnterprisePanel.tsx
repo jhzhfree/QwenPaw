@@ -28,6 +28,7 @@ import {
   hubApi,
   type HubOARequest,
   type HubOARequestState,
+  type HubOARequestStatus,
   type HubOATimelineEvent,
   type HubEnterpriseCheck,
   type HubEmployeeEnterpriseService,
@@ -348,6 +349,17 @@ function oaReceiptOutcome(data?: Record<string, unknown>) {
     : data?.outcome;
 }
 
+function approvalDeadline(state: unknown, value: unknown) {
+  if (
+    (state !== "PENDING" && state !== "APPROVED" && state !== "EXPIRED") ||
+    typeof value !== "string"
+  ) {
+    return undefined;
+  }
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? date.toLocaleString() : undefined;
+}
+
 function OAApplicationResult({
   data,
   canRequestReconciliation = false,
@@ -358,8 +370,7 @@ function OAApplicationResult({
   const { t } = useTranslation();
   if (!data) return null;
   const outcome = oaReceiptOutcome(data);
-  const expiry =
-    typeof data.expires_at === "string" ? new Date(data.expires_at) : undefined;
+  const expiry = approvalDeadline(data.state, data.expires_at);
   return (
     <>
       {outcome === "APPLIED" && (
@@ -371,17 +382,11 @@ function OAApplicationResult({
       {data.state === "STALE" && (
         <Alert type="warning" message={t("hub.enterprise.oaApprovalStale")} />
       )}
-      {expiry &&
-        Number.isFinite(expiry.getTime()) &&
-        (data.state === "PENDING" ||
-          data.state === "APPROVED" ||
-          data.state === "EXPIRED") && (
-          <Typography.Text>
-            {t("hub.enterprise.oaApprovalDeadline", {
-              date: expiry.toLocaleString(),
-            })}
-          </Typography.Text>
-        )}
+      {expiry && (
+        <Typography.Text>
+          {t("hub.enterprise.oaApprovalDeadline", { date: expiry })}
+        </Typography.Text>
+      )}
       {data.state === "EXPIRED" && (
         <Alert type="warning" message={t("hub.enterprise.oaApprovalExpired")} />
       )}
@@ -426,20 +431,20 @@ function OAApplicationResult({
 }
 
 async function readOARequestStates(keys: string[]) {
-  const states: Record<string, HubOARequestState> = Object.fromEntries(
-    keys.map((key) => [key, "CHECK_FAILED"]),
+  const statuses: Record<string, HubOARequestStatus> = Object.fromEntries(
+    keys.map((key) => [key, { state: "CHECK_FAILED" }]),
   );
-  if (!keys.length) return states;
+  if (!keys.length) return statuses;
   try {
     const page = await hubApi.enterpriseOARequestStatuses(keys);
-    for (const item of page.items) {
-      if (Object.prototype.hasOwnProperty.call(states, item.request_key))
-        states[item.request_key] = item.state;
+    for (const { request_key: key, state, expires_at } of page.items) {
+      if (Object.prototype.hasOwnProperty.call(statuses, key))
+        statuses[key] = { state, expires_at };
     }
   } catch {
     // The list remains usable through the single-application status lookup.
   }
-  return states;
+  return statuses;
 }
 
 function OARequestTimeline({ requestKey }: { requestKey: string }) {
@@ -504,7 +509,7 @@ function OARequestHistory({
   const { t } = useTranslation();
   const { busy, error, run } = useAction();
   const [items, setItems] = useState<HubOARequest[]>([]);
-  const [states, setStates] = useState<Record<string, HubOARequestState>>({});
+  const [states, setStates] = useState<Record<string, HubOARequestStatus>>({});
   const [filter, setFilter] = useState<HubOARequestState | "all">("all");
   const [orderInput, setOrderInput] = useState("");
   const [orderQuery, setOrderQuery] = useState("");
@@ -580,7 +585,7 @@ function OARequestHistory({
   }
 
   async function loadStatus(key: string) {
-    let state: HubOARequestState = "CHECK_FAILED";
+    let entry: HubOARequestStatus = { state: "CHECK_FAILED" };
     try {
       const current = await hubApi.enterpriseDecisionStatus(key);
       setStatus(current);
@@ -588,20 +593,26 @@ function OARequestHistory({
         typeof current.state === "string" &&
         Object.prototype.hasOwnProperty.call(oaStateColors, current.state)
       ) {
-        state = current.state as HubOARequestState;
+        entry = {
+          state: current.state as HubOARequestState,
+          expires_at:
+            typeof current.expires_at === "string"
+              ? current.expires_at
+              : undefined,
+        };
       }
       return current;
     } finally {
-      setStates((previous) => ({ ...previous, [key]: state }));
+      setStates((previous) => ({ ...previous, [key]: entry }));
     }
   }
 
   const visible =
     filter === "all"
       ? items
-      : items.filter((item) => states[item.request_key] === filter);
+      : items.filter((item) => states[item.request_key]?.state === filter);
   const details = result ?? status;
-  const selectedState = selection && states[selection.request_key];
+  const selectedState = selection && states[selection.request_key]?.state;
 
   return (
     <Card
@@ -700,48 +711,55 @@ function OARequestHistory({
               : "hub.enterprise.noRequests",
           ),
         }}
-        renderItem={(request) => (
-          <List.Item
-            actions={[
-              <Button
-                key="status"
-                disabled={busy || loading}
-                onClick={() => inspect(request)}
-                aria-label={t("hub.enterprise.inspectOrder", {
-                  id: request.order_id,
+        renderItem={(request) => {
+          const entry = states[request.request_key];
+          const expiry = approvalDeadline(entry?.state, entry?.expires_at);
+          return (
+            <List.Item
+              actions={[
+                <Button
+                  key="status"
+                  disabled={busy || loading}
+                  onClick={() => inspect(request)}
+                  aria-label={t("hub.enterprise.inspectOrder", {
+                    id: request.order_id,
+                  })}
+                >
+                  {t("hub.enterprise.checkStatus")}
+                </Button>,
+              ]}
+            >
+              <List.Item.Meta
+                title={
+                  <Space wrap>
+                    {request.order_id}
+                    <Tag color={entry && oaStateColors[entry.state]}>
+                      {entry
+                        ? t(`hub.enterprise.oaStates.${entry.state}`)
+                        : t("hub.enterprise.checkingRequests")}
+                    </Tag>
+                    {expiry && (
+                      <Typography.Text type="secondary">
+                        {t("hub.enterprise.oaApprovalDeadline", {
+                          date: expiry,
+                        })}
+                      </Typography.Text>
+                    )}
+                  </Space>
+                }
+                description={t("hub.enterprise.requestSummary", {
+                  action: t(
+                    request.action === "COMPLETE"
+                      ? "hub.enterprise.complete"
+                      : "hub.enterprise.return",
+                  ),
+                  version: request.expected_version,
+                  date: new Date(request.created_at).toLocaleString(),
                 })}
-              >
-                {t("hub.enterprise.checkStatus")}
-              </Button>,
-            ]}
-          >
-            <List.Item.Meta
-              title={
-                <Space wrap>
-                  {request.order_id}
-                  <Tag color={oaStateColors[states[request.request_key]]}>
-                    {states[request.request_key]
-                      ? t(
-                          `hub.enterprise.oaStates.${
-                            states[request.request_key]
-                          }`,
-                        )
-                      : t("hub.enterprise.checkingRequests")}
-                  </Tag>
-                </Space>
-              }
-              description={t("hub.enterprise.requestSummary", {
-                action: t(
-                  request.action === "COMPLETE"
-                    ? "hub.enterprise.complete"
-                    : "hub.enterprise.return",
-                ),
-                version: request.expected_version,
-                date: new Date(request.created_at).toLocaleString(),
-              })}
-            />
-          </List.Item>
-        )}
+              />
+            </List.Item>
+          );
+        }}
       />
       {cursor && (
         <Button
@@ -838,7 +856,7 @@ function OARequestHistory({
                       setStatus(submitted);
                       setStates((previous) => ({
                         ...previous,
-                        [key]: submitted.state,
+                        [key]: { state: submitted.state },
                       }));
                       if (submitted.state === "SUCCEEDED")
                         await loadStatus(key).catch(() => undefined);
@@ -875,7 +893,7 @@ function OARequestHistory({
                     setStatus(current);
                     setStates((previous) => ({
                       ...previous,
-                      [selection.request_key]: current.state,
+                      [selection.request_key]: { state: current.state },
                     }));
                   })
                 }
@@ -929,7 +947,7 @@ function OARequestHistory({
                       setStatus(withdrawn);
                       setStates((previous) => ({
                         ...previous,
-                        [key]: withdrawn.state,
+                        [key]: { state: withdrawn.state },
                       }));
                     } catch (failure) {
                       const current = await loadStatus(key).catch(
