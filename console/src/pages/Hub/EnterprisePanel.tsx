@@ -799,6 +799,29 @@ function OARequestHistory({
             data={details}
             canRequestReconciliation={canRequestReconciliation}
           />
+          {typeof status?.id === "string" && (
+            <Button
+              disabled={busy || formBusy}
+              onClick={() =>
+                void run(async () => {
+                  const key = selection.request_key;
+                  const receipt = await hubApi.enterpriseOAStatusReceipt(key);
+                  const url = URL.createObjectURL(
+                    new Blob([JSON.stringify(receipt, null, 2)], {
+                      type: "application/json",
+                    }),
+                  );
+                  const link = document.createElement("a");
+                  link.href = url;
+                  link.download = `oa-status-${key}.json`;
+                  link.click();
+                  URL.revokeObjectURL(url);
+                })
+              }
+            >
+              {t("hub.enterprise.oaDownloadStatusReceipt")}
+            </Button>
+          )}
           {canRequestReconciliation &&
             status?.state === "UNKNOWN" &&
             !status.reconciliation_requested_at && (

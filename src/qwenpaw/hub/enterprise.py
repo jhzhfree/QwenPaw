@@ -12,6 +12,7 @@ import re
 import ssl
 import time
 from collections.abc import AsyncIterator
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
@@ -160,6 +161,19 @@ class OAStatusQuery(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     request_keys: list[UUID4] = Field(min_length=1, max_length=20)
+
+
+class OAStatusReceipt(BaseModel):
+    request_key: UUID4
+    approval_id: UUID
+    order_id: OrderId
+    action: Literal["COMPLETE", "RETURN"]
+    expected_version: int
+    state: str
+    observed_at: AwareDatetime
+    expires_at: AwareDatetime | None = None
+    reconciliation: Literal["APPLIED", "NOT_APPLIED"] | None = None
+    receipt_outcome: Literal["APPLIED", "STALE"] | None = None
 
 
 def _matching_oa_status(status: dict, order_id: str) -> bool:
@@ -899,6 +913,56 @@ def enterprise_router(
         if result is None:
             raise HTTPException(404, "OA request unavailable")
         response.headers["Cache-Control"] = "private, no-store"
+        return result
+
+    @router.get(
+        "/api/hub/enterprise/oa/requests/{request_key}/status-receipt",
+        response_model_exclude_none=True,
+    )
+    async def status_receipt(
+        request_key: UUID4,
+        response: Response,
+        session: HubSession = Depends(require_session),
+    ) -> OAStatusReceipt:
+        key = str(request_key)
+        summary = await run_in_threadpool(
+            request_store().summary, session.user.user_id, key
+        )
+        if summary is None:
+            raise HTTPException(404, "OA request unavailable")
+        current = await oa_status(key, session)
+        state = current.get("state")
+        if (
+            not _matching_oa_status(current, summary["order_id"])
+            or state not in _OA_STATES
+        ):
+            raise HTTPException(502, "OA status does not match the request")
+        receipt = current.get("receipt")
+        try:
+            result = OAStatusReceipt(
+                request_key=request_key,
+                approval_id=current.get("id"),
+                order_id=summary["order_id"],
+                action=summary["action"],
+                expected_version=summary["expected_version"],
+                state=state,
+                observed_at=datetime.now(timezone.utc),
+                expires_at=current.get("expires_at"),
+                reconciliation=(
+                    current.get("reconciliation") if state == "RECONCILED" else None
+                ),
+                receipt_outcome=(
+                    receipt.get("outcome")
+                    if state == "SUCCEEDED" and isinstance(receipt, dict)
+                    else None
+                ),
+            )
+        except ValidationError as error:
+            raise HTTPException(502, "Invalid OA status receipt") from error
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["Content-Disposition"] = (
+            f'attachment; filename="oa-status-{key}.json"'
+        )
         return result
 
     @router.get("/api/hub/enterprise/oa/requests/{request_key}/timeline")

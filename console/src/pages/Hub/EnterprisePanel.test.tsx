@@ -23,6 +23,7 @@ vi.mock("../../api/modules/hub", () => ({
     enterpriseDecisionStatus: vi.fn(),
     enterpriseOARequests: vi.fn(),
     enterpriseOARequestMetadata: vi.fn(),
+    enterpriseOAStatusReceipt: vi.fn(),
     enterpriseOARequestStatuses: vi.fn(),
     enterpriseCreateOARequest: vi.fn(),
     enterpriseResumeOARequest: vi.fn(),
@@ -868,7 +869,12 @@ it("opens an owned OA application and follows related records outside the loaded
   });
   vi.mocked(hubApi.enterpriseDecisionStatus).mockResolvedValue({
     state: "PENDING",
+    id: "approval-1",
     expires_at: "2026-12-11T08:30:00Z",
+  });
+  vi.mocked(hubApi.enterpriseOAStatusReceipt).mockResolvedValue({
+    approval_id: "approval-1",
+    state: "PENDING",
   });
 
   render(<EnterprisePanel revision={0} />);
@@ -900,4 +906,31 @@ it("opens an owned OA application and follows related records outside the loaded
     2,
     childKey,
   );
+  const createObjectURL = vi.fn(() => "blob:fixture");
+  const revokeObjectURL = vi.fn();
+  vi.stubGlobal(
+    "URL",
+    class extends URL {
+      static createObjectURL = createObjectURL;
+      static revokeObjectURL = revokeObjectURL;
+    },
+  );
+  const click = vi
+    .spyOn(HTMLAnchorElement.prototype, "click")
+    .mockImplementation(() => {});
+  try {
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "hub.enterprise.oaDownloadStatusReceipt",
+      }),
+    );
+    await waitFor(() => expect(click).toHaveBeenCalledOnce());
+    expect(hubApi.enterpriseOAStatusReceipt).toHaveBeenCalledWith(childKey);
+    expect(click.mock.contexts[0].download).toBe(`oa-status-${childKey}.json`);
+    expect(createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:fixture");
+  } finally {
+    click.mockRestore();
+    vi.unstubAllGlobals();
+  }
 }, 20000);

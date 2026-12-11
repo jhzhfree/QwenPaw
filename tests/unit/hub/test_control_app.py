@@ -3063,6 +3063,12 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
                 ),
                 "state": states[request_key],
             }
+            data.update(
+                id="55555555-5555-8555-8555-555555555555",
+                expires_at="2026-12-11T10:30:12Z",
+                reviewer="private-reviewer",
+                reviewNote="private-review-note",
+            )
             if data["state"] == "SUCCEEDED":
                 data["receipt"] = receipt
             if data["state"] == "RECONCILED":
@@ -3520,5 +3526,24 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
         assert recovered.get(metadata_url, headers=bob).status_code == 404
         assert recovered.get(f"{collection}/not-a-uuid/metadata", headers=alice).status_code == 422
         assert reads == reads_before
+        receipt_url = f"{collection}/{missed_key}/status-receipt"
+        assert recovered.get(receipt_url, headers=bob).status_code == 404
+        assert reads == reads_before
+        exported = recovered.get(receipt_url, headers=alice)
+        assert exported.status_code == 200
+        assert "no-store" in exported.headers["Cache-Control"]
+        assert f"oa-status-{missed_key}.json" in exported.headers["Content-Disposition"]
+        data = exported.json()
+        assert set(data) == {
+            "request_key", "approval_id", "order_id", "action", "expected_version",
+            "state", "observed_at", "expires_at", "reconciliation",
+        }
+        assert data["request_key"] == missed_key
+        assert data["state"] == "RECONCILED"
+        assert data["reconciliation"] == "NOT_APPLIED"
+        assert "private-review" not in exported.text
+        mismatched_assets.add(missed_key)
+        assert recovered.get(receipt_url, headers=alice).status_code == 502
+        mismatched_assets.clear()
         assert recovered.post(f"{collection}/{child_key}/resume", headers=alice).status_code == 409
         assert executed == [request_key, missed_key]

@@ -5115,6 +5115,7 @@
       "unknownOutcome": "Give the reviewer the approval request ID so they can check the outcome in OA first.",
       "oaOutcomeApplied": "OA completed this action.",
       "oaOutcomeStale": "The OA work order's status or version changed. This action was not applied.",
+      "oaDownloadStatusReceipt": "Download status receipt",
       "oaApprovalDeadline": "Approval deadline: {{date}}",
       "oaApprovalExpired": "This approval has expired and cannot be used.",
       "oaApprovalStale": "The previous approval is no longer valid. Read the work order again and submit a new request.",
