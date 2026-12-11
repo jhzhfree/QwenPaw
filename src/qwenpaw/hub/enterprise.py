@@ -53,6 +53,7 @@ _JIRA_ISSUE = r"^[A-Z][A-Z0-9_]{0,31}-[1-9][0-9]{0,17}$"
 _JIRA_MAX_OFFSET = 990
 _KNOWLEDGE_BASE_LIMIT = 4
 _KNOWLEDGE_CHUNK_LIMIT = 5
+_KNOWLEDGE_QUEUE_WAIT = 2
 _EXCERPT_LENGTH = 1200
 _OA_STATES = (
     "PENDING",
@@ -82,6 +83,7 @@ class KnowledgeSettings(BaseModel):
     audience: str = Field(min_length=1, max_length=256)
     api_key_file: Path
     fixed_base: str | None = Field(default=None, pattern=_BASE)
+    retrieval_concurrency: int = Field(default=8, strict=True, ge=1, le=16)
 
 
 class EnterpriseSettings(BaseModel):
@@ -365,6 +367,9 @@ class EnterpriseAccess:
         ):
             raise ValueError("MCP requires a dedicated workload status secret")
         self.knowledge = settings.knowledge
+        self._knowledge_slots = asyncio.Semaphore(
+            self.knowledge.retrieval_concurrency if self.knowledge else 1
+        )
         self.akb_origin = (
             _https(self.knowledge.origin, r"/") if self.knowledge else None
         )
@@ -535,11 +540,18 @@ class EnterpriseAccess:
     async def _knowledge_chunks(
         self, session: HubSession, question: str, base: str, *, excerpt: bool, top_k: int,
     ) -> list:
-        data = await self._akb(
-            session,
-            "retrievals?view=excerpt" if excerpt else "retrievals",
-            {"knowledgeBaseId": base, "question": question, "topK": top_k},
-        )
+        try:
+            await asyncio.wait_for(self._knowledge_slots.acquire(), _KNOWLEDGE_QUEUE_WAIT)
+        except TimeoutError as error:
+            raise HTTPException(429, "Knowledge retrieval is busy") from error
+        try:
+            data = await self._akb(
+                session,
+                "retrievals?view=excerpt" if excerpt else "retrievals",
+                {"knowledgeBaseId": base, "question": question, "topK": top_k},
+            )
+        finally:
+            self._knowledge_slots.release()
         if not isinstance(data, dict) or not isinstance(data.get("chunks"), list):
             raise HTTPException(502, "Invalid AKB retrieval")
         return data["chunks"][:top_k]
