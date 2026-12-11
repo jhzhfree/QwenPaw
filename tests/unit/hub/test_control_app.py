@@ -2751,6 +2751,7 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
     ) as client:
         assert client.get("/api/hub/enterprise").status_code == 401
         alice_token, lookup = _ad_session_with_reader(client, monkeypatch)
+        alice_identity = lookup.return_value
         alice = client.get("/api/hub/me", headers=_headers(alice_token)).json()
         bob_identity = DirectoryIdentity(uuid.uuid4(), "bob@example.test", False)
         lookup.return_value = bob_identity
@@ -2823,6 +2824,9 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         assert searched_libraries == before
         extra_libraries.clear()
         unavailable_libraries.clear()
+        assert client.post(excerpts, headers=alice_headers, json={
+            "question": "Purchase", "bases": ["KB_SHARED"],
+        }).status_code == 403
         assert client.get(path + "/jira/projects", headers=alice_headers).json() == [
             {"key": "OPS", "query": True, "recent": False, "search": True},
         ]

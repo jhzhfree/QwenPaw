@@ -1151,7 +1151,7 @@ it("previews live knowledge scope and renders readable excerpts for chosen libra
     omitted: 0,
   };
   vi.mocked(hubApi.enterpriseKnowledgePlan).mockResolvedValue(scope);
-  vi.mocked(hubApi.enterpriseKnowledgeExcerpts).mockResolvedValue({
+  const partial = {
     ...scope,
     results: [
       {
@@ -1168,7 +1168,24 @@ it("previews live knowledge scope and renders readable excerpts for chosen libra
       },
     ],
     unavailable: [leave.id],
-  });
+  };
+  vi.mocked(hubApi.enterpriseKnowledgeExcerpts)
+    .mockResolvedValueOnce(partial)
+    .mockResolvedValueOnce({
+      ...scope,
+      selected: [leave],
+      unavailable: [],
+      results: [
+        {
+          base: leave,
+          chunks: [
+            { content: "Leave policy after recovery", truncated: false },
+          ],
+        },
+      ],
+    })
+    .mockResolvedValueOnce(partial)
+    .mockRejectedValueOnce(new Error("Library access was revoked"));
   render(<EnterprisePanel revision={0} />);
   const load = await screen.findByRole("button", {
     name: "hub.enterprise.loadBases",
@@ -1204,6 +1221,28 @@ it("previews live knowledge scope and renders readable excerpts for chosen libra
     "payroll rules",
     [payroll.id, leave.id],
   );
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: "hub.enterprise.knowledgeRetryLibrary",
+    }),
+  );
+  await screen.findByText("Leave policy after recovery");
+  expect(hubApi.enterpriseKnowledgeExcerpts).toHaveBeenLastCalledWith(
+    "payroll rules",
+    [leave.id],
+  );
+  expect(screen.queryByText("Payroll policy excerpt")).toBeNull();
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.enterprise.search" }),
+  );
+  await screen.findByText("Payroll policy excerpt");
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: "hub.enterprise.knowledgeRetryLibrary",
+    }),
+  );
+  await screen.findByText("Library access was revoked");
+  expect(screen.queryByText("Payroll policy excerpt")).toBeNull();
   fireEvent.change(question, { target: { value: "other question" } });
   expect(screen.queryByText("Payroll policy excerpt")).toBeNull();
 }, 20000);

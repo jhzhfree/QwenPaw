@@ -5039,6 +5039,7 @@
       "knowledgeNoBases": "No libraries are available for search.",
       "knowledgePage": "Page {{page}}",
       "knowledgeTruncated": "This excerpt is truncated.",
+      "knowledgeRetryLibrary": "Retry {{name}}",
       "knowledgeMode": {
         "automatic": "Selected automatically",
         "selected": "Selected manually",

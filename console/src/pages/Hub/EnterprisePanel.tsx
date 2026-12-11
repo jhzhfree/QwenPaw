@@ -139,6 +139,7 @@ function Knowledge() {
   const [bases, setBases] = useState<HubKnowledgeBase[]>([]);
   const [plan, setPlan] = useState<HubKnowledgePlan>();
   const [result, setResult] = useState<HubKnowledgeExcerpts>();
+  const [searchedQuestion, setSearchedQuestion] = useState("");
   const [query, setQuery] = useState("");
   const [baseIds, setBaseIds] = useState<string[]>([]);
   const scope = result ?? plan;
@@ -147,6 +148,17 @@ function Knowledge() {
   function clearResults() {
     setResult(undefined);
     setPlan(undefined);
+    setSearchedQuestion("");
+  }
+
+  function retrieve(question: string, selected?: string[]) {
+    if (!question || busy) return;
+    void run(async () => {
+      clearResults();
+      const next = await hubApi.enterpriseKnowledgeExcerpts(question, selected);
+      setResult(next);
+      setSearchedQuestion(question);
+    });
   }
 
   return (
@@ -164,17 +176,7 @@ function Knowledge() {
       >
         {t("hub.enterprise.loadBases")}
       </Button>
-      <Form
-        layout="vertical"
-        onFinish={() =>
-          void run(async () => {
-            clearResults();
-            setResult(
-              await hubApi.enterpriseKnowledgeExcerpts(query.trim(), selector),
-            );
-          })
-        }
-      >
+      <Form layout="vertical" onFinish={() => retrieve(query.trim(), selector)}>
         <Form.Item label={t("hub.enterprise.base")} htmlFor="enterprise-base">
           <Select
             id="enterprise-base"
@@ -282,6 +284,24 @@ function Knowledge() {
               )
               .join(", "),
           })}
+          action={
+            <Space wrap>
+              {result.unavailable.map((id) => (
+                <Button
+                  key={id}
+                  size="small"
+                  disabled={busy || !searchedQuestion}
+                  onClick={() => retrieve(searchedQuestion, [id])}
+                >
+                  {t("hub.enterprise.knowledgeRetryLibrary", {
+                    name:
+                      result.selected.find((library) => library.id === id)
+                        ?.name ?? id,
+                  })}
+                </Button>
+              ))}
+            </Space>
+          }
         />
       )}
       {result?.results.map((item) => (
