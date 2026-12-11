@@ -4910,6 +4910,8 @@
       "confirmWithdrawal": "确认撤回",
       "loadOATimeline": "查看审批时间线",
       "requestOAReconciliation": "请求对账",
+      "requestKeyLookup": "申请请求键",
+      "openByRequestKey": "按请求键打开申请",
       "oaOriginalRequest": "原申请",
       "oaLinkedReapplication": "关联新申请",
       "oaPrepareReconciledReapplication": "按对账结论重新申请",

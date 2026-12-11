@@ -22,6 +22,7 @@ vi.mock("../../api/modules/hub", () => ({
     enterpriseDecision: vi.fn(),
     enterpriseDecisionStatus: vi.fn(),
     enterpriseOARequests: vi.fn(),
+    enterpriseOARequestMetadata: vi.fn(),
     enterpriseOARequestStatuses: vi.fn(),
     enterpriseCreateOARequest: vi.fn(),
     enterpriseResumeOARequest: vi.fn(),
@@ -832,4 +833,69 @@ it("links a new OA application to the reconciliation result and refreshed order"
     retry_of: requestKey,
   });
   expect(fresh.request_key).not.toBe(requestKey);
+}, 20000);
+
+it("opens an owned OA application and follows related records outside the loaded page", async () => {
+  const parentKey = "33333333-3333-4333-8333-333333333333";
+  const childKey = "44444444-4444-4444-8444-444444444444";
+  const summary = {
+    order_id: "OA-1003",
+    action: "COMPLETE" as const,
+    expected_version: 3,
+    created_at: "2026-12-10T08:31:00Z",
+  };
+  vi.mocked(hubApi.enterpriseOARequestMetadata)
+    .mockResolvedValueOnce({
+      ...summary,
+      request_key: parentKey,
+      successor_key: childKey,
+    })
+    .mockResolvedValueOnce({
+      ...summary,
+      request_key: childKey,
+      retry_of: parentKey,
+    });
+  vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({
+    knowledge: false,
+    jira: false,
+    oa: true,
+    client_id: "fixture",
+    issuer: "https://hub.example.test/identity",
+  });
+  vi.mocked(hubApi.enterpriseOARequests).mockResolvedValue({
+    items: [],
+    next_cursor: null,
+  });
+  vi.mocked(hubApi.enterpriseDecisionStatus).mockResolvedValue({
+    state: "PENDING",
+  });
+
+  render(<EnterprisePanel revision={0} />);
+  fireEvent.change(
+    await screen.findByLabelText("hub.enterprise.requestKeyLookup"),
+    {
+      target: { value: parentKey },
+    },
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.enterprise.openByRequestKey" }),
+  );
+  const follow = await screen.findByRole("button", {
+    name: "hub.enterprise.oaLinkedReapplication " + childKey,
+  });
+  await waitFor(() => expect(follow).toBeEnabled());
+  fireEvent.click(follow);
+  expect(
+    await screen.findByRole("button", {
+      name: "hub.enterprise.oaOriginalRequest " + parentKey,
+    }),
+  ).toBeVisible();
+  expect(hubApi.enterpriseOARequestMetadata).toHaveBeenNthCalledWith(
+    1,
+    parentKey,
+  );
+  expect(hubApi.enterpriseOARequestMetadata).toHaveBeenNthCalledWith(
+    2,
+    childKey,
+  );
 }, 20000);

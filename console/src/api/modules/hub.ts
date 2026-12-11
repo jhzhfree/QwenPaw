@@ -470,6 +470,10 @@ export const hubApi = {
     request<Record<string, unknown>>(
       `/hub/enterprise/oa/requests/${encodeURIComponent(key)}`,
     ),
+  enterpriseOARequestMetadata: (key: string) =>
+    request<HubOARequest>(
+      `/hub/enterprise/oa/requests/${encodeURIComponent(key)}/metadata`,
+    ),
   enterpriseOARequests: (before?: string, orderId?: string) => {
     const params = new URLSearchParams();
     if (before) params.set("before", before);

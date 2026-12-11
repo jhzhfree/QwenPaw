@@ -3512,5 +3512,13 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
         assert rows[missed_key]["successor_key"] == child_key
         assert rows[child_key]["retry_of"] == missed_key
         assert "retry_of" not in rows[request_key]
+        reads_before = list(reads)
+        metadata_url = f"{collection}/{child_key}/metadata"
+        metadata = recovered.get(metadata_url, headers=alice)
+        assert metadata.json() == rows[child_key]
+        assert "no-store" in metadata.headers["Cache-Control"]
+        assert recovered.get(metadata_url, headers=bob).status_code == 404
+        assert recovered.get(f"{collection}/not-a-uuid/metadata", headers=alice).status_code == 422
+        assert reads == reads_before
         assert recovered.post(f"{collection}/{child_key}/resume", headers=alice).status_code == 409
         assert executed == [request_key, missed_key]

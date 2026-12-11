@@ -5089,6 +5089,8 @@
       "confirmWithdrawal": "Confirm withdrawal",
       "loadOATimeline": "View approval timeline",
       "requestOAReconciliation": "Request reconciliation",
+      "requestKeyLookup": "Request key",
+      "openByRequestKey": "Open by request key",
       "oaOriginalRequest": "Original request",
       "oaLinkedReapplication": "Linked reapplication",
       "oaPrepareReconciledReapplication": "Prepare reapplication after reconciliation",

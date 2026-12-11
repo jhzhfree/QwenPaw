@@ -889,6 +889,18 @@ def enterprise_router(
     ):
         return await oa_status(str(request_key), session)
 
+    @router.get("/api/hub/enterprise/oa/requests/{request_key}/metadata")
+    def request_metadata(
+        request_key: UUID4,
+        response: Response,
+        session: HubSession = Depends(require_session),
+    ) -> dict:
+        result = request_store().summary(session.user.user_id, str(request_key))
+        if result is None:
+            raise HTTPException(404, "OA request unavailable")
+        response.headers["Cache-Control"] = "private, no-store"
+        return result
+
     @router.get("/api/hub/enterprise/oa/requests/{request_key}/timeline")
     async def request_timeline(
         request_key: UUID4,

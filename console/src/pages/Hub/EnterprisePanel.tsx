@@ -492,6 +492,7 @@ function OARequestHistory({
   const [filter, setFilter] = useState<HubOARequestState | "all">("all");
   const [orderInput, setOrderInput] = useState("");
   const [orderQuery, setOrderQuery] = useState("");
+  const [requestKeyInput, setRequestKeyInput] = useState("");
   const [loading, setLoading] = useState(true);
   const [cursor, setCursor] = useState<string | null>(null);
   const [listError, setListError] = useState("");
@@ -547,6 +548,17 @@ function OARequestHistory({
     setStatus(undefined);
     setResult(undefined);
     void run(async () => {
+      await loadStatus(request.request_key);
+    });
+  }
+
+  function inspectByKey(key: string) {
+    setSelection(undefined);
+    setStatus(undefined);
+    setResult(undefined);
+    void run(async () => {
+      const request = await hubApi.enterpriseOARequestMetadata(key);
+      setSelection(request);
       await loadStatus(request.request_key);
     });
   }
@@ -616,6 +628,24 @@ function OARequestHistory({
               {t("hub.enterprise.clearRequestOrderFilter")}
             </Button>
           )}
+        </Space>
+      </Form>
+      <Form onFinish={() => inspectByKey(requestKeyInput.trim())}>
+        <Space wrap>
+          <Input
+            aria-label={t("hub.enterprise.requestKeyLookup")}
+            placeholder={t("hub.enterprise.requestKeyLookup")}
+            value={requestKeyInput}
+            maxLength={36}
+            disabled={busy}
+            onChange={(event) => setRequestKeyInput(event.target.value)}
+          />
+          <Button
+            htmlType="submit"
+            disabled={busy || requestKeyInput.trim().length !== 36}
+          >
+            {t("hub.enterprise.openByRequestKey")}
+          </Button>
         </Space>
       </Form>
       {items.length > 0 && (
@@ -724,15 +754,23 @@ function OARequestHistory({
           <Typography.Text strong>{selection.order_id}</Typography.Text>
           <Typography.Text copyable>{selection.request_key}</Typography.Text>
           {selection.retry_of && (
-            <Typography.Text copyable={{ text: selection.retry_of }}>
+            <Button
+              type="link"
+              disabled={busy || formBusy}
+              onClick={() => inspectByKey(selection.retry_of!)}
+            >
               {t("hub.enterprise.oaOriginalRequest")} {selection.retry_of}
-            </Typography.Text>
+            </Button>
           )}
           {selection.successor_key && (
-            <Typography.Text copyable={{ text: selection.successor_key }}>
+            <Button
+              type="link"
+              disabled={busy || formBusy}
+              onClick={() => inspectByKey(selection.successor_key!)}
+            >
               {t("hub.enterprise.oaLinkedReapplication")}{" "}
               {selection.successor_key}
-            </Typography.Text>
+            </Button>
           )}
           <OAApplicationResult
             data={details}

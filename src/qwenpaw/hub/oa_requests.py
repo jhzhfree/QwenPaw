@@ -10,6 +10,15 @@ from cryptography.fernet import Fernet, InvalidToken
 
 from .database import connect_hub_database, utc_now
 
+_SUMMARY = """
+    SELECT request_key, order_id, action, expected_version, created_at, retry_of,
+      (SELECT successor.request_key FROM hub_oa_requests AS successor
+       WHERE successor.owner_user_id=application.owner_user_id
+         AND successor.service_scope=application.service_scope
+         AND successor.retry_of=application.request_key) AS successor_key
+    FROM hub_oa_requests AS application
+"""
+
 
 class OARequestConflict(ValueError):
     """A request key was reused for different arguments."""
@@ -127,6 +136,18 @@ class OARequestStore:
             ).fetchall()
         return {row["request_key"]: row["order_id"] for row in rows}
 
+    def summary(self, owner: str, key: str) -> dict | None:
+        with connect_hub_database(self.database) as db:
+            row = db.execute(
+                _SUMMARY + "WHERE owner_user_id=? AND service_scope=? AND request_key=?",
+                self._identity(owner, key),
+            ).fetchone()
+        return self._summary_fields(row) if row is not None else None
+
+    @staticmethod
+    def _summary_fields(row) -> dict:
+        return {key: value for key, value in dict(row).items() if value is not None}
+
     def list(
         self, owner: str, before: str | None, limit: int, order_id: str | None = None
     ) -> dict:
@@ -134,14 +155,7 @@ class OARequestStore:
         order_args = (order_id,) if order_id is not None else ()
         with connect_hub_database(self.database) as db:
             rows = db.execute(
-                f"""
-                SELECT request_key, order_id, action, expected_version,
-                  created_at, retry_of,
-                  (SELECT successor.request_key FROM hub_oa_requests AS successor
-                   WHERE successor.owner_user_id=application.owner_user_id
-                     AND successor.service_scope=application.service_scope
-                     AND successor.retry_of=application.request_key) AS successor_key
-                FROM hub_oa_requests AS application
+                _SUMMARY + f"""
                 WHERE owner_user_id=? AND service_scope=? {order_filter}
                 AND (? IS NULL OR sequence < (
                     SELECT sequence FROM hub_oa_requests
@@ -161,10 +175,7 @@ class OARequestStore:
                     limit + 1,
                 ),
             ).fetchall()
-        items = [
-            {key: value for key, value in dict(row).items() if value is not None}
-            for row in rows[:limit]
-        ]
+        items = [self._summary_fields(row) for row in rows[:limit]]
         return {
             "items": items,
             "next_cursor": items[-1]["request_key"]
