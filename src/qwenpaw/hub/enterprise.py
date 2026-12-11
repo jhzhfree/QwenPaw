@@ -40,6 +40,9 @@ from .oa_requests import OARequestConflict, OARequestDataError, OARequestStore
 _MCP_VERSION = "2026-07-28"
 _MCP_WRITE_SUBMIT = "io.enterprisemcp/writeRequests/submit"
 _MCP_WRITE_WITHDRAW = "io.enterprisemcp/writeRequests/withdraw"
+_MCP_WRITE_RECONCILIATION_REQUEST = (
+    "io.enterprisemcp/writeRequests/requestReconciliation"
+)
 _LIMIT = 1024 * 1024
 _BASE = r"^KB_[A-Za-z0-9_-]{1,124}$"
 _ID = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
@@ -85,6 +88,7 @@ class EnterpriseSettings(BaseModel):
     oa_submit_only_enabled: bool = Field(default=False, strict=True)
     oa_withdrawal_enabled: bool = Field(default=False, strict=True)
     oa_timeline_enabled: bool = Field(default=False, strict=True)
+    oa_reconciliation_request_enabled: bool = Field(default=False, strict=True)
     chat_tools_enabled: bool = Field(default=False, strict=True)
 
 
@@ -132,6 +136,7 @@ class OATimelineEvent(BaseModel):
         "EXECUTION_STARTED",
         "RECEIPT_RECORDED",
         "OUTCOME_UNKNOWN",
+        "RECONCILIATION_REQUESTED",
         "RECONCILED_APPLIED",
         "RECONCILED_NOT_APPLIED",
         "WITHDRAWN",
@@ -141,6 +146,13 @@ class OATimelineEvent(BaseModel):
 
 class OATimeline(BaseModel):
     events: Annotated[list[OATimelineEvent], Field(max_length=16)]
+
+
+class OAReconciliationRequestResult(BaseModel):
+    id: str
+    state: Literal["UNKNOWN", "EXECUTING", "SUCCEEDED", "RECONCILED"]
+    reconciliation_requested_at: AwareDatetime
+    reconciliation: Literal["APPLIED", "NOT_APPLIED"] | None = None
 
 
 class OAStatusQuery(BaseModel):
@@ -682,6 +694,9 @@ def enterprise_router(
             "oa_timeline_enabled": (
                 oa is not None and access.settings.oa_timeline_enabled
             ),
+            "oa_reconciliation_request_enabled": (
+                oa is not None and access.settings.oa_reconciliation_request_enabled
+            ),
             "chat_tools_enabled": access.settings.chat_tools_enabled,
             "client_id": _client_id(session.user),
             "issuer": access.issuer,
@@ -961,6 +976,58 @@ def enterprise_router(
                 502, "OA approval withdrawal could not be confirmed"
             )
         return summary
+
+    @router.post(
+        "/api/hub/enterprise/oa/requests/{request_key}/request-reconciliation"
+    )
+    async def request_reconciliation(
+        request_key: UUID4,
+        response: Response,
+        session: HubSession = Depends(require_session),
+    ) -> OAReconciliationRequestResult:
+        if not access.settings.oa_reconciliation_request_enabled:
+            raise HTTPException(
+                404, "OA reconciliation requests are not enabled"
+            )
+        key = str(request_key)
+        original = await stored_oa_arguments(key, session)
+        asset = original["asset_id"]
+        reply = await access.rpc(
+            session,
+            "oa",
+            _MCP_WRITE_RECONCILIATION_REQUEST,
+            None,
+            {
+                "name": "process_oa_work_order",
+                "request_key": key,
+                "asset_id": asset,
+            },
+        )
+        data = reply.get("structuredContent")
+        if isinstance(data, dict) and reply.get("isError") is True:
+            code = data.get("code")
+            if code in ("CAPABILITY_UNAVAILABLE", "FORBIDDEN", "NOT_FOUND"):
+                raise HTTPException(403, "OA reconciliation request denied")
+            if code in (
+                "WRITE_RECONCILIATION_NOT_NEEDED",
+                "WRITE_REQUEST_STALE",
+                "STATE_CONFLICT",
+            ):
+                raise HTTPException(
+                    409, "OA request no longer needs reconciliation"
+                )
+        if _oa_write_summary(reply, asset) is None:
+            raise HTTPException(
+                502, "OA reconciliation request could not be confirmed"
+            )
+        try:
+            result = OAReconciliationRequestResult.model_validate(data)
+        except ValidationError as error:
+            raise HTTPException(
+                502, "Invalid OA reconciliation request response"
+            ) from error
+        response.headers["Cache-Control"] = "private, no-store"
+        return result
 
     @router.post("/api/hub/enterprise/oa/requests/{request_key}/resume")
     async def resume(

@@ -28,6 +28,7 @@ vi.mock("../../api/modules/hub", () => ({
     enterpriseResubmitOARequest: vi.fn(),
     enterpriseWithdrawOARequest: vi.fn(),
     enterpriseOARequestTimeline: vi.fn(),
+    enterpriseRequestOAReconciliation: vi.fn(),
   },
 }));
 
@@ -487,6 +488,68 @@ it("loads the timeline on demand and clears displayed events when access is lost
     screen.queryByText("hub.enterprise.oaTimelineEvents.SUBMITTED"),
   ).toBeNull();
   expect(timeline.mock.calls).toEqual([[key], [key]]);
+});
+
+it("requests reconciliation for an uncertain outcome and confirms it after a lost response", async () => {
+  const requestReconciliation = vi.mocked(
+    hubApi.enterpriseRequestOAReconciliation,
+  );
+  requestReconciliation.mockClear();
+  vi.mocked(hubApi.enterpriseResumeOARequest).mockClear();
+  vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({
+    knowledge: false,
+    jira: false,
+    oa: true,
+    oa_reconciliation_request_enabled: true,
+    client_id: "qwenpaw-fixture",
+    issuer: "https://hub.example.test/identity",
+  });
+  const key = "90110901-4321-4555-8111-111111111118";
+  vi.mocked(hubApi.enterpriseOARequests).mockResolvedValue({
+    items: [
+      {
+        request_key: key,
+        order_id: "OA-813",
+        action: "COMPLETE",
+        expected_version: 1,
+        created_at: "2026-12-11T08:30:00Z",
+      },
+    ],
+    next_cursor: null,
+  });
+  vi.mocked(hubApi.enterpriseOARequestStatuses).mockResolvedValue({
+    items: [{ request_key: key, state: "UNKNOWN" }],
+  });
+  vi.mocked(hubApi.enterpriseDecisionStatus)
+    .mockResolvedValueOnce({ state: "UNKNOWN", id: "approval-813" })
+    .mockResolvedValueOnce({
+      state: "UNKNOWN",
+      id: "approval-813",
+      reconciliation_requested_at: "2026-12-11T08:37:00Z",
+    });
+  requestReconciliation.mockRejectedValueOnce(
+    new Error("Lost reconciliation response"),
+  );
+
+  render(<EnterprisePanel revision={0} />);
+  await screen.findByText("hub.enterprise.oaStates.UNKNOWN");
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.enterprise.inspectOrder" }),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "hub.enterprise.requestOAReconciliation",
+    }),
+  );
+  await screen.findByText("hub.enterprise.oaReconciliationRequested");
+  expect(requestReconciliation).toHaveBeenCalledExactlyOnceWith(key);
+  expect(hubApi.enterpriseResumeOARequest).not.toHaveBeenCalled();
+  expect(
+    screen.queryByRole("button", {
+      name: "hub.enterprise.requestOAReconciliation",
+    }),
+  ).toBeNull();
+  expect(screen.queryByText("Lost reconciliation response")).toBeNull();
 });
 
 it("filters a batch to approved work and leaves failed status checks visible in the full list", async () => {

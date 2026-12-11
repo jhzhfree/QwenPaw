@@ -348,7 +348,13 @@ function oaReceiptOutcome(data?: Record<string, unknown>) {
     : data?.outcome;
 }
 
-function OAApplicationResult({ data }: { data?: Record<string, unknown> }) {
+function OAApplicationResult({
+  data,
+  canRequestReconciliation = false,
+}: {
+  data?: Record<string, unknown>;
+  canRequestReconciliation?: boolean;
+}) {
   const { t } = useTranslation();
   if (!data) return null;
   const outcome = oaReceiptOutcome(data);
@@ -364,7 +370,22 @@ function OAApplicationResult({ data }: { data?: Record<string, unknown> }) {
         <Alert type="warning" message={t("hub.enterprise.oaApprovalStale")} />
       )}
       {data.state === "UNKNOWN" && (
-        <Alert type="warning" message={t("hub.enterprise.unknownOutcome")} />
+        <Alert
+          type="warning"
+          message={t(
+            canRequestReconciliation
+              ? "hub.enterprise.oaReconciliationPending"
+              : "hub.enterprise.unknownOutcome",
+          )}
+        />
+      )}
+      {typeof data.reconciliation_requested_at === "string" && (
+        <Alert
+          type="info"
+          message={t("hub.enterprise.oaReconciliationRequested", {
+            date: new Date(data.reconciliation_requested_at).toLocaleString(),
+          })}
+        />
       )}
       {data.state === "RECONCILED" && (
         <Alert
@@ -455,12 +476,14 @@ function OARequestHistory({
   canResubmit,
   canWithdraw,
   canViewTimeline,
+  canRequestReconciliation,
 }: {
   formBusy: boolean;
   prepareNewRequest: (request: HubOARequest) => Promise<void>;
   canResubmit: boolean;
   canWithdraw: boolean;
   canViewTimeline: boolean;
+  canRequestReconciliation: boolean;
 }) {
   const { t } = useTranslation();
   const { busy, error, run } = useAction();
@@ -658,7 +681,42 @@ function OARequestHistory({
         <Space direction="vertical" style={{ width: "100%" }}>
           <Typography.Text strong>{selection.order_id}</Typography.Text>
           <Typography.Text copyable>{selection.request_key}</Typography.Text>
-          <OAApplicationResult data={details} />
+          <OAApplicationResult
+            data={details}
+            canRequestReconciliation={canRequestReconciliation}
+          />
+          {canRequestReconciliation &&
+            status?.state === "UNKNOWN" &&
+            !status.reconciliation_requested_at && (
+              <Button
+                disabled={busy || formBusy}
+                onClick={() =>
+                  void run(async () => {
+                    const key = selection.request_key;
+                    setStatus(undefined);
+                    setResult(undefined);
+                    try {
+                      const submitted =
+                        await hubApi.enterpriseRequestOAReconciliation(key);
+                      setStatus(submitted);
+                      setStates((previous) => ({
+                        ...previous,
+                        [key]: submitted.state,
+                      }));
+                      if (submitted.state === "SUCCEEDED")
+                        await loadStatus(key).catch(() => undefined);
+                    } catch (failure) {
+                      const current = await loadStatus(key).catch(
+                        () => undefined,
+                      );
+                      if (!current?.reconciliation_requested_at) throw failure;
+                    }
+                  })
+                }
+              >
+                {t("hub.enterprise.requestOAReconciliation")}
+              </Button>
+            )}
           {canViewTimeline && details && (
             <OARequestTimeline
               key={selection.request_key}
@@ -768,10 +826,12 @@ function WorkOrders({
   canResubmit,
   canWithdraw,
   canViewTimeline,
+  canRequestReconciliation,
 }: {
   canResubmit: boolean;
   canWithdraw: boolean;
   canViewTimeline: boolean;
+  canRequestReconciliation: boolean;
 }) {
   const { t } = useTranslation();
   const { busy, error, run } = useAction();
@@ -972,6 +1032,7 @@ function WorkOrders({
         canResubmit={canResubmit}
         canWithdraw={canWithdraw}
         canViewTimeline={canViewTimeline}
+        canRequestReconciliation={canRequestReconciliation}
       />
     </Space>
   );
@@ -1355,6 +1416,9 @@ export default function EnterprisePanel({
           canResubmit={settings.oa_submit_only_enabled === true}
           canWithdraw={settings.oa_withdrawal_enabled === true}
           canViewTimeline={settings.oa_timeline_enabled === true}
+          canRequestReconciliation={
+            settings.oa_reconciliation_request_enabled === true
+          }
         />
       ),
     },

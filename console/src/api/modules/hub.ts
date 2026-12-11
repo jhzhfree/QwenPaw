@@ -42,6 +42,7 @@ export type HubOATimelineEvent = {
     | "EXECUTION_STARTED"
     | "RECEIPT_RECORDED"
     | "OUTCOME_UNKNOWN"
+    | "RECONCILIATION_REQUESTED"
     | "RECONCILED_APPLIED"
     | "RECONCILED_NOT_APPLIED"
     | "WITHDRAWN";
@@ -378,6 +379,7 @@ export const hubApi = {
       oa_submit_only_enabled?: boolean;
       oa_withdrawal_enabled?: boolean;
       oa_timeline_enabled?: boolean;
+      oa_reconciliation_request_enabled?: boolean;
       chat_tools_enabled?: boolean;
       client_id: string;
       issuer: string;
@@ -505,6 +507,20 @@ export const hubApi = {
   enterpriseOARequestTimeline: (key: string) =>
     request<{ events: HubOATimelineEvent[] }>(
       `/hub/enterprise/oa/requests/${encodeURIComponent(key)}/timeline`,
+    ),
+  enterpriseRequestOAReconciliation: (key: string) =>
+    request<{
+      id: string;
+      state: "UNKNOWN" | "EXECUTING" | "SUCCEEDED" | "RECONCILED";
+      reconciliation_requested_at: string;
+      reconciliation: "APPLIED" | "NOT_APPLIED" | null;
+    }>(
+      `/hub/enterprise/oa/requests/${encodeURIComponent(
+        key,
+      )}/request-reconciliation`,
+      {
+        method: "POST",
+      },
     ),
   me: () => request<HubUser>("/hub/me"),
   changePassword: (newPassword: string) =>

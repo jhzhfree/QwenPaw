@@ -2880,7 +2880,9 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         ]
 
         diagnostic_path = "/api/hub/admin/enterprise/queries/"
+        lookup.return_value = bob_identity
         assert client.get(diagnostic_path + query_id, headers=bob_headers).status_code == 403
+        lookup.return_value = admin_identity
         report = client.get(diagnostic_path + query_id, headers=admin)
         assert report.status_code == 200 and "no-store" in report.headers["cache-control"]
         diagnostic = report.json()
@@ -3028,6 +3030,8 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
     missed_submissions = set()
     submission_attempts = []
     withdrawal_attempts = []
+    reconciliation_requests = {}
+    reconciliation_attempts = []
     timeline_reads = []
     timeline_events = [
         {
@@ -3060,6 +3064,8 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
             }
             if data["state"] == "SUCCEEDED":
                 data["receipt"] = receipt
+            if request_key in reconciliation_requests:
+                data["reconciliation_requested_at"] = reconciliation_requests[request_key]
             if uri.startswith("emp://write-requests/timeline?key="):
                 timeline_reads.append(request_key)
                 data["events"] = timeline_events
@@ -3098,6 +3104,22 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
                     "isError": True,
                     "structuredContent": {"code": "WRITE_WITHDRAWAL_CONFLICT"},
                 }
+        elif call["method"] == "io.enterprisemcp/writeRequests/requestReconciliation":
+            params = call["params"]
+            key = params["request_key"]
+            assert set(params) == {"name", "request_key", "asset_id", "_meta"}
+            assert params["name"] == "process_oa_work_order"
+            assert params["asset_id"] == payloads[key]["asset_id"]
+            reconciliation_attempts.append(key)
+            if states[key] == "UNKNOWN" or key in reconciliation_requests:
+                requested_at = reconciliation_requests.setdefault(key, "2026-12-11T08:30:12Z")
+                result = {"structuredContent": {
+                    "id": "approval-1", "tool": "process_oa_work_order",
+                    "asset": params["asset_id"], "state": states[key],
+                    "reconciliation_requested_at": requested_at, "note": "private note",
+                }}
+            else:
+                result = {"isError": True, "structuredContent": {"code": "WRITE_RECONCILIATION_NOT_NEEDED"}}
         else:
             args = call["params"]["arguments"]
             request_key = args["request_key"]
@@ -3136,6 +3158,7 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
             client.post(detail + "/withdraw", headers=alice).status_code == 404
         )
         assert client.get(detail + "/timeline", headers=alice).status_code == 404
+        assert client.post(detail + "/request-reconciliation", headers=alice).status_code == 404
         assert (
             client.post(collection, headers=alice, json=command).status_code
             == 502
@@ -3313,6 +3336,7 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
         "oa_submit_only_enabled": True,
         "oa_withdrawal_enabled": True,
         "oa_timeline_enabled": True,
+        "oa_reconciliation_request_enabled": True,
     }))
     missed_key = str(uuid.uuid4())
     missed = {**command, "request_key": missed_key}
@@ -3390,4 +3414,22 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
         mismatched_assets.clear()
         timeline_events[0]["at"] = "2026-12-11T08:30:10"
         assert recovered.get(timeline_url, headers=alice).status_code == 502
+        assert executed == [request_key, missed_key]
+
+        reconciliation_url = missed_detail + "/request-reconciliation"
+        assert recovered.post(reconciliation_url, headers=bob).status_code == 404
+        assert reconciliation_attempts == []
+        assert recovered.post(reconciliation_url, headers=alice).status_code == 409
+        # The business action happened, but the gateway could not confirm its reply.
+        states[missed_key] = "UNKNOWN"
+        requested = recovered.post(reconciliation_url, headers=alice, json={"asset_id": "OA-OTHER"})
+        assert requested.status_code == 200
+        assert "no-store" in requested.headers["Cache-Control"]
+        assert requested.json() == {
+            "id": "approval-1", "state": "UNKNOWN",
+            "reconciliation_requested_at": "2026-12-11T08:30:12Z", "reconciliation": None,
+        }
+        assert recovered.post(reconciliation_url, headers=alice).json() == requested.json()
+        assert recovered.get(missed_detail, headers=alice).json()["reconciliation_requested_at"] == requested.json()["reconciliation_requested_at"]
+        assert recovered.post(missed_detail + "/resume", headers=alice).status_code == 409
         assert executed == [request_key, missed_key]

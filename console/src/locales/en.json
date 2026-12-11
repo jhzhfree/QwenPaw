@@ -5085,6 +5085,9 @@
       "withdrawRequest": "Withdraw request",
       "confirmWithdrawal": "Confirm withdrawal",
       "loadOATimeline": "View approval timeline",
+      "requestOAReconciliation": "Request reconciliation",
+      "oaReconciliationPending": "A reviewer needs to check the OA execution outcome.",
+      "oaReconciliationRequested": "Reconciliation requested · {{date}}",
       "emptyOATimeline": "No timeline events are available for this request.",
       "oaTimelineEvents": {
         "SUBMITTED": "Submitted for review",
@@ -5093,6 +5096,7 @@
         "EXECUTION_STARTED": "Execution started",
         "RECEIPT_RECORDED": "OA receipt received",
         "OUTCOME_UNKNOWN": "Execution outcome unconfirmed",
+        "RECONCILIATION_REQUESTED": "Employee requested reconciliation",
         "RECONCILED_APPLIED": "Reconciliation confirmed execution",
         "RECONCILED_NOT_APPLIED": "Reconciliation confirmed no execution",
         "WITHDRAWN": "Withdrawn"

@@ -4906,6 +4906,9 @@
       "withdrawRequest": "撤回申请",
       "confirmWithdrawal": "确认撤回",
       "loadOATimeline": "查看审批时间线",
+      "requestOAReconciliation": "请求对账",
+      "oaReconciliationPending": "OA 执行结果待审核人核对。",
+      "oaReconciliationRequested": "已请求对账 · {{date}}",
       "emptyOATimeline": "这条申请暂无可用的时间线记录。",
       "oaTimelineEvents": {
         "SUBMITTED": "已提交审批",
@@ -4914,6 +4917,7 @@
         "EXECUTION_STARTED": "开始执行",
         "RECEIPT_RECORDED": "收到 OA 回执",
         "OUTCOME_UNKNOWN": "执行结果待核对",
+        "RECONCILIATION_REQUESTED": "员工请求对账",
         "RECONCILED_APPLIED": "对账确认已执行",
         "RECONCILED_NOT_APPLIED": "对账确认未执行",
         "WITHDRAWN": "已撤回"
