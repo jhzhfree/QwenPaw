@@ -24,6 +24,13 @@ vi.mock("../../api/modules/hub", () => ({
     downloadEnterpriseQuery: vi.fn(),
     enterpriseWorkOrder: vi.fn(),
     enterpriseKnowledgeCatalog: vi.fn(),
+    knowledgePresets: vi.fn(),
+    createKnowledgePreset: vi.fn(),
+    applyKnowledgePreset: vi.fn(),
+    jiraBookmarks: vi.fn(),
+    openJiraBookmark: vi.fn(),
+    saveJiraBookmark: vi.fn(),
+    downloadKnowledgeExcerpts: vi.fn(),
     enterpriseKnowledgePlan: vi.fn(),
     enterpriseKnowledgeExcerpts: vi.fn(),
     enterpriseJiraProjects: vi.fn(),
@@ -1335,4 +1342,134 @@ it("previews live knowledge scope and renders readable excerpts for chosen libra
   expect(screen.queryByText("Payroll policy excerpt")).toBeNull();
   fireEvent.change(question, { target: { value: "other question" } });
   expect(screen.queryByText("Payroll policy excerpt")).toBeNull();
+}, 20000);
+
+it("applies an authorized default knowledge preset without replacing the employee question", async () => {
+  vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({
+    knowledge: true,
+    jira: false,
+    oa: false,
+    client_id: "fixture",
+    issuer: "https://hub.example.test/identity",
+  });
+  const preset = {
+    preset_id: "preset",
+    name: "Desk manual",
+    top_k: 3,
+    bases: ["KB_GUIDE"],
+    is_default: true,
+  };
+  const library = {
+    id: "KB_GUIDE",
+    name: "Guidebook",
+    description: "Office processes",
+  };
+  vi.mocked(hubApi.knowledgePresets).mockResolvedValue({ items: [preset] });
+  vi.mocked(hubApi.applyKnowledgePreset).mockResolvedValue({
+    ...preset,
+    libraries: [library],
+  });
+  vi.mocked(hubApi.createKnowledgePreset).mockResolvedValue(preset);
+  vi.mocked(hubApi.enterpriseKnowledgeExcerpts)
+    .mockReset()
+    .mockResolvedValue({
+      mode: "selected",
+      omitted: 0,
+      selected: [library],
+      unavailable: [],
+      results: [
+        {
+          base: library,
+          chunks: [
+            {
+              content: "Runbook excerpt",
+              source_name: "Operations manual",
+              evidence_code: "EV_OPERATIONS",
+              truncated: false,
+            },
+          ],
+        },
+      ],
+    });
+  render(<EnterprisePanel revision={0} />);
+  const question = await screen.findByLabelText("hub.enterprise.question");
+  fireEvent.change(question, { target: { value: "Keep this draft" } });
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.enterprise.loadPresets" }),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "hub.enterprise.applyDefaultPreset",
+    }),
+  );
+  await screen.findByText("Guidebook", { exact: true });
+  expect(question).toHaveValue("Keep this draft");
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.enterprise.search" }),
+  );
+  await screen.findByText("Runbook excerpt");
+  expect(hubApi.enterpriseKnowledgeExcerpts).toHaveBeenLastCalledWith(
+    "Keep this draft",
+    ["KB_GUIDE"],
+    3,
+  );
+  const filter = screen.getByLabelText("hub.enterprise.knowledgeSourceFilter");
+  fireEvent.change(filter, { target: { value: "different source" } });
+  expect(screen.queryByText("Runbook excerpt")).toBeNull();
+  fireEvent.change(filter, { target: { value: "EV_OPERATIONS" } });
+  expect(screen.getByText("Runbook excerpt")).toBeVisible();
+  expect(
+    screen.getByText("hub.enterprise.copyKnowledgeCitation"),
+  ).toBeVisible();
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: "hub.enterprise.refreshKnowledgeScope",
+    }),
+  );
+  await screen.findByText("Runbook excerpt");
+  expect(hubApi.enterpriseKnowledgeExcerpts).toHaveBeenCalledTimes(2);
+  expect(hubApi.enterpriseKnowledgeExcerpts).toHaveBeenLastCalledWith(
+    "Keep this draft",
+    ["KB_GUIDE"],
+    3,
+  );
+}, 20000);
+
+it("loads Jira bookmarks and uses fresh issue details when one opens", async () => {
+  vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({
+    knowledge: false,
+    jira: true,
+    oa: false,
+    client_id: "fixture",
+    issuer: "https://hub.example.test/identity",
+  });
+  vi.mocked(hubApi.jiraBookmarks).mockResolvedValue({
+    items: [
+      {
+        issue_key: "OPS-44",
+        created_at: "2026-12-10T00:00:00Z",
+        query_granted: false,
+      },
+    ],
+  });
+  vi.mocked(hubApi.openJiraBookmark).mockResolvedValue({
+    issue_key: "OPS-44",
+    summary: "Fresh bookmarked issue",
+    status: "Open",
+    issue_type: "Task",
+  });
+  render(<EnterprisePanel revision={0} />);
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "hub.enterprise.loadJiraBookmarks",
+    }),
+  );
+  await screen.findByText("hub.enterprise.jiraBookmarkGrantMissing");
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.enterprise.openJiraBookmark" }),
+  );
+  await screen.findByText("OPS-44 Fresh bookmarked issue");
+  expect(hubApi.openJiraBookmark).toHaveBeenCalledWith("OPS-44");
+  fireEvent.click(screen.getByRole("button", { name: "common.close" }));
+  expect(screen.queryByText("OPS-44 Fresh bookmarked issue")).toBeNull();
 }, 20000);
