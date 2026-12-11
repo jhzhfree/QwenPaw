@@ -2798,6 +2798,12 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         assert metadata.json()["source"] == "knowledge_console"
         assert metadata.json()["reads"] == [{"service": "knowledge", "status": 200}] * 2
         assert "Purchase" not in metadata.text and "KB_ALICE" not in metadata.text
+        recent = client.get(path + "/me/queries", headers=alice_headers,
+                            params={"source": "knowledge_console"}).json()["items"]
+        assert [item["query_id"] for item in recent] == [receipt_id]
+        assert client.get(path + "/me/queries", headers=alice_headers,
+                          params={"source": "unknown"}).status_code == 422
+
         assert [row["base"]["id"] for row in response.json()["results"]] == search["bases"]
         assert response.json()["results"][0]["chunks"][0] == {
             "content": "alice policy", "title": "Purchasing handbook", "truncated": False,

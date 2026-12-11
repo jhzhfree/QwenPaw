@@ -132,7 +132,7 @@ class HubOperationsStore:
             "disk_path": str(data_path),
         }
 
-    def recent_enterprise_queries(self, actor_user_id: str) -> list[dict]:
+    def recent_enterprise_queries(self, actor_user_id: str, source: str | None = None) -> list[dict]:
         """Return the latest authenticated query receipts for one owner."""
         with self._connect() as connection:
             rows = connection.execute(
@@ -141,9 +141,10 @@ class HubOperationsStore:
                 FROM hub_audit_events
                 WHERE actor_user_id = ? AND resource_type = 'enterprise_query'
                   AND action = 'enterprise.query'
+                  AND (? IS NULL OR json_extract(detail_json, '$.source') = ?)
                 ORDER BY created_at DESC, event_id DESC LIMIT 20
                 """,
-                (actor_user_id,),
+                (actor_user_id, source, source),
             ).fetchall()
         return [
             self._enterprise_query_summary(row)

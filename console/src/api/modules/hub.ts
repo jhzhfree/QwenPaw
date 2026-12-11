@@ -44,6 +44,7 @@ export interface HubKnowledgeExcerpt {
 }
 
 export interface HubKnowledgeExcerpts extends HubKnowledgePlan {
+  query_id?: string;
   results: { base: HubKnowledgeBase; chunks: HubKnowledgeExcerpt[] }[];
   unavailable: string[];
   failures?: {
@@ -217,6 +218,7 @@ export interface HubEnterpriseQuerySummary {
   query_id: string;
   created_at: string;
   status: number | null;
+  source?: "knowledge_console";
 }
 
 export interface HubEnterpriseQueryReceipt extends HubEnterpriseQuerySummary {
@@ -452,9 +454,9 @@ export const hubApi = {
       "/hub/enterprise/me/check",
       { method: "POST" },
     ),
-  myEnterpriseQueries: () =>
+  myEnterpriseQueries: (source?: "knowledge_console") =>
     request<{ items: HubEnterpriseQuerySummary[] }>(
-      "/hub/enterprise/me/queries",
+      `/hub/enterprise/me/queries${source ? "?source=knowledge_console" : ""}`,
     ),
   myEnterpriseQuery: (id: string) =>
     request<HubEnterpriseQueryReceipt>(

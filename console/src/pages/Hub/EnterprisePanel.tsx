@@ -359,6 +359,11 @@ function Knowledge() {
       {scope && scope.selected.length === 0 && (
         <Alert type="info" message={t("hub.enterprise.knowledgeNoBases")} />
       )}
+      {result?.query_id && (
+        <Typography.Text copyable={{ text: result.query_id }}>
+          {t("hub.enterprise.knowledgeQueryId", { id: result.query_id })}
+        </Typography.Text>
+      )}
       {!!failures.length && (
         <Alert
           type="warning"
@@ -1942,22 +1947,45 @@ function MyEnterpriseQueries() {
   const { busy, error, run } = useAction();
   const [items, setItems] = useState<HubEnterpriseQuerySummary[]>();
   const [receipt, setReceipt] = useState<HubEnterpriseQueryReceipt>();
+  const [source, setSource] = useState<"all" | "knowledge_console">("all");
+
+  function load(value: "all" | "knowledge_console") {
+    void run(async () => {
+      setReceipt(undefined);
+      setItems(undefined);
+      const response =
+        value === "all"
+          ? await hubApi.myEnterpriseQueries()
+          : await hubApi.myEnterpriseQueries(value);
+      setItems(response.items);
+    });
+  }
   return (
     <Space direction="vertical" style={{ width: "100%" }}>
       <Typography.Title level={4}>
         {t("hub.enterprise.myQueries")}
       </Typography.Title>
-      <Button
-        loading={busy}
-        onClick={() =>
-          void run(async () => {
-            setReceipt(undefined);
-            setItems((await hubApi.myEnterpriseQueries()).items);
-          })
-        }
-      >
-        {t("hub.enterprise.loadMyQueries")}
-      </Button>
+      <Space wrap>
+        <Select<"all" | "knowledge_console">
+          aria-label={t("hub.enterprise.querySource")}
+          disabled={busy}
+          value={source}
+          options={[
+            { value: "all", label: t("hub.enterprise.allQuerySources") },
+            {
+              value: "knowledge_console",
+              label: t("hub.enterprise.knowledgeConsole"),
+            },
+          ]}
+          onChange={(value) => {
+            setSource(value);
+            load(value);
+          }}
+        />
+        <Button loading={busy} onClick={() => load(source)}>
+          {t("hub.enterprise.loadMyQueries")}
+        </Button>
+      </Space>
       {error && <Alert type="error" message={error} />}
       {items && (
         <List
@@ -1987,6 +2015,9 @@ function MyEnterpriseQueries() {
                   {new Date(item.created_at).toLocaleString()}
                 </time>
                 <QueryStatus status={item.status} />
+                {item.source === "knowledge_console" && (
+                  <Tag>{t("hub.enterprise.knowledgeConsole")}</Tag>
+                )}
                 <Typography.Text copyable>{item.query_id}</Typography.Text>
               </Space>
             </List.Item>

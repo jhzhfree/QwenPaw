@@ -6,7 +6,7 @@ import asyncio
 import logging
 import time
 from contextlib import aclosing
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Response
@@ -136,11 +136,13 @@ def employee_enterprise_router(
 
     @router.get("/me/queries", dependencies=[Depends(private_response)])
     async def my_queries(
+        source: Literal["knowledge_console"] | None = None,
         session: HubSession = Depends(require_session),
     ) -> dict:
         items = await run_in_threadpool(
             operations.recent_enterprise_queries,
             session.user.user_id,
+            source,
         )
         return {"items": items}
 
