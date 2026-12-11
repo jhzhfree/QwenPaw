@@ -45,6 +45,11 @@ export interface HubKnowledgeExcerpt {
 export interface HubKnowledgeExcerpts extends HubKnowledgePlan {
   results: { base: HubKnowledgeBase; chunks: HubKnowledgeExcerpt[] }[];
   unavailable: string[];
+  failures?: {
+    base_id: string;
+    status: number;
+    reason: "access_denied" | "rate_limited" | "unavailable";
+  }[];
 }
 
 export type HubJiraWindow = 7 | 30 | 90;

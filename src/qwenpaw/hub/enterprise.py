@@ -54,6 +54,7 @@ _JIRA_MAX_OFFSET = 990
 _KNOWLEDGE_BASE_LIMIT = 4
 _KNOWLEDGE_CHUNK_LIMIT = 5
 _KNOWLEDGE_QUEUE_WAIT = 2
+_KNOWLEDGE_FAILURES = {403: "access_denied", 429: "rate_limited", 502: "unavailable"}
 _EXCERPT_LENGTH = 1200
 _OA_STATES = (
     "PENDING",
@@ -573,21 +574,24 @@ class EnterpriseAccess:
         results = await asyncio.gather(
             *(retrieve(entry) for entry in selected), return_exceptions=True
         )
-        completed, unavailable = [], []
+        completed, failures = [], []
         for entry, result in zip(selected, results):
-            if isinstance(result, HTTPException) and result.status_code in (
-                403,
-                429,
-                502,
-            ):
-                unavailable.append(entry["id"])
+            if isinstance(result, HTTPException) and result.status_code in _KNOWLEDGE_FAILURES:
+                failures.append({
+                    "base_id": entry["id"],
+                    "status": result.status_code,
+                    "reason": _KNOWLEDGE_FAILURES[result.status_code],
+                })
             elif isinstance(result, BaseException):
                 raise result
             else:
                 completed.append(result)
-        if unavailable and not completed and not excerpt:
+        if failures and not completed and not excerpt:
             raise results[0]
-        return {"results": completed, "unavailable": unavailable}
+        response = {"results": completed, "unavailable": [item["base_id"] for item in failures]}
+        if excerpt:
+            response["failures"] = failures
+        return response
 
     async def search(self, session: HubSession, query: KnowledgeQuery):
         selected, _ = await self._select_knowledge_bases(

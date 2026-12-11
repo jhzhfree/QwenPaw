@@ -150,6 +150,14 @@ function Knowledge() {
   const [topK, setTopK] = useState(5);
   const scope = result ?? plan;
   const selector = baseIds.length ? baseIds : undefined;
+  const failures =
+    result?.unavailable.map((id) => ({
+      id,
+      name: result.selected.find((item) => item.id === id)?.name ?? id,
+      reason:
+        result.failures?.find((item) => item.base_id === id)?.reason ??
+        "unavailable",
+    })) ?? [];
   const options = [
     ...new Map([...chosen, ...bases].map((item) => [item.id, item])).values(),
   ];
@@ -351,34 +359,37 @@ function Knowledge() {
       {scope && scope.selected.length === 0 && (
         <Alert type="info" message={t("hub.enterprise.knowledgeNoBases")} />
       )}
-      {!!result?.unavailable.length && (
+      {!!failures.length && (
         <Alert
           type="warning"
           message={t("hub.enterprise.partial", {
-            bases: result.unavailable
-              .map(
-                (id) =>
-                  result.selected.find((library) => library.id === id)?.name ??
-                  id,
-              )
-              .join(", "),
+            bases: failures.map(({ name }) => name).join(", "),
           })}
+          description={
+            <ul>
+              {failures.map(({ id, name, reason }) => (
+                <li key={id}>
+                  {name} · {t(`hub.enterprise.checkStatus.${reason}`)}
+                </li>
+              ))}
+            </ul>
+          }
           action={
             <Space wrap>
-              {result.unavailable.map((id) => (
-                <Button
-                  key={id}
-                  size="small"
-                  disabled={busy || !searchedQuestion}
-                  onClick={() => retrieve(searchedQuestion, [id])}
-                >
-                  {t("hub.enterprise.knowledgeRetryLibrary", {
-                    name:
-                      result.selected.find((library) => library.id === id)
-                        ?.name ?? id,
-                  })}
-                </Button>
-              ))}
+              {failures
+                .filter(({ reason }) => reason !== "access_denied")
+                .map(({ id, name }) => (
+                  <Button
+                    key={id}
+                    size="small"
+                    disabled={busy || !searchedQuestion}
+                    onClick={() => retrieve(searchedQuestion, [id])}
+                  >
+                    {t("hub.enterprise.knowledgeRetryLibrary", {
+                      name,
+                    })}
+                  </Button>
+                ))}
             </Space>
           }
         />
