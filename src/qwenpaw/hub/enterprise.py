@@ -56,6 +56,7 @@ _KNOWLEDGE_CHUNK_LIMIT = 5
 _KNOWLEDGE_QUEUE_WAIT = 2
 _KNOWLEDGE_FAILURES = {403: "access_denied", 429: "rate_limited", 502: "unavailable"}
 _EXCERPT_LENGTH = 1200
+_EVIDENCE_CODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
 _OA_STATES = (
     "PENDING",
     "APPROVED",
@@ -131,6 +132,7 @@ class KnowledgeExcerpt(BaseModel):
     title: str | None = None
     source_name: str | None = None
     page_no: int | None = None
+    evidence_code: str | None = None
 
 
 def _excerpt(item: object) -> KnowledgeExcerpt | None:
@@ -145,12 +147,16 @@ def _excerpt(item: object) -> KnowledgeExcerpt | None:
     title = item.get("title")
     name = source.get("source_name")
     page = source.get("page_no")
+    evidence = source.get("evidence_code")
     return KnowledgeExcerpt(
         content=content[:_EXCERPT_LENGTH],
         truncated=item.get("truncated") is True or len(content) > _EXCERPT_LENGTH,
         title=title[:200] if isinstance(title, str) and title.strip() else None,
         source_name=name[:200] if isinstance(name, str) and name.strip() else None,
         page_no=page if type(page) is int and 0 < page < 2**31 else None,
+        evidence_code=(
+            evidence if isinstance(evidence, str) and _EVIDENCE_CODE.fullmatch(evidence) else None
+        ),
     )
 
 

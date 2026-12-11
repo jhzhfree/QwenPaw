@@ -2661,6 +2661,7 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
                     data["chunks"][0].update({
                         "title": "Purchasing handbook", "metadata": {
                             "source_name": "Procurement office", "page_no": 2,
+                            "evidence_code": "EV_GUIDE_02",
                             "source_uri": "internal-storage://restricted",
                             "permission_tags": [secret],
                         },
@@ -2794,6 +2795,7 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         assert response.json()["results"][0]["chunks"][0] == {
             "content": "alice policy", "title": "Purchasing handbook", "truncated": False,
             "source_name": "Procurement office", "page_no": 2,
+            "evidence_code": "EV_GUIDE_02",
         }
         assert secret not in response.text
         before = list(searched_libraries)

@@ -436,6 +436,13 @@ function Knowledge() {
                       {t("hub.enterprise.knowledgeTruncated")}
                     </Typography.Text>
                   )}
+                  {excerpt.evidence_code && (
+                    <Typography.Text copyable={{ text: excerpt.evidence_code }}>
+                      {t("hub.enterprise.knowledgeEvidenceCode", {
+                        code: excerpt.evidence_code,
+                      })}
+                    </Typography.Text>
+                  )}
                 </Space>
               </List.Item>
             )}

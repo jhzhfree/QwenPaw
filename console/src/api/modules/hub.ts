@@ -40,6 +40,7 @@ export interface HubKnowledgeExcerpt {
   title?: string;
   source_name?: string;
   page_no?: number;
+  evidence_code?: string;
 }
 
 export interface HubKnowledgeExcerpts extends HubKnowledgePlan {

@@ -5043,6 +5043,7 @@
       "knowledgeNoBases": "No libraries are available for search.",
       "knowledgePage": "Page {{page}}",
       "knowledgeTruncated": "This excerpt is truncated.",
+      "knowledgeEvidenceCode": "Evidence ID {{code}}",
       "knowledgeRetryLibrary": "Retry {{name}}",
       "knowledgeMode": {
         "automatic": "Selected automatically",

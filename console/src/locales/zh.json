@@ -4864,6 +4864,7 @@
       "knowledgeNoBases": "当前没有可检索的知识库。",
       "knowledgePage": "第 {{page}} 页",
       "knowledgeTruncated": "此摘录已截断。",
+      "knowledgeEvidenceCode": "证据编号 {{code}}",
       "knowledgeRetryLibrary": "重试 {{name}}",
       "knowledgeMode": {
         "automatic": "按问题自动选择",
