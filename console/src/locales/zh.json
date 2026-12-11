@@ -4854,6 +4854,17 @@
       "oa": "OA 工单",
       "loadBases": "加载可访问的知识库",
       "base": "知识库",
+      "knowledgePreview": "预览检索范围",
+      "knowledgeScope": "检索范围",
+      "knowledgeOmitted": "还有 {{count}} 个可访问的知识库未纳入本次检索。",
+      "knowledgeNoBases": "当前没有可检索的知识库。",
+      "knowledgePage": "第 {{page}} 页",
+      "knowledgeTruncated": "此摘录已截断。",
+      "knowledgeMode": {
+        "automatic": "按问题自动选择",
+        "selected": "手动选择",
+        "fixed": "固定知识库"
+      },
       "autoBase": "按问题自动选择",
       "question": "问题",
       "search": "查询",

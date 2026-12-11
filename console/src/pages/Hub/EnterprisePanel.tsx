@@ -29,6 +29,9 @@ import {
   type HubOARequest,
   type HubOARequestState,
   type HubOARequestStatus,
+  type HubKnowledgeBase,
+  type HubKnowledgeExcerpts,
+  type HubKnowledgePlan,
   type HubJiraPage,
   type HubJiraIssue,
   type HubJiraWindow,
@@ -133,20 +136,29 @@ function Result({ data }: { data?: Record<string, unknown> }) {
 function Knowledge() {
   const { t } = useTranslation();
   const { busy, error, run } = useAction();
-  const [bases, setBases] = useState<
-    Awaited<ReturnType<typeof hubApi.enterpriseKnowledgeBases>>
-  >([]);
-  const [result, setResult] =
-    useState<Awaited<ReturnType<typeof hubApi.enterpriseKnowledgeSearch>>>();
+  const [bases, setBases] = useState<HubKnowledgeBase[]>([]);
+  const [plan, setPlan] = useState<HubKnowledgePlan>();
+  const [result, setResult] = useState<HubKnowledgeExcerpts>();
   const [query, setQuery] = useState("");
-  const [base, setBase] = useState<string>();
+  const [baseIds, setBaseIds] = useState<string[]>([]);
+  const scope = result ?? plan;
+  const selector = baseIds.length ? baseIds : undefined;
+
+  function clearResults() {
+    setResult(undefined);
+    setPlan(undefined);
+  }
+
   return (
     <Space direction="vertical" style={{ width: "100%" }}>
       <Button
         onClick={() =>
-          void run(async () =>
-            setBases(await hubApi.enterpriseKnowledgeBases()),
-          )
+          void run(async () => {
+            clearResults();
+            setBases([]);
+            setBaseIds([]);
+            setBases(await hubApi.enterpriseKnowledgeBases());
+          })
         }
         disabled={busy}
       >
@@ -156,23 +168,41 @@ function Knowledge() {
         layout="vertical"
         onFinish={() =>
           void run(async () => {
-            setResult(undefined);
-            setResult(await hubApi.enterpriseKnowledgeSearch(query, base));
+            clearResults();
+            setResult(
+              await hubApi.enterpriseKnowledgeExcerpts(query.trim(), selector),
+            );
           })
         }
       >
         <Form.Item label={t("hub.enterprise.base")} htmlFor="enterprise-base">
           <Select
             id="enterprise-base"
+            mode="multiple"
+            maxCount={4}
             allowClear
+            disabled={busy}
             placeholder={t("hub.enterprise.autoBase")}
-            value={base}
-            onChange={setBase}
+            value={baseIds}
+            onChange={(value) => {
+              setBaseIds(value);
+              clearResults();
+            }}
             options={bases.map((item) => ({
               value: item.id,
               label: item.name,
-              title: item.description,
+              description: item.description,
             }))}
+            optionRender={(option) => (
+              <Space direction="vertical" size={0}>
+                {option.label}
+                {option.data.description && (
+                  <Typography.Text type="secondary">
+                    {option.data.description}
+                  </Typography.Text>
+                )}
+              </Space>
+            )}
           />
         </Form.Item>
         <Form.Item
@@ -183,29 +213,74 @@ function Knowledge() {
           <Input.TextArea
             id="enterprise-question"
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            disabled={busy}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              clearResults();
+            }}
             maxLength={2048}
             rows={3}
           />
         </Form.Item>
-        <Button
-          type="primary"
-          htmlType="submit"
-          loading={busy}
-          disabled={!query.trim()}
-        >
-          {t("hub.enterprise.search")}
-        </Button>
+        <Space wrap>
+          <Button
+            onClick={() =>
+              void run(async () => {
+                clearResults();
+                setPlan(
+                  await hubApi.enterpriseKnowledgePlan(query.trim(), selector),
+                );
+              })
+            }
+            disabled={busy || !query.trim()}
+          >
+            {t("hub.enterprise.knowledgePreview")}
+          </Button>
+          <Button
+            type="primary"
+            htmlType="submit"
+            aria-label={t("hub.enterprise.search")}
+            loading={busy}
+            disabled={busy || !query.trim()}
+          >
+            {t("hub.enterprise.search")}
+          </Button>
+        </Space>
       </Form>
       {error && <Alert type="error" message={error} />}
-      {result && result.results.length === 0 && (
-        <Alert type="info" message={t("hub.enterprise.noResults")} />
+      {scope && (
+        <Card size="small" title={t("hub.enterprise.knowledgeScope")}>
+          <Space direction="vertical">
+            <Typography.Text>
+              {t("hub.enterprise.knowledgeMode." + scope.mode)}
+            </Typography.Text>
+            <Space wrap>
+              {scope.selected.map((library) => (
+                <Tag key={library.id}>{library.name}</Tag>
+              ))}
+            </Space>
+            {scope.omitted > 0 && (
+              <Typography.Text type="secondary">
+                {t("hub.enterprise.knowledgeOmitted", { count: scope.omitted })}
+              </Typography.Text>
+            )}
+          </Space>
+        </Card>
+      )}
+      {scope && scope.selected.length === 0 && (
+        <Alert type="info" message={t("hub.enterprise.knowledgeNoBases")} />
       )}
       {!!result?.unavailable.length && (
         <Alert
           type="warning"
           message={t("hub.enterprise.partial", {
-            bases: result.unavailable.join(", "),
+            bases: result.unavailable
+              .map(
+                (id) =>
+                  result.selected.find((library) => library.id === id)?.name ??
+                  id,
+              )
+              .join(", "),
           })}
         />
       )}
@@ -214,9 +289,47 @@ function Knowledge() {
           {item.chunks.length === 0 && (
             <Typography.Text>{t("hub.enterprise.noResults")}</Typography.Text>
           )}
-          {item.chunks.map((chunk, index) => (
-            <Result key={index} data={chunk} />
-          ))}
+          <List
+            dataSource={item.chunks}
+            locale={{ emptyText: null }}
+            renderItem={(excerpt) => (
+              <List.Item>
+                <Space direction="vertical" size={4}>
+                  {excerpt.title && (
+                    <Typography.Text strong>{excerpt.title}</Typography.Text>
+                  )}
+                  <Space wrap>
+                    {excerpt.source_name && (
+                      <Typography.Text type="secondary">
+                        {excerpt.source_name}
+                      </Typography.Text>
+                    )}
+                    {excerpt.page_no && (
+                      <Typography.Text type="secondary">
+                        {t("hub.enterprise.knowledgePage", {
+                          page: excerpt.page_no,
+                        })}
+                      </Typography.Text>
+                    )}
+                  </Space>
+                  <Typography.Paragraph
+                    style={{
+                      margin: 0,
+                      whiteSpace: "pre-wrap",
+                      overflowWrap: "anywhere",
+                    }}
+                  >
+                    {excerpt.content}
+                  </Typography.Paragraph>
+                  {excerpt.truncated && (
+                    <Typography.Text type="secondary">
+                      {t("hub.enterprise.knowledgeTruncated")}
+                    </Typography.Text>
+                  )}
+                </Space>
+              </List.Item>
+            )}
+          />
         </Card>
       ))}
     </Space>

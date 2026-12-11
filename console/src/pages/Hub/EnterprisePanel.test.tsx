@@ -22,6 +22,9 @@ vi.mock("../../api/modules/hub", () => ({
     myEnterpriseQueries: vi.fn(),
     myEnterpriseQuery: vi.fn(),
     enterpriseWorkOrder: vi.fn(),
+    enterpriseKnowledgeBases: vi.fn(),
+    enterpriseKnowledgePlan: vi.fn(),
+    enterpriseKnowledgeExcerpts: vi.fn(),
     enterpriseJiraProjects: vi.fn(),
     enterpriseJiraQuery: vi.fn(),
     enterpriseJiraSearch: vi.fn(),
@@ -1118,4 +1121,89 @@ it("keeps Jira project search available without a separate detail grant", async 
   expect(
     screen.queryByRole("link", { name: "hub.enterprise.jiraOpenInJira" }),
   ).toBeNull();
+}, 20000);
+
+it("previews live knowledge scope and renders readable excerpts for chosen libraries", async () => {
+  vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({
+    knowledge: true,
+    jira: false,
+    oa: false,
+    client_id: "fixture",
+    issuer: "https://hub.example.test/identity",
+  });
+  const payroll = {
+    id: "KB_PAYROLL",
+    name: "Payroll",
+    description: "Salary policies",
+  };
+  const leave = {
+    id: "KB_LEAVE",
+    name: "Leave",
+    description: "Vacation policies",
+  };
+  vi.mocked(hubApi.enterpriseKnowledgeBases).mockResolvedValue([
+    payroll,
+    leave,
+  ]);
+  const scope = {
+    selected: [payroll, leave],
+    mode: "selected" as const,
+    omitted: 0,
+  };
+  vi.mocked(hubApi.enterpriseKnowledgePlan).mockResolvedValue(scope);
+  vi.mocked(hubApi.enterpriseKnowledgeExcerpts).mockResolvedValue({
+    ...scope,
+    results: [
+      {
+        base: payroll,
+        chunks: [
+          {
+            content: "Payroll policy excerpt",
+            title: "Employee handbook",
+            source_name: "HR office",
+            page_no: 4,
+            truncated: true,
+          },
+        ],
+      },
+    ],
+    unavailable: [leave.id],
+  });
+  render(<EnterprisePanel revision={0} />);
+  const load = await screen.findByRole("button", {
+    name: "hub.enterprise.loadBases",
+  });
+  const library = screen.getByLabelText("hub.enterprise.base");
+  fireEvent.click(load);
+  await waitFor(() => expect(load).toBeEnabled());
+  fireEvent.mouseDown(library);
+  fireEvent.click(await screen.findByText("Payroll", { exact: true }));
+  fireEvent.mouseDown(library);
+  fireEvent.click(
+    await screen.findByText("Vacation policies", { exact: true }),
+  );
+  const question = screen.getByLabelText("hub.enterprise.question");
+  fireEvent.change(question, { target: { value: " payroll rules " } });
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.enterprise.knowledgePreview" }),
+  );
+  await screen.findByText("hub.enterprise.knowledgeMode.selected");
+  expect(hubApi.enterpriseKnowledgePlan).toHaveBeenLastCalledWith(
+    "payroll rules",
+    [payroll.id, leave.id],
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.enterprise.search" }),
+  );
+  await screen.findByText("Payroll policy excerpt");
+  expect(screen.getByText("Employee handbook")).toBeVisible();
+  expect(screen.getByText("HR office")).toBeVisible();
+  expect(screen.getByText("hub.enterprise.knowledgePage")).toBeVisible();
+  expect(screen.getByText("hub.enterprise.knowledgeTruncated")).toBeVisible();
+  expect(hubApi.enterpriseKnowledgeExcerpts).toHaveBeenLastCalledWith(
+    "payroll rules",
+    [payroll.id, leave.id],
+  );
+  fireEvent.change(question, { target: { value: "other question" } });
+  expect(screen.queryByText("Payroll policy excerpt")).toBeNull();
 }, 20000);

@@ -22,6 +22,31 @@ export interface HubOARequest {
   successor_key?: string;
 }
 
+export interface HubKnowledgeBase {
+  id: string;
+  name: string;
+  description: string;
+}
+
+export interface HubKnowledgePlan {
+  selected: HubKnowledgeBase[];
+  omitted: number;
+  mode: "automatic" | "selected" | "fixed";
+}
+
+export interface HubKnowledgeExcerpt {
+  content: string;
+  truncated: boolean;
+  title?: string;
+  source_name?: string;
+  page_no?: number;
+}
+
+export interface HubKnowledgeExcerpts extends HubKnowledgePlan {
+  results: { base: HubKnowledgeBase; chunks: HubKnowledgeExcerpt[] }[];
+  unavailable: string[];
+}
+
 export type HubJiraWindow = 7 | 30 | 90;
 
 export interface HubJiraIssue {
@@ -448,9 +473,7 @@ export const hubApi = {
       },
     ),
   enterpriseKnowledgeBases: () =>
-    request<{ id: string; name: string; description: string }[]>(
-      "/hub/enterprise/knowledge/bases",
-    ),
+    request<HubKnowledgeBase[]>("/hub/enterprise/knowledge/bases"),
   enterpriseKnowledgeSearch: (question: string, base?: string) =>
     request<{
       results: {
@@ -461,6 +484,16 @@ export const hubApi = {
     }>("/hub/enterprise/knowledge/search", {
       method: "POST",
       body: JSON.stringify({ question, base }),
+    }),
+  enterpriseKnowledgePlan: (question: string, bases?: string[]) =>
+    request<HubKnowledgePlan>("/hub/enterprise/knowledge/plan", {
+      method: "POST",
+      body: JSON.stringify({ question, bases }),
+    }),
+  enterpriseKnowledgeExcerpts: (question: string, bases?: string[]) =>
+    request<HubKnowledgeExcerpts>("/hub/enterprise/knowledge/excerpts", {
+      method: "POST",
+      body: JSON.stringify({ question, bases }),
     }),
   enterpriseJiraProjects: () =>
     request<

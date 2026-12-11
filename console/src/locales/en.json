@@ -5033,6 +5033,17 @@
       "oa": "OA work orders",
       "loadBases": "Load accessible libraries",
       "base": "Knowledge library",
+      "knowledgePreview": "Preview search scope",
+      "knowledgeScope": "Search scope",
+      "knowledgeOmitted": "{{count}} accessible libraries are outside this search.",
+      "knowledgeNoBases": "No libraries are available for search.",
+      "knowledgePage": "Page {{page}}",
+      "knowledgeTruncated": "This excerpt is truncated.",
+      "knowledgeMode": {
+        "automatic": "Selected automatically",
+        "selected": "Selected manually",
+        "fixed": "Fixed library"
+      },
       "autoBase": "Select automatically",
       "question": "Question",
       "search": "Search",
