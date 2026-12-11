@@ -27,9 +27,13 @@ vi.mock("../../api/modules/hub", () => ({
     knowledgePresets: vi.fn(),
     createKnowledgePreset: vi.fn(),
     applyKnowledgePreset: vi.fn(),
+    inspectKnowledgePresetScope: vi.fn(),
+    replaceKnowledgePresetScope: vi.fn(),
     jiraBookmarks: vi.fn(),
     openJiraBookmark: vi.fn(),
     saveJiraBookmark: vi.fn(),
+    checkJiraBookmarks: vi.fn(),
+    removeJiraBookmarks: vi.fn(),
     downloadKnowledgeExcerpts: vi.fn(),
     enterpriseKnowledgePlan: vi.fn(),
     enterpriseKnowledgeExcerpts: vi.fn(),
@@ -42,6 +46,7 @@ vi.mock("../../api/modules/hub", () => ({
     enterpriseOARequestMetadata: vi.fn(),
     enterpriseOAStatusReceipt: vi.fn(),
     enterpriseOARequestStatuses: vi.fn(),
+    enterpriseOAFollowUp: vi.fn(),
     enterpriseCreateOARequest: vi.fn(),
     enterpriseResumeOARequest: vi.fn(),
     enterpriseResubmitOARequest: vi.fn(),
@@ -1474,4 +1479,204 @@ it("loads Jira bookmarks and uses fresh issue details when one opens", async () 
   expect(hubApi.openJiraBookmark).toHaveBeenCalledWith("OPS-44");
   fireEvent.click(screen.getByRole("button", { name: "common.close" }));
   expect(screen.queryByText("OPS-44 Fresh bookmarked issue")).toBeNull();
+}, 20000);
+
+it("fills a draft with the still accessible libraries before replacing the saved preset", async () => {
+  vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({
+    knowledge: true,
+    jira: false,
+    oa: false,
+    client_id: "fixture",
+    issuer: "https://hub.example.test/identity",
+  });
+  const preset = {
+    preset_id: "shared-preset",
+    name: "Quarterly review",
+    bases: ["KB_OLD", "KB_NEW"],
+    top_k: 2,
+    is_default: false,
+  };
+  const updated = { ...preset, bases: ["KB_NEW"] };
+  vi.mocked(hubApi.knowledgePresets)
+    .mockResolvedValueOnce({ items: [preset] })
+    .mockResolvedValueOnce({ items: [updated] });
+  vi.mocked(hubApi.inspectKnowledgePresetScope).mockResolvedValue({
+    mode: "selected",
+    available: [{ id: "KB_NEW", name: "Current rules", description: "Rules" }],
+    unavailable_count: 1,
+    catalog_count: 1,
+  });
+  vi.mocked(hubApi.replaceKnowledgePresetScope)
+    .mockClear()
+    .mockResolvedValue(updated);
+  render(<EnterprisePanel revision={0} />);
+  const question = await screen.findByLabelText("hub.enterprise.question");
+  fireEvent.change(question, { target: { value: "Keep my draft" } });
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.enterprise.loadPresets" }),
+  );
+  const select = screen.getByRole("combobox", {
+    name: "hub.enterprise.knowledgePresets",
+  });
+  await waitFor(() => expect(select).toBeEnabled());
+  fireEvent.mouseDown(select);
+  fireEvent.click(await screen.findByText("Quarterly review"));
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.enterprise.inspectPresetScope" }),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "hub.enterprise.useAvailablePresetScope",
+    }),
+  );
+  expect(question).toHaveValue("Keep my draft");
+  expect(hubApi.replaceKnowledgePresetScope).not.toHaveBeenCalled();
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.enterprise.replacePresetScope" }),
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "OK" }));
+  await waitFor(() =>
+    expect(hubApi.replaceKnowledgePresetScope).toHaveBeenCalledWith(
+      "shared-preset",
+      ["KB_NEW"],
+      2,
+    ),
+  );
+}, 20000);
+
+it("checks only selected Jira bookmarks and removes them after confirmation", async () => {
+  vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({
+    knowledge: false,
+    jira: true,
+    oa: false,
+    client_id: "fixture",
+    issuer: "https://hub.example.test/identity",
+  });
+  vi.mocked(hubApi.jiraBookmarks).mockResolvedValue({
+    items: ["OPS-54", "OPS-55"].map((issue_key) => ({
+      issue_key,
+      created_at: "2026-12-10T00:00:00Z",
+      query_granted: true,
+    })),
+  });
+  vi.mocked(hubApi.checkJiraBookmarks)
+    .mockClear()
+    .mockResolvedValue({
+      items: [{ issue_key: "OPS-54", state: "unconfirmed" }],
+    });
+  vi.mocked(hubApi.removeJiraBookmarks)
+    .mockClear()
+    .mockResolvedValue(undefined);
+  render(<EnterprisePanel revision={0} />);
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "hub.enterprise.loadJiraBookmarks",
+    }),
+  );
+  fireEvent.click(await screen.findByRole("checkbox", { name: "OPS-54" }));
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: "hub.enterprise.checkSelectedBookmarks",
+    }),
+  );
+  await screen.findByText("hub.enterprise.bookmarkCheck.unconfirmed");
+  expect(hubApi.checkJiraBookmarks).toHaveBeenLastCalledWith(["OPS-54"]);
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: "hub.enterprise.removeSelectedBookmarks",
+    }),
+  );
+  expect(hubApi.removeJiraBookmarks).not.toHaveBeenCalled();
+  fireEvent.click(await screen.findByRole("button", { name: "OK" }));
+  await waitFor(() =>
+    expect(screen.queryByRole("checkbox", { name: "OPS-54" })).toBeNull(),
+  );
+  expect(screen.getByRole("checkbox", { name: "OPS-55" })).toBeEnabled();
+  expect(hubApi.removeJiraBookmarks).toHaveBeenLastCalledWith(["OPS-54"]);
+}, 20000);
+
+it("paginates OA follow-up and opens confirmed details through the current gateway status", async () => {
+  vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({
+    knowledge: false,
+    jira: false,
+    oa: true,
+    client_id: "fixture",
+    issuer: "https://hub.example.test/identity",
+  });
+  vi.mocked(hubApi.enterpriseOARequests).mockResolvedValue({
+    items: [],
+    next_cursor: null,
+  });
+  const key = "b1612233-4455-4667-8889-000000000000";
+  const observed_at = "2026-12-11T10:00:00Z";
+  const counts = {
+    ready: 1,
+    waiting: 0,
+    attention: 0,
+    finished: 0,
+    unconfirmed: 0,
+  };
+  vi.mocked(hubApi.enterpriseOAFollowUp)
+    .mockClear()
+    .mockResolvedValueOnce({
+      items: [
+        {
+          request_key: key,
+          order_id: "OA-NEAR",
+          state: "APPROVED",
+          bucket: "ready",
+          deadline: "within_24h",
+        },
+      ],
+      observed_at,
+      counts,
+      next_cursor: key,
+    })
+    .mockResolvedValueOnce({
+      items: [
+        {
+          request_key: "older-key",
+          state: "CHECK_FAILED",
+          bucket: "unconfirmed",
+        },
+      ],
+      observed_at,
+      counts: { ...counts, ready: 0, unconfirmed: 1 },
+      next_cursor: null,
+    });
+  vi.mocked(hubApi.enterpriseOARequestMetadata).mockResolvedValue({
+    request_key: key,
+    order_id: "OA-NEAR",
+    action: "COMPLETE",
+    expected_version: 1,
+    created_at: observed_at,
+  });
+  vi.mocked(hubApi.enterpriseDecisionStatus)
+    .mockClear()
+    .mockResolvedValue({ state: "APPROVED" });
+  vi.mocked(hubApi.enterpriseResumeOARequest).mockClear();
+  render(<EnterprisePanel revision={0} />);
+  const load = await screen.findByRole("button", {
+    name: "hub.enterprise.loadOAFollowUp",
+  });
+  await waitFor(() => expect(load).toBeEnabled());
+  fireEvent.click(load);
+  await screen.findByText("hub.enterprise.oaFollowUpDeadline.within_24h");
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.enterprise.openOAFollowUp" }),
+  );
+  await waitFor(() =>
+    expect(hubApi.enterpriseDecisionStatus).toHaveBeenLastCalledWith(key),
+  );
+  const older = screen.getByRole("button", {
+    name: "hub.enterprise.olderOAFollowUp",
+  });
+  await waitFor(() => expect(older).toBeEnabled());
+  fireEvent.click(older);
+  await screen.findByText("older-key");
+  expect(hubApi.enterpriseOAFollowUp).toHaveBeenLastCalledWith(key, undefined);
+  expect(
+    screen.queryByRole("button", { name: "hub.enterprise.openOAFollowUp" }),
+  ).toBeNull();
+  expect(hubApi.enterpriseResumeOARequest).not.toHaveBeenCalled();
 }, 20000);

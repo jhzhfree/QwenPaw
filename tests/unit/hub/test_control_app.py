@@ -2635,6 +2635,8 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
     extra_libraries = []
     unavailable_libraries = set()
     searched_libraries = []
+    jira_reads = []
+    jira_failures = {}
 
     def upstream(request: httpx.Request) -> httpx.Response:
         if request.url.host == "akb.example.test":
@@ -2703,6 +2705,10 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
             key = call["params"]["name"]
             assert request.headers["Mcp-Name"] == key
             if key == "get_jira_issue":
+                issue = arguments["issue_key"]
+                jira_reads.append((employee, issue))
+                if issue in jira_failures:
+                    return httpx.Response(jira_failures[issue])
                 data = (
                     {"code": "ASSET_UNAVAILABLE"} if arguments["issue_key"] == "OPS-9" else {
                         "summary": employee + " Jira issue", "issue_key": arguments["issue_key"],
@@ -2802,6 +2808,17 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         assert client.put(preset_url + "/default", headers=alice_headers, json={"enabled": True}).json()["is_default"]
         applied = client.post(preset_url + "/apply", headers=alice_headers).json()
         assert applied["top_k"] == 2 and applied["libraries"][0]["id"] == "KB_SHARED"
+        preset_scope = preset_url + "/scope"
+        replacement = {"bases": ["KB_SHARED", "KB_ALICE"], "top_k": 4}
+        assert client.get(preset_scope, headers=bob_headers).status_code == 404
+        assert client.put(preset_scope, headers=bob_headers, json=replacement).status_code == 404
+        assert client.put(preset_scope, headers=alice_headers, json={"bases": []}).status_code == 422
+        amended = client.put(preset_scope, headers=alice_headers, json=replacement)
+        assert amended.json() == {**replacement, "preset_id": preset_id, "name": "Operations", "is_default": True}
+        review = client.get(preset_scope, headers=alice_headers)
+        assert "no-store" in review.headers["Cache-Control"]
+        assert review.json()["unavailable_count"] == 0
+        assert [row["id"] for row in review.json()["available"]] == replacement["bases"]
         excerpts = path + "/knowledge/excerpts"
         search = {"question": "Purchase", "bases": ["KB_SHARED", "KB_ALICE"]}
         response = client.post(excerpts, headers=alice_headers, json=search)
@@ -2896,6 +2913,17 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         extra_libraries.clear()
         unavailable_libraries.clear()
         assert client.post(preset_url + "/apply", headers=alice_headers).status_code == 403
+        review = client.get(preset_scope, headers=alice_headers).json()
+        assert review["mode"] == "selected" and review["unavailable_count"] == 1
+        assert [row["id"] for row in review["available"]] == ["KB_ALICE"]
+        assert client.put(preset_scope, headers=alice_headers, json=replacement).status_code == 403
+        assert client.get(preset_scope, headers=alice_headers).json() == review
+        assert client.put(preset_scope, headers=alice_headers, json={"bases": ["KB_ALICE"], "top_k": 4}).status_code == 200
+        assert client.post(preset_url + "/apply", headers=alice_headers).json()["bases"] == ["KB_ALICE"]
+        assert client.put(preset_scope, headers=alice_headers, json={"bases": [], "top_k": 4}).status_code == 200
+        assert client.get(preset_scope, headers=alice_headers).json() == {
+            "mode": "automatic", "available": [], "unavailable_count": 0, "catalog_count": 1,
+        }
         assert client.delete(preset_url, headers=alice_headers).status_code == 204
         assert client.get(presets, headers=alice_headers).json()["items"] == []
         assert client.post(excerpts, headers=alice_headers, json={
@@ -2915,6 +2943,27 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         assert "summary" not in marked[0]
         assert client.get(bookmark, headers=alice_headers, params={"project": "FIN"}).json()["items"] == []
         assert client.post(bookmark + "/OPS-41/open", headers=alice_headers).json()["issue_key"] == "OPS-41"
+        batch_bookmarks = {"issue_keys": ["OPS-42", "OPS-41", "OPS-41"]}
+        before_jira = len(jira_reads)
+        checked = client.post(bookmark + "/check", headers=alice_headers, json=batch_bookmarks)
+        assert checked.json() == {"items": [
+            {"issue_key": "OPS-42", "state": "unavailable"},
+            {"issue_key": "OPS-41", "state": "readable"},
+        ]}
+        assert "no-store" in checked.headers["Cache-Control"]
+        assert client.post(bookmark + "/check", headers=bob_headers, json=batch_bookmarks).json()["items"][-1]["state"] == "unavailable"
+        assert jira_reads[before_jira:] == [("alice", "OPS-41")]
+        assert client.post(bookmark + "/check", headers=alice_headers, json={"issue_keys": ["OPS-41"] * 11}).status_code == 422
+        jira_failures["OPS-41"] = 502
+        assert client.post(bookmark + "/check", headers=alice_headers, json=batch_bookmarks).json()["items"][-1]["state"] == "unconfirmed"
+        jira_failures["OPS-41"] = 403
+        assert client.post(bookmark + "/check", headers=alice_headers, json=batch_bookmarks).json()["items"][-1]["state"] == "unavailable"
+        assert client.post(bookmark + "/remove", headers=alice_headers, json=batch_bookmarks).status_code == 404
+        assert client.get(bookmark, headers=alice_headers).json()["items"] == marked
+        assert client.post(bookmark + "/remove", headers=bob_headers, json={"issue_keys": ["OPS-41"]}).status_code == 404
+        assert client.post(bookmark + "/remove", headers=alice_headers, json={"issue_keys": ["OPS-41"]}).status_code == 204
+        jira_failures.clear()
+        assert client.put(bookmark + "/OPS-41", headers=alice_headers).status_code == 204
         assert client.delete(bookmark + "/OPS-41", headers=alice_headers).status_code == 204
         assert client.post(bookmark + "/OPS-41/open", headers=alice_headers).status_code == 404
         page = client.post(path + "/jira/search", headers=alice_headers, json=jira_search)
@@ -3447,6 +3496,22 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
             ]
         }
         assert sorted(reads[before:]) == sorted([request_key, new_key])
+        follow_up = f"{collection}/follow-up"
+        newest = client.get(follow_up, headers=alice, params={"limit": 1, "order_id": "OA-42"})
+        assert "no-store" in newest.headers["Cache-Control"]
+        assert newest.json()["next_cursor"] == new_key
+        assert newest.json()["counts"]["unconfirmed"] == 1
+        assert newest.json()["items"] == [{"request_key": new_key, "state": "CHECK_FAILED", "bucket": "unconfirmed"}]
+        prior = client.get(follow_up, headers=alice, params={"before": new_key, "order_id": "OA-42"}).json()
+        assert prior["items"][0]["request_key"] == request_key
+        assert prior["items"][0]["order_id"] == "OA-42" and prior["items"][0]["bucket"] == "ready"
+        assert "expires_at" in prior["items"][0] and "deadline" in prior["items"][0]
+        assert "Private approval instruction" not in json.dumps(prior)
+        before = len(reads)
+        assert client.get(follow_up, headers=bob, params={"before": new_key}).status_code == 404
+        assert client.get(follow_up, headers=alice, params={"before": new_key, "order_id": "OA-OTHER"}).status_code == 404
+        assert client.get(follow_up, headers=bob).json()["items"] == []
+        assert len(reads) == before and not executed
         read_failures.clear()
         mismatched_assets.add(new_key)
         states[new_key] = "APPROVED"
