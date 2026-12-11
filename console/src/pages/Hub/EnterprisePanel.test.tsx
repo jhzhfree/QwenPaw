@@ -27,6 +27,7 @@ vi.mock("../../api/modules/hub", () => ({
     enterpriseResumeOARequest: vi.fn(),
     enterpriseResubmitOARequest: vi.fn(),
     enterpriseWithdrawOARequest: vi.fn(),
+    enterpriseOARequestTimeline: vi.fn(),
   },
 }));
 
@@ -419,6 +420,74 @@ it.each([false, true])(
     expect(screen.queryByText("Response lost")).toBeNull();
   },
 );
+
+it("loads the timeline on demand and clears displayed events when access is lost", async () => {
+  const timeline = vi.mocked(hubApi.enterpriseOARequestTimeline);
+  timeline.mockClear();
+  vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({
+    knowledge: false,
+    jira: false,
+    oa: true,
+    oa_timeline_enabled: true,
+    client_id: "qwenpaw-fixture",
+    issuer: "https://hub.example.test/identity",
+  });
+  const key = "90110901-4321-4555-8111-111111111117";
+  vi.mocked(hubApi.enterpriseOARequests).mockResolvedValue({
+    items: [
+      {
+        request_key: key,
+        order_id: "OA-612",
+        action: "COMPLETE",
+        expected_version: 1,
+        created_at: "2026-12-11T08:30:00Z",
+      },
+    ],
+    next_cursor: null,
+  });
+  vi.mocked(hubApi.enterpriseOARequestStatuses).mockResolvedValue({
+    items: [{ request_key: key, state: "WITHDRAWN" }],
+  });
+  vi.mocked(hubApi.enterpriseDecisionStatus).mockResolvedValueOnce({
+    state: "WITHDRAWN",
+  });
+  timeline
+    .mockResolvedValueOnce({
+      events: [
+        { event: "SUBMITTED", at: "2026-12-11T08:30:00Z" },
+        { event: "WITHDRAWN", at: "2026-12-11T08:35:00Z" },
+      ],
+    })
+    .mockRejectedValueOnce(new Error("Timeline access removed"));
+
+  render(<EnterprisePanel revision={0} />);
+  await screen.findByText("hub.enterprise.oaStates.WITHDRAWN");
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.enterprise.inspectOrder" }),
+  );
+  const load = await screen.findByRole("button", {
+    name: /hub\.enterprise\.loadOATimeline/,
+  });
+  expect(timeline).not.toHaveBeenCalled();
+  fireEvent.click(load);
+  const entries = await screen.findAllByText(
+    /^hub\.enterprise\.oaTimelineEvents\./,
+  );
+  expect(entries.map((entry) => entry.textContent)).toEqual([
+    "hub.enterprise.oaTimelineEvents.SUBMITTED",
+    "hub.enterprise.oaTimelineEvents.WITHDRAWN",
+  ]);
+  expect(entries[0].parentElement?.querySelector("time")).toHaveAttribute(
+    "datetime",
+    "2026-12-11T08:30:00Z",
+  );
+  fireEvent.click(load);
+  await screen.findByText("Timeline access removed");
+  expect(
+    screen.queryByText("hub.enterprise.oaTimelineEvents.SUBMITTED"),
+  ).toBeNull();
+  expect(timeline.mock.calls).toEqual([[key], [key]]);
+});
 
 it("filters a batch to approved work and leaves failed status checks visible in the full list", async () => {
   vi.mocked(hubApi.enterpriseResumeOARequest).mockClear();

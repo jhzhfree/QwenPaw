@@ -34,6 +34,20 @@ export type HubOARequestState =
   | "UNAVAILABLE"
   | "CHECK_FAILED";
 
+export type HubOATimelineEvent = {
+  event:
+    | "SUBMITTED"
+    | "APPROVED"
+    | "REJECTED"
+    | "EXECUTION_STARTED"
+    | "RECEIPT_RECORDED"
+    | "OUTCOME_UNKNOWN"
+    | "RECONCILED_APPLIED"
+    | "RECONCILED_NOT_APPLIED"
+    | "WITHDRAWN";
+  at: string;
+};
+
 export interface HubRuntime {
   runtime_id: string;
   tenant_id: string;
@@ -363,6 +377,7 @@ export const hubApi = {
       oa: boolean;
       oa_submit_only_enabled?: boolean;
       oa_withdrawal_enabled?: boolean;
+      oa_timeline_enabled?: boolean;
       chat_tools_enabled?: boolean;
       client_id: string;
       issuer: string;
@@ -486,6 +501,10 @@ export const hubApi = {
     request<Record<string, unknown> & { state: "WITHDRAWN" }>(
       `/hub/enterprise/oa/requests/${encodeURIComponent(key)}/withdraw`,
       { method: "POST" },
+    ),
+  enterpriseOARequestTimeline: (key: string) =>
+    request<{ events: HubOATimelineEvent[] }>(
+      `/hub/enterprise/oa/requests/${encodeURIComponent(key)}/timeline`,
     ),
   me: () => request<HubUser>("/hub/me"),
   changePassword: (newPassword: string) =>

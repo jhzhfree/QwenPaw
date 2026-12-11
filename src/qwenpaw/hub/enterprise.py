@@ -22,7 +22,15 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 from cryptography.fernet import Fernet
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, UUID4
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    UUID4,
+    ValidationError,
+)
 from starlette.concurrency import run_in_threadpool
 
 from .auth import HubAuthService, HubSession, HubUser
@@ -76,6 +84,7 @@ class EnterpriseSettings(BaseModel):
     oa_endpoint: str | None = None
     oa_submit_only_enabled: bool = Field(default=False, strict=True)
     oa_withdrawal_enabled: bool = Field(default=False, strict=True)
+    oa_timeline_enabled: bool = Field(default=False, strict=True)
     chat_tools_enabled: bool = Field(default=False, strict=True)
 
 
@@ -113,6 +122,25 @@ class Decision(BaseModel):
 
 class OARequest(Decision):
     order_id: OrderId
+
+
+class OATimelineEvent(BaseModel):
+    event: Literal[
+        "SUBMITTED",
+        "APPROVED",
+        "REJECTED",
+        "EXECUTION_STARTED",
+        "RECEIPT_RECORDED",
+        "OUTCOME_UNKNOWN",
+        "RECONCILED_APPLIED",
+        "RECONCILED_NOT_APPLIED",
+        "WITHDRAWN",
+    ]
+    at: AwareDatetime
+
+
+class OATimeline(BaseModel):
+    events: Annotated[list[OATimelineEvent], Field(max_length=16)]
 
 
 class OAStatusQuery(BaseModel):
@@ -574,21 +602,25 @@ def enterprise_router(
             raise HTTPException(status_code=404, detail="OA is not configured")
         return history
 
-    async def oa_status(request_key: str, session: HubSession) -> dict:
-        uri = f"emp://write-requests/status?key={request_key}"
+    async def oa_resource(uri: str, session: HubSession) -> dict:
         result = await access.rpc(
             session, "oa", "resources/read", uri, {"uri": uri}
         )
         try:
-            status_data = json.loads(result["contents"][0]["text"])
-            if isinstance(status_data, dict):
-                return status_data
+            data = json.loads(result["contents"][0]["text"])
+            if isinstance(data, dict):
+                return data
         except (KeyError, IndexError, TypeError, ValueError) as error:
             raise HTTPException(
-                status_code=502, detail="Invalid OA request status"
+                status_code=502, detail="Invalid OA resource response"
             ) from error
         raise HTTPException(
-            status_code=502, detail="Invalid OA request status"
+            status_code=502, detail="Invalid OA resource response"
+        )
+
+    async def oa_status(request_key: str, session: HubSession) -> dict:
+        return await oa_resource(
+            f"emp://write-requests/status?key={request_key}", session
         )
 
     async def stored_oa_arguments(key: str, session: HubSession) -> dict:
@@ -646,6 +678,9 @@ def enterprise_router(
             ),
             "oa_withdrawal_enabled": (
                 oa is not None and access.settings.oa_withdrawal_enabled
+            ),
+            "oa_timeline_enabled": (
+                oa is not None and access.settings.oa_timeline_enabled
             ),
             "chat_tools_enabled": access.settings.chat_tools_enabled,
             "client_id": _client_id(session.user),
@@ -794,6 +829,34 @@ def enterprise_router(
         request_key: UUID4, session: HubSession = Depends(require_session)
     ):
         return await oa_status(str(request_key), session)
+
+    @router.get("/api/hub/enterprise/oa/requests/{request_key}/timeline")
+    async def request_timeline(
+        request_key: UUID4,
+        response: Response,
+        session: HubSession = Depends(require_session),
+    ) -> OATimeline:
+        if not access.settings.oa_timeline_enabled:
+            raise HTTPException(404, "OA request timeline is not enabled")
+        key = str(request_key)
+        owned = await run_in_threadpool(
+            request_store().order_ids, session.user.user_id, [key]
+        )
+        if key not in owned:
+            raise HTTPException(404, "OA request unavailable")
+        data = await oa_resource(
+            f"emp://write-requests/timeline?key={key}", session
+        )
+        if not _matching_oa_status(data, owned[key]):
+            raise HTTPException(
+                502, "OA timeline does not match the original request"
+            )
+        try:
+            result = OATimeline.model_validate(data)
+        except ValidationError as error:
+            raise HTTPException(502, "Invalid OA timeline response") from error
+        response.headers["Cache-Control"] = "private, no-store"
+        return result
 
     @router.post("/api/hub/enterprise/oa/requests/statuses")
     async def request_statuses(

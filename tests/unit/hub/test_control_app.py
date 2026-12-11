@@ -3028,12 +3028,22 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
     missed_submissions = set()
     submission_attempts = []
     withdrawal_attempts = []
+    timeline_reads = []
+    timeline_events = [
+        {
+            "event": "SUBMITTED",
+            "at": "2026-12-11T08:30:10.123456Z",
+            "reviewer": "private-reviewer",
+            "note": "private-review-note",
+        },
+    ]
     receipt = {"status": "COMPLETED", "outcome": "APPLIED"}
 
     def gateway(incoming):
         call = json.loads(incoming.content)
         if call["method"] == "resources/read":
-            request_key = call["params"]["uri"].split("=")[1]
+            uri = call["params"]["uri"]
+            request_key = uri.split("=")[1]
             reads.append(request_key)
             if request_key in read_failures:
                 return httpx.Response(read_failures[request_key])
@@ -3050,6 +3060,9 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
             }
             if data["state"] == "SUCCEEDED":
                 data["receipt"] = receipt
+            if uri.startswith("emp://write-requests/timeline?key="):
+                timeline_reads.append(request_key)
+                data["events"] = timeline_events
             result = {"contents": [{"text": json.dumps(data)}]}
         elif call["method"] == "io.enterprisemcp/writeRequests/submit":
             args = call["params"]["arguments"]
@@ -3122,6 +3135,7 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
         assert (
             client.post(detail + "/withdraw", headers=alice).status_code == 404
         )
+        assert client.get(detail + "/timeline", headers=alice).status_code == 404
         assert (
             client.post(collection, headers=alice, json=command).status_code
             == 502
@@ -3266,6 +3280,7 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
                 **config,
                 "oa_endpoint": "https://mcp.example.test/mcp/acme/other-oa/modern",
                 "oa_withdrawal_enabled": True,
+                "oa_timeline_enabled": True,
             }
         )
     )
@@ -3288,11 +3303,16 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
             detail + "/withdraw", headers=alice
         ).status_code == 404
         assert withdrawal_attempts == []
+        assert changed_service.get(
+            detail + "/timeline", headers=alice
+        ).status_code == 404
+        assert timeline_reads == []
 
     config_file.write_text(json.dumps({
         **config,
         "oa_submit_only_enabled": True,
         "oa_withdrawal_enabled": True,
+        "oa_timeline_enabled": True,
     }))
     missed_key = str(uuid.uuid4())
     missed = {**command, "request_key": missed_key}
@@ -3352,4 +3372,22 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
         assert recovered.post(
             candidate + "/resume", headers=alice
         ).status_code == 409
+        assert executed == [request_key, missed_key]
+        timeline_url = candidate + "/timeline"
+        assert recovered.get(timeline_url, headers=bob).status_code == 404
+        assert timeline_reads == []
+        result = recovered.get(timeline_url, headers=alice)
+        assert result.status_code == 200
+        assert "no-store" in result.headers["Cache-Control"]
+        assert result.json() == {
+            "events": [
+                {"event": "SUBMITTED", "at": "2026-12-11T08:30:10.123456Z"},
+            ],
+        }
+        assert timeline_reads == [candidate_key]
+        mismatched_assets.add(candidate_key)
+        assert recovered.get(timeline_url, headers=alice).status_code == 502
+        mismatched_assets.clear()
+        timeline_events[0]["at"] = "2026-12-11T08:30:10"
+        assert recovered.get(timeline_url, headers=alice).status_code == 502
         assert executed == [request_key, missed_key]

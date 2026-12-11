@@ -19,6 +19,7 @@ import {
   Space,
   Tabs,
   Tag,
+  Timeline,
   Typography,
 } from "antd";
 import { useTranslation } from "react-i18next";
@@ -27,6 +28,7 @@ import {
   hubApi,
   type HubOARequest,
   type HubOARequestState,
+  type HubOATimelineEvent,
   type HubEnterpriseCheck,
   type HubEmployeeEnterpriseService,
   type HubEnterpriseQuerySummary,
@@ -403,16 +405,62 @@ async function readOARequestStates(keys: string[]) {
   return states;
 }
 
+function OARequestTimeline({ requestKey }: { requestKey: string }) {
+  const { t } = useTranslation();
+  const { busy, error, run } = useAction();
+  const [events, setEvents] = useState<HubOATimelineEvent[]>();
+  return (
+    <Space direction="vertical" style={{ width: "100%" }}>
+      <Button
+        loading={busy}
+        onClick={() =>
+          void run(async () => {
+            setEvents(undefined);
+            const timeline = await hubApi.enterpriseOARequestTimeline(
+              requestKey,
+            );
+            setEvents(timeline.events);
+          })
+        }
+      >
+        {t("hub.enterprise.loadOATimeline")}
+      </Button>
+      {error && <Alert type="error" message={error} />}
+      {events?.length === 0 && (
+        <Typography.Text type="secondary">
+          {t("hub.enterprise.emptyOATimeline")}
+        </Typography.Text>
+      )}
+      {events && events.length > 0 && (
+        <Timeline
+          items={events.map(({ event, at }) => ({
+            children: (
+              <Space wrap>
+                {t(`hub.enterprise.oaTimelineEvents.${event}`)}
+                <Typography.Text type="secondary">
+                  <time dateTime={at}>{new Date(at).toLocaleString()}</time>
+                </Typography.Text>
+              </Space>
+            ),
+          }))}
+        />
+      )}
+    </Space>
+  );
+}
+
 function OARequestHistory({
   formBusy,
   prepareNewRequest,
   canResubmit,
   canWithdraw,
+  canViewTimeline,
 }: {
   formBusy: boolean;
   prepareNewRequest: (request: HubOARequest) => Promise<void>;
   canResubmit: boolean;
   canWithdraw: boolean;
+  canViewTimeline: boolean;
 }) {
   const { t } = useTranslation();
   const { busy, error, run } = useAction();
@@ -611,6 +659,12 @@ function OARequestHistory({
           <Typography.Text strong>{selection.order_id}</Typography.Text>
           <Typography.Text copyable>{selection.request_key}</Typography.Text>
           <OAApplicationResult data={details} />
+          {canViewTimeline && details && (
+            <OARequestTimeline
+              key={selection.request_key}
+              requestKey={selection.request_key}
+            />
+          )}
           {canResubmit &&
             !details &&
             (selectedState === "UNAVAILABLE" ||
@@ -713,9 +767,11 @@ function OARequestHistory({
 function WorkOrders({
   canResubmit,
   canWithdraw,
+  canViewTimeline,
 }: {
   canResubmit: boolean;
   canWithdraw: boolean;
+  canViewTimeline: boolean;
 }) {
   const { t } = useTranslation();
   const { busy, error, run } = useAction();
@@ -915,6 +971,7 @@ function WorkOrders({
         prepareNewRequest={prepareNewRequest}
         canResubmit={canResubmit}
         canWithdraw={canWithdraw}
+        canViewTimeline={canViewTimeline}
       />
     </Space>
   );
@@ -1297,6 +1354,7 @@ export default function EnterprisePanel({
         <WorkOrders
           canResubmit={settings.oa_submit_only_enabled === true}
           canWithdraw={settings.oa_withdrawal_enabled === true}
+          canViewTimeline={settings.oa_timeline_enabled === true}
         />
       ),
     },
