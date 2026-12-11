@@ -2632,6 +2632,9 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
     received_jtis = set()
     pending = set()
     order_payloads = []
+    extra_libraries = []
+    unavailable_libraries = set()
+    searched_libraries = []
 
     def upstream(request: httpx.Request) -> httpx.Response:
         if request.url.host == "akb.example.test":
@@ -2643,11 +2646,25 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
             assert claims["jti"] not in received_jtis
             received_jtis.add(claims["jti"])
             library = "KB_" + employee.upper()
+            allowed_libraries = [library, *(extra_libraries if employee == "alice" else [])]
             if request.method == "GET":
-                data = [{"knowledgeBaseId": library, "name": "Procurement", "description": "Purchase policy"}]
+                data = [{"knowledgeBaseId": item, "name": "Procurement", "description": "Purchase policy"}
+                        for item in allowed_libraries]
             else:
-                assert json.loads(request.content)["knowledgeBaseId"] == library
+                requested = json.loads(request.content)["knowledgeBaseId"]
+                assert requested in allowed_libraries
+                searched_libraries.append(requested)
+                if requested in unavailable_libraries:
+                    return httpx.Response(503)
                 data = {"chunks": [{"content": employee + " policy"}]}
+                if request.url.params.get("view") == "excerpt":
+                    data["chunks"][0].update({
+                        "title": "Purchasing handbook", "metadata": {
+                            "source_name": "Procurement office", "page_no": 2,
+                            "source_uri": "internal-storage://restricted",
+                            "permission_tags": [secret],
+                        },
+                    })
             return httpx.Response(200, json={"success": True, "data": data})
 
         encoded = request.headers["Authorization"].removeprefix("Bearer ")
@@ -2766,6 +2783,33 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         assert client.post(path + "/knowledge/search", headers=bob_headers, json={
             "question": "Purchase",
         }).json()["results"][0]["chunks"][0]["content"] == "bob policy"
+        lookup.return_value = alice_identity
+        extra_libraries.append("KB_SHARED")
+        excerpts = path + "/knowledge/excerpts"
+        search = {"question": "Purchase", "bases": ["KB_SHARED", "KB_ALICE"]}
+        response = client.post(excerpts, headers=alice_headers, json=search)
+        assert "no-store" in response.headers["Cache-Control"]
+        assert [row["base"]["id"] for row in response.json()["results"]] == search["bases"]
+        assert response.json()["results"][0]["chunks"][0] == {
+            "content": "alice policy", "title": "Purchasing handbook", "truncated": False,
+            "source_name": "Procurement office", "page_no": 2,
+        }
+        assert secret not in response.text
+        before = list(searched_libraries)
+        for invalid in ({"base": "KB_ALICE"}, {"bases": ["KB_ALICE", "KB_ALICE"]}, {"bases": []}):
+            assert client.post(excerpts, headers=alice_headers, json={**search, **invalid}).status_code == 422
+        assert client.post(excerpts, headers=alice_headers, json={
+            **search, "bases": ["KB_ALICE", "KB_BOB"],
+        }).status_code == 403
+        assert searched_libraries == before
+        unavailable_libraries.add("KB_SHARED")
+        partial = client.post(excerpts, headers=alice_headers, json=search).json()
+        assert partial["unavailable"] == ["KB_SHARED"]
+        assert partial["results"][0]["base"]["id"] == "KB_ALICE"
+        single = client.post(excerpts, headers=alice_headers, json={"question": "Purchase", "base": "KB_ALICE"}).json()
+        assert [item["id"] for item in single["selected"]] == ["KB_ALICE"]
+        extra_libraries.clear()
+        unavailable_libraries.clear()
         assert client.get(path + "/jira/projects", headers=alice_headers).json() == [
             {"key": "OPS", "query": True, "recent": False, "search": True},
         ]

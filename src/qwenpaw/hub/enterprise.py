@@ -51,6 +51,9 @@ _ID = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
 _JIRA_PROJECT = r"^[A-Z][A-Z0-9_]{0,31}$"
 _JIRA_ISSUE = r"^[A-Z][A-Z0-9_]{0,31}-[1-9][0-9]{0,17}$"
 _JIRA_MAX_OFFSET = 990
+_KNOWLEDGE_BASE_LIMIT = 4
+_KNOWLEDGE_CHUNK_LIMIT = 5
+_EXCERPT_LENGTH = 1200
 _OA_STATES = (
     "PENDING",
     "APPROVED",
@@ -66,6 +69,7 @@ _OA_STATES = (
 _OA_DEADLINE = TypeAdapter(AwareDatetime)
 OrderId = Annotated[str, StringConstraints(pattern=_ID)]
 Project = Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]{0,49}$")]
+KnowledgeBaseId = Annotated[str, StringConstraints(pattern=_BASE)]
 Comment = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)
 ]
@@ -108,7 +112,42 @@ class KnowledgeQuery(BaseModel):
             strip_whitespace=True, min_length=1, max_length=2048
         ),
     ]
-    base: str | None = Field(default=None, pattern=_BASE)
+    base: KnowledgeBaseId | None = None
+
+
+class KnowledgeExcerptQuery(KnowledgeQuery):
+    bases: list[KnowledgeBaseId] | None = Field(
+        default=None, min_length=1, max_length=_KNOWLEDGE_BASE_LIMIT,
+    )
+
+
+class KnowledgeExcerpt(BaseModel):
+    content: str
+    truncated: bool
+    title: str | None = None
+    source_name: str | None = None
+    page_no: int | None = None
+
+
+def _excerpt(item: object) -> KnowledgeExcerpt | None:
+    if not isinstance(item, dict):
+        return None
+    content = item.get("content")
+    if not isinstance(content, str) or not content.strip():
+        return None
+    # Older AKB deployments return the raw candidate with nested metadata.
+    metadata = item.get("metadata")
+    source = metadata if isinstance(metadata, dict) else item
+    title = item.get("title")
+    name = source.get("source_name")
+    page = source.get("page_no")
+    return KnowledgeExcerpt(
+        content=content[:_EXCERPT_LENGTH],
+        truncated=item.get("truncated") is True or len(content) > _EXCERPT_LENGTH,
+        title=title[:200] if isinstance(title, str) and title.strip() else None,
+        source_name=name[:200] if isinstance(name, str) and name.strip() else None,
+        page_no=page if type(page) is int and 0 < page < 2**31 else None,
+    )
 
 
 class JiraQuery(BaseModel):
@@ -475,41 +514,48 @@ class EnterpriseAccess:
             )
         ]
 
-    async def search(self, session: HubSession, query: KnowledgeQuery):
+    async def _select_knowledge_bases(
+        self, session: HubSession, question: str, requested: list[str] | None,
+    ) -> list[dict]:
         entries = await self.bases(session)
-        if query.base:
-            entries = [entry for entry in entries if entry["id"] == query.base]
-            if not entries:
-                raise HTTPException(
-                    status_code=403, detail="Knowledge base unavailable"
-                )
-        else:
-            terms = _terms(query.question)
-            entries.sort(
-                key=lambda base: -len(
-                    terms & _terms(f"{base['name']} {base['description']}")
-                )
+        if requested is not None:
+            index = {entry["id"]: entry for entry in entries}
+            if any(base not in index for base in requested):
+                raise HTTPException(403, "Knowledge base unavailable")
+            return [index[base] for base in requested]
+        terms = _terms(question)
+        entries.sort(
+            key=lambda base: -len(
+                terms & _terms(f"{base['name']} {base['description']}")
             )
+        )
+        return entries[:_KNOWLEDGE_BASE_LIMIT]
+
+    async def _knowledge_chunks(
+        self, session: HubSession, question: str, base: str, *, excerpt: bool,
+    ) -> list:
+        data = await self._akb(
+            session,
+            "retrievals?view=excerpt" if excerpt else "retrievals",
+            {"knowledgeBaseId": base, "question": question, "topK": _KNOWLEDGE_CHUNK_LIMIT},
+        )
+        if not isinstance(data, dict) or not isinstance(data.get("chunks"), list):
+            raise HTTPException(502, "Invalid AKB retrieval")
+        return data["chunks"][:_KNOWLEDGE_CHUNK_LIMIT]
+
+    async def _retrieve_knowledge(
+        self, session: HubSession, question: str, selected: list[dict], *, excerpt: bool,
+    ) -> dict:
 
         async def retrieve(entry):
-            data = await self._akb(
-                session,
-                "retrievals",
-                {
-                    "knowledgeBaseId": entry["id"],
-                    "question": query.question,
-                    "topK": 5,
-                },
+            chunks = await self._knowledge_chunks(
+                session, question, entry["id"], excerpt=excerpt,
             )
-            if not isinstance(data, dict) or not isinstance(
-                data.get("chunks"), list
-            ):
-                raise HTTPException(
-                    status_code=502, detail="Invalid AKB retrieval"
-                )
-            return {"base": entry, "chunks": data["chunks"][:5]}
+            if excerpt:
+                chunks = [value.model_dump(exclude_none=True)
+                          for chunk in chunks if (value := _excerpt(chunk)) is not None]
+            return {"base": entry, "chunks": chunks}
 
-        selected = entries[:4]
         results = await asyncio.gather(
             *(retrieve(entry) for entry in selected), return_exceptions=True
         )
@@ -525,9 +571,26 @@ class EnterpriseAccess:
                 raise result
             else:
                 completed.append(result)
-        if unavailable and not completed:
+        if unavailable and not completed and not excerpt:
             raise results[0]
         return {"results": completed, "unavailable": unavailable}
+
+    async def search(self, session: HubSession, query: KnowledgeQuery):
+        selected = await self._select_knowledge_bases(
+            session, query.question, [query.base] if query.base else None,
+        )
+        return await self._retrieve_knowledge(
+            session, query.question, selected, excerpt=False,
+        )
+
+    async def search_excerpts(self, session: HubSession, query: KnowledgeExcerptQuery):
+        if query.bases is not None and (query.base or len(set(query.bases)) != len(query.bases)):
+            raise HTTPException(422, "Choose unique knowledge bases using one selector")
+        selected = await self._select_knowledge_bases(
+            session, query.question, [query.base] if query.base else query.bases,
+        )
+        result = await self._retrieve_knowledge(session, query.question, selected, excerpt=True)
+        return {"selected": selected, **result}
 
     async def rpc(
         self,
@@ -812,6 +875,14 @@ def enterprise_router(
         body: KnowledgeQuery, session: HubSession = Depends(require_session)
     ):
         return await access.search(session, body)
+
+    @router.post("/api/hub/enterprise/knowledge/excerpts")
+    async def knowledge_excerpts(
+        body: KnowledgeExcerptQuery, response: Response,
+        session: HubSession = Depends(require_session),
+    ):
+        response.headers["Cache-Control"] = "private, no-store"
+        return await access.search_excerpts(session, body)
 
     @router.post("/api/hub/enterprise/jira/query")
     async def jira(
