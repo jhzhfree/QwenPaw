@@ -173,7 +173,21 @@ class HubOperationsStore:
         result = self._enterprise_query_rows(query_id, actor_user_id)
         if result is None:
             return None
-        summary, rows = result
+        return self._enterprise_receipt(*result)
+
+    def enterprise_receipt_batch(self, actor_user_id: str, query_ids: list[str]) -> list[dict] | None:
+        """Read only complete, fully owned batches from one SQLite snapshot."""
+        with self._connect() as connection:
+            connection.execute("BEGIN")
+            batch = []
+            for query_id in dict.fromkeys(query_ids):
+                result = self._enterprise_query_rows_on(connection, query_id, actor_user_id)
+                if result is None:
+                    return None
+                batch.append(self._enterprise_receipt(*result))
+        return batch
+
+    def _enterprise_receipt(self, summary: sqlite3.Row, rows: list[sqlite3.Row]) -> dict:
         reads = [
             {"service": detail["service"], "status": detail["status"]}
             for _, detail in self._enterprise_read_details(rows)
@@ -324,6 +338,13 @@ class HubOperationsStore:
         query_id: str,
         actor_user_id: str | None = None,
     ) -> tuple[sqlite3.Row, list[sqlite3.Row]] | None:
+        with self._connect() as connection:
+            return self._enterprise_query_rows_on(connection, query_id, actor_user_id)
+
+    @staticmethod
+    def _enterprise_query_rows_on(
+        connection: sqlite3.Connection, query_id: str, actor_user_id: str | None,
+    ) -> tuple[sqlite3.Row, list[sqlite3.Row]] | None:
         owner_filter = (
             "AND actor_user_id = ?" if actor_user_id is not None else ""
         )
@@ -332,28 +353,27 @@ class HubOperationsStore:
             if actor_user_id is not None
             else (query_id,)
         )
-        with self._connect() as connection:
-            summary = connection.execute(
-                f"""
-                SELECT actor_user_id, actor_username, resource_id, created_at, detail_json
-                FROM hub_audit_events
-                WHERE resource_type = 'enterprise_query' AND resource_id = ?
-                  AND action = 'enterprise.query' {owner_filter}
-                ORDER BY created_at DESC, event_id DESC LIMIT 1
-                """,
-                parameters,
-            ).fetchone()
-            if summary is None:
-                return None
-            rows = connection.execute(
-                """
-                SELECT created_at, detail_json FROM hub_audit_events
-                WHERE actor_user_id = ? AND resource_type = 'enterprise_query'
-                  AND resource_id = ? AND action = 'enterprise.read'
-                ORDER BY created_at, event_id LIMIT 20
-                """,
-                (summary["actor_user_id"], query_id),
-            ).fetchall()
+        summary = connection.execute(
+            f"""
+            SELECT actor_user_id, actor_username, resource_id, created_at, detail_json
+            FROM hub_audit_events
+            WHERE resource_type = 'enterprise_query' AND resource_id = ?
+              AND action = 'enterprise.query' {owner_filter}
+            ORDER BY created_at DESC, event_id DESC LIMIT 1
+            """,
+            parameters,
+        ).fetchone()
+        if summary is None:
+            return None
+        rows = connection.execute(
+            """
+            SELECT created_at, detail_json FROM hub_audit_events
+            WHERE actor_user_id = ? AND resource_type = 'enterprise_query'
+              AND resource_id = ? AND action = 'enterprise.read'
+            ORDER BY created_at, event_id LIMIT 20
+            """,
+            (summary["actor_user_id"], query_id),
+        ).fetchall()
         return summary, rows
 
     @staticmethod

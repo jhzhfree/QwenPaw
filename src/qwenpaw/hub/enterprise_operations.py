@@ -10,6 +10,7 @@ from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from starlette.concurrency import run_in_threadpool
 
 from ..enterprise_chat import QUERY_ID_HEADER, QUERY_ID_PATTERN
@@ -18,7 +19,7 @@ from .ad_auth import ActiveDirectory, DirectoryUnavailable
 from .auth import HubSession
 from .database import utc_now
 from .enterprise import EnterpriseAccess, KnowledgeExcerptQuery
-from .gitlab import MERGE_REQUEST_TOOL, PROJECT_TOOL
+from .gitlab import GITLAB_TOOL_FLAGS, MERGE_REQUEST_TOOL, PROJECT_TOOL
 from .operations import HubOperationsStore
 from .query_telemetry import QuerySource, ReadService, audit_enterprise_query
 
@@ -26,6 +27,12 @@ _EXPECTED_TOOLS = {
     "jira": ("get_jira_issue", "list_jira_issues"),
     "oa": ("get_oa_work_order", "process_oa_work_order"),
 }
+
+
+class ReceiptBatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query_ids: list[Annotated[str, StringConstraints(pattern=QUERY_ID_PATTERN)]] = Field(min_length=1, max_length=10)
 
 
 async def _directory_check() -> dict:
@@ -60,9 +67,9 @@ async def _service_check(
                 }
             if service == "gitlab":
                 projects = await access.gitlab_projects(session)
-                flags = {"summary": PROJECT_TOOL, "merge_requests": MERGE_REQUEST_TOOL}
-                visible = [tool for flag, tool in flags.items() if any(row[flag] for row in projects)]
-                return {"status": "ready" if len(visible) == 2 else "partial" if visible else "not_granted",
+                visible = [tool for flag, tool in GITLAB_TOOL_FLAGS.items() if any(row[flag] for row in projects)]
+                ready = PROJECT_TOOL in visible and MERGE_REQUEST_TOOL in visible
+                return {"status": "ready" if ready else "partial" if visible else "not_granted",
                         "visible_tools": visible, "project_count": len(projects)}
             expected = _EXPECTED_TOOLS[service]
             found = set()
@@ -204,6 +211,21 @@ def employee_enterprise_router(
         receipt = await my_query(query_id, session)
         response.headers["Content-Disposition"] = f'attachment; filename="enterprise-query-{query_id}.json"'
         return receipt
+
+    @router.post("/me/query-receipts/export", dependencies=[Depends(private_response)])
+    async def export_receipts(
+        body: ReceiptBatch, response: Response, session: HubSession = Depends(require_session),
+    ) -> dict:
+        receipts = await run_in_threadpool(
+            operations.enterprise_receipt_batch, session.user.user_id, body.query_ids,
+        )
+        if receipts is None:
+            raise HTTPException(404, "Query receipt not found")
+        exported = utc_now()
+        response.headers["Content-Disposition"] = (
+            f'attachment; filename="enterprise-receipts-{exported[:10]}.json"'
+        )
+        return {"format": "qwenpaw.enterprise.receipts.v1", "exported_at": exported, "items": receipts}
 
     @router.post("/knowledge/excerpts", dependencies=[Depends(private_response)])
     async def knowledge_excerpts(

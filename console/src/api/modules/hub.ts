@@ -275,6 +275,14 @@ export interface HubGitLabGrant {
   project_id: string;
   summary: boolean;
   merge_requests: boolean;
+  merge_detail?: boolean;
+  pipelines?: boolean;
+}
+
+export interface HubGitLabFavorite {
+  project_id: string;
+  created_at: string;
+  status: "available" | "not_granted" | "unconfirmed";
 }
 
 export interface HubGitLabProject {
@@ -295,6 +303,40 @@ export interface HubGitLabPage {
     iid: string;
     title: string;
     state: Exclude<HubGitLabState, "all"> | "locked";
+    updated_at: string;
+  }[];
+}
+
+export type HubGitLabMergeDetail = HubGitLabPage["merge_requests"][number] & {
+  asset_id: string;
+  source_branch: string;
+  target_branch: string;
+  draft: boolean;
+};
+
+export const gitlabPipelineStatuses = [
+  "created",
+  "waiting_for_resource",
+  "preparing",
+  "pending",
+  "running",
+  "success",
+  "failed",
+  "canceled",
+  "skipped",
+  "manual",
+  "scheduled",
+] as const;
+export type HubGitLabPipelineStatus = (typeof gitlabPipelineStatuses)[number];
+
+export interface HubGitLabPipelinePage {
+  asset_id: string;
+  page: number;
+  has_more: boolean;
+  pipelines: {
+    id: string;
+    ref: string;
+    status: HubGitLabPipelineStatus;
     updated_at: string;
   }[];
 }
@@ -604,6 +646,15 @@ export const hubApi = {
     request<HubEnterpriseQueryReceipt>(
       `/hub/enterprise/me/queries/${encodeURIComponent(id)}/download`,
     ),
+  exportEnterpriseReceipts: (ids: string[]) =>
+    request<{
+      format: "qwenpaw.enterprise.receipts.v1";
+      exported_at: string;
+      items: HubEnterpriseQueryReceipt[];
+    }>("/hub/enterprise/me/query-receipts/export", {
+      method: "POST",
+      body: JSON.stringify({ query_ids: ids }),
+    }),
   enterpriseQuery: (
     agentId: string,
     question: string,
@@ -723,6 +774,23 @@ export const hubApi = {
     >("/hub/enterprise/jira/projects"),
   enterpriseGitLabGrants: () =>
     request<HubGitLabGrant[]>("/hub/enterprise/gitlab/projects"),
+  enterpriseGitLabFavorites: () =>
+    request<{ items: HubGitLabFavorite[] }>("/hub/enterprise/gitlab/favorites"),
+  enterpriseGitLabSaveFavorite: (id: string) =>
+    request<void>(
+      `/hub/enterprise/gitlab/favorites/${encodeURIComponent(id)}`,
+      { method: "PUT" },
+    ),
+  enterpriseGitLabOpenFavorite: (id: string) =>
+    request<HubGitLabGrant>(
+      `/hub/enterprise/gitlab/favorites/${encodeURIComponent(id)}/open`,
+      { method: "POST" },
+    ),
+  enterpriseGitLabDeleteFavorite: (id: string) =>
+    request<void>(
+      `/hub/enterprise/gitlab/favorites/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    ),
   enterpriseGitLabProject: (id: string, onQueryId: (id: string) => void) =>
     request<HubGitLabProject>(
       `/hub/enterprise/gitlab/projects/${encodeURIComponent(id)}`,
@@ -738,6 +806,29 @@ export const hubApi = {
     request<HubGitLabPage>(
       "/hub/enterprise/gitlab/merge-requests",
       { method: "POST", body: JSON.stringify({ project, page, state }) },
+      queryIdHeader(onQueryId),
+    ),
+  enterpriseGitLabMergeDetail: (
+    project: string,
+    iid: string,
+    onQueryId: (id: string) => void,
+  ) =>
+    request<HubGitLabMergeDetail>(
+      `/hub/enterprise/gitlab/projects/${encodeURIComponent(
+        project,
+      )}/merge-requests/${encodeURIComponent(iid)}`,
+      undefined,
+      queryIdHeader(onQueryId),
+    ),
+  enterpriseGitLabPipelines: (
+    project: string,
+    page: number,
+    filters: { status?: HubGitLabPipelineStatus; ref?: string },
+    onQueryId: (id: string) => void,
+  ) =>
+    request<HubGitLabPipelinePage>(
+      "/hub/enterprise/gitlab/pipelines",
+      { method: "POST", body: JSON.stringify({ project, page, ...filters }) },
       queryIdHeader(onQueryId),
     ),
   jiraBookmarks: (project?: string) =>

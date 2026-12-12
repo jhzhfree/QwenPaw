@@ -2642,6 +2642,7 @@ function MyEnterpriseQueries() {
   const [filters, setFilters] = useState<HubEnterpriseHistoryFilters>({});
   const [applied, setApplied] = useState<HubEnterpriseHistoryFilters>();
   const [nextBefore, setNextBefore] = useState<string | null>(null);
+  const [selections, setSelections] = useState<string[]>([]);
   const [lookup, setLookup] = useState("");
   const key = lookup.trim().toLowerCase();
   const validKey = /^[0-9a-f]{32}$/.test(key);
@@ -2662,6 +2663,7 @@ function MyEnterpriseQueries() {
         setReceipt(undefined);
         setItems(undefined);
         setNextBefore(null);
+        setSelections([]);
       }
       const response = await hubApi.enterpriseQueryHistory(filters, before);
       setItems((previous) =>
@@ -2798,6 +2800,33 @@ function MyEnterpriseQueries() {
         </Space>
       </form>
       {error && <Alert type="error" message={error} />}
+      {!!items?.length && (
+        <Space wrap>
+          <Button
+            disabled={busy || applied !== filters || selections.length === 0}
+            onClick={() =>
+              void run(async () => {
+                const batch = await hubApi.exportEnterpriseReceipts(selections);
+                downloadReceipt(
+                  `enterprise-receipts-${batch.exported_at.slice(0, 10)}.json`,
+                  batch,
+                );
+              })
+            }
+          >
+            {t("hub.enterprise.exportPickedReceipts")}
+          </Button>
+          <Button
+            disabled={busy || !selections.length}
+            onClick={() => setSelections([])}
+          >
+            {t("hub.enterprise.clearReceiptSelection")}
+          </Button>
+          <Typography.Text type="secondary">
+            {t("hub.enterprise.receiptSelection", { count: selections.length })}
+          </Typography.Text>
+        </Space>
+      )}
       {items && (
         <List
           dataSource={items}
@@ -2817,6 +2846,25 @@ function MyEnterpriseQueries() {
               ]}
             >
               <Space wrap>
+                <Checkbox
+                  aria-label={t("hub.enterprise.selectReceipt", {
+                    id: item.query_id,
+                  })}
+                  checked={selections.includes(item.query_id)}
+                  disabled={
+                    busy ||
+                    applied !== filters ||
+                    (selections.length === 10 &&
+                      !selections.includes(item.query_id))
+                  }
+                  onChange={(event) =>
+                    setSelections((current) =>
+                      event.target.checked
+                        ? [...current, item.query_id]
+                        : current.filter((id) => id !== item.query_id),
+                    )
+                  }
+                />
                 <time dateTime={item.created_at}>
                   {new Date(item.created_at).toLocaleString()}
                 </time>

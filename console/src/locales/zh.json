@@ -4788,6 +4788,39 @@
       "allQuerySources": "所有来源",
       "gitlab": "GitLab",
       "gitlabUi": {
+        "loadFavorites": "加载我的收藏",
+        "saveFavorite": "收藏所选项目",
+        "noFavorites": "没有已收藏的 GitLab 项目",
+        "openFavorite": "打开收藏",
+        "removeFavorite": "移除收藏",
+        "favoriteStatus": {
+          "available": "已授权",
+          "not_granted": "当前无权限",
+          "unconfirmed": "暂无法确认"
+        },
+        "mergeNumber": "合并请求编号",
+        "readMergeDetail": "查找合并请求",
+        "openMergeDetail": "读取详情",
+        "draft": "草稿",
+        "branches": "{{source}} → {{target}}",
+        "pipelineStatus": "流水线状态",
+        "pipelineRef": "精确分支名或标签",
+        "loadPipelines": "加载流水线",
+        "pipelines": "流水线",
+        "noPipelines": "没有符合条件的流水线",
+        "pipelineStates": {
+          "created": "已创建",
+          "waiting_for_resource": "等待资源",
+          "preparing": "准备中",
+          "pending": "待运行",
+          "running": "运行中",
+          "success": "成功",
+          "failed": "失败",
+          "canceled": "已取消",
+          "skipped": "已跳过",
+          "manual": "手动",
+          "scheduled": "已计划"
+        },
         "loadProjects": "加载授权项目",
         "project": "GitLab 项目 ID",
         "noProjects": "当前账号没有获授权的 GitLab 项目",
@@ -4811,6 +4844,10 @@
           "all": "全部状态"
         }
       },
+      "exportPickedReceipts": "导出所选回执",
+      "clearReceiptSelection": "清空选择",
+      "receiptSelection": "已选 {{count}} 条，最多 10 条",
+      "selectReceipt": "选择回执 {{id}}",
       "querySources": {
         "assistant": "智能体查询",
         "knowledge_console": "知识库页面",
@@ -4898,6 +4935,8 @@
         "unavailable": "服务不可用"
       },
       "checkTools": {
+        "get_gitlab_merge_request": "读取 GitLab 合并请求详情",
+        "list_gitlab_pipelines": "读取 GitLab 流水线状态",
         "get_gitlab_project": "读取 GitLab 项目",
         "list_gitlab_merge_requests": "读取 GitLab 合并请求",
         "get_jira_issue": "查看 Jira 工单",

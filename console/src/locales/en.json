@@ -4963,6 +4963,39 @@
       "allQuerySources": "All sources",
       "gitlab": "GitLab",
       "gitlabUi": {
+        "loadFavorites": "Load my GitLab favorites",
+        "saveFavorite": "Save project as a favorite",
+        "noFavorites": "No GitLab favorites",
+        "openFavorite": "Open favorite",
+        "removeFavorite": "Remove favorite",
+        "favoriteStatus": {
+          "available": "Authorized",
+          "not_granted": "Access unavailable",
+          "unconfirmed": "Access unconfirmed"
+        },
+        "mergeNumber": "Merge request number",
+        "readMergeDetail": "Look up merge request",
+        "openMergeDetail": "Read details",
+        "draft": "Draft",
+        "branches": "{{source}} → {{target}}",
+        "pipelineStatus": "Pipeline status",
+        "pipelineRef": "Exact branch or tag",
+        "loadPipelines": "Load pipelines",
+        "pipelines": "Pipelines",
+        "noPipelines": "No pipelines match these filters",
+        "pipelineStates": {
+          "created": "Created",
+          "waiting_for_resource": "Waiting for resources",
+          "preparing": "Preparing",
+          "pending": "Pending",
+          "running": "Running",
+          "success": "Succeeded",
+          "failed": "Failed",
+          "canceled": "Canceled",
+          "skipped": "Skipped",
+          "manual": "Manual",
+          "scheduled": "Scheduled"
+        },
         "loadProjects": "Load authorized projects",
         "project": "GitLab project ID",
         "noProjects": "No GitLab projects were granted",
@@ -4986,6 +5019,10 @@
           "all": "All states"
         }
       },
+      "exportPickedReceipts": "Export selected receipts",
+      "clearReceiptSelection": "Clear selection",
+      "receiptSelection": "{{count}} of 10 selected",
+      "selectReceipt": "Select receipt {{id}}",
       "querySources": {
         "assistant": "Agent query",
         "knowledge_console": "Knowledge workspace",
@@ -5077,6 +5114,8 @@
         "unavailable": "Unavailable"
       },
       "checkTools": {
+        "get_gitlab_merge_request": "Read GitLab merge request detail",
+        "list_gitlab_pipelines": "Read GitLab pipeline statuses",
         "get_gitlab_project": "Read GitLab project",
         "list_gitlab_merge_requests": "Read GitLab merge requests",
         "get_jira_issue": "View Jira issues",
