@@ -1213,13 +1213,16 @@ def enterprise_router(
             operations, session.user, response, "jira", lambda: jira_search_page(body, session),
         )
 
+    async def read_work_order(order_id: str, session: HubSession) -> dict:
+        return await access.tool(session, "oa", "get_oa_work_order", {"asset_id": order_id})
+
     @router.get("/api/hub/enterprise/oa/work-orders/{order_id}")
     async def work_order(
         order_id: OrderId, response: Response, session: HubSession = Depends(require_session)
     ):
         return await record_console_read(
             operations, session.user, response, "oa",
-            lambda: access.tool(session, "oa", "get_oa_work_order", {"asset_id": order_id}),
+            lambda: read_work_order(order_id, session),
         )
 
     @router.post("/api/hub/enterprise/oa/work-orders/{order_id}/decisions")
@@ -1306,7 +1309,7 @@ def enterprise_router(
             raise HTTPException(
                 409, "OA reapplication requires expiry or confirmed non-execution"
             )
-        current = await work_order(body.order_id, session)
+        current = await read_work_order(body.order_id, session)
         if (
             current.get("asset_id") != body.order_id
             or current.get("status") != "PENDING"

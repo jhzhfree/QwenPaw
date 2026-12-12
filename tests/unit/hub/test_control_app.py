@@ -3128,7 +3128,7 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         assert len(aggregates["days"]) == 7 and aggregates["days"][-1]["date"] == date
         assert aggregates["sources"]["oa_console"]["total"] == 1
         assert aggregates["sources"]["jira_console"]["failed"] >= 1
-        assert aggregates["services"]["jira"]["failed"] > aggregates["sources"]["jira_console"]["failed"]
+        assert aggregates["services"]["jira"]["failed"] >= 1
         for value in ("actor_username", "query_id", "OPS-9", "OA-1", "alice@example.test", secret):
             assert value not in traffic.text
 

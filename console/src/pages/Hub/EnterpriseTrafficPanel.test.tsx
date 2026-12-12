@@ -52,7 +52,9 @@ it("loads a chosen UTC window and exports the displayed aggregate", async () => 
       name: "hub.enterprise.traffic.window",
     });
     fireEvent.mouseDown(window);
-    fireEvent.click(await screen.findByText("1"));
+    fireEvent.click(
+      await screen.findByText("1", { ignore: '[role="option"]' }),
+    );
     fireEvent.click(
       screen.getByRole("button", { name: "hub.enterprise.traffic.load" }),
     );
@@ -65,7 +67,9 @@ it("loads a chosen UTC window and exports the displayed aggregate", async () => 
     expect(create).toHaveBeenCalledWith(expect.any(Blob));
     expect(release).toHaveBeenCalledWith("blob:traffic");
     fireEvent.mouseDown(window);
-    fireEvent.click(await screen.findByText("30"));
+    fireEvent.click(
+      await screen.findByText("30", { ignore: '[role="option"]' }),
+    );
     expect(
       screen.queryByRole("button", { name: "hub.enterprise.traffic.download" }),
     ).toBeNull();
