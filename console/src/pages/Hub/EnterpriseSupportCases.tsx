@@ -35,6 +35,7 @@ import {
   EnterpriseSupportWorkflow,
   useSupportAction,
 } from "./EnterpriseSupportWorkflow";
+import EnterpriseSupportViews from "./EnterpriseSupportViews";
 import { downloadReceipt } from "./pageUtils";
 
 const states = ["open", "assigned", "resolved", "withdrawn"] as const;
@@ -137,14 +138,14 @@ export default function EnterpriseSupportCases({
     });
   }
 
-  function loadCases(before?: string) {
+  function loadCases(before?: string, selection = filters) {
     void run(async () => {
       setReminderSelection([]);
       setRemindersSent(undefined);
       setPage(undefined);
-      const next = await hubApi.supportCases(admin, filters, before);
+      const next = await hubApi.supportCases(admin, selection, before);
       setPage(next);
-      setApplied(filters);
+      setApplied(selection);
     });
   }
 
@@ -261,6 +262,16 @@ export default function EnterpriseSupportCases({
           </form>
         )}
         <EnterpriseSupportInbox admin={admin} disabled={busy} showCase={open} />
+        <EnterpriseSupportViews
+          admin={admin}
+          filters={filters}
+          disabled={busy}
+          validFilters={!invalidDates}
+          apply={(saved) => {
+            setFilters(saved);
+            loadCases(undefined, saved);
+          }}
+        />
         <Space wrap>
           <Select<HubSupportState>
             aria-label={t("hub.support.stateFilter")}

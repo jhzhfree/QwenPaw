@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
+import unicodedata
 from datetime import date, datetime, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import BaseModel, ConfigDict, Field, UUID4, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    UUID4,
+    field_validator,
+    model_validator,
+)
 
 from .auth import HubUser
 from .database import utc_now
@@ -24,13 +32,12 @@ from .support_cases import (
     SupportCaseStore,
 )
 from .support_inbox import AcknowledgeNotices, Number, SupportInbox
+from .support_views import SupportViewStore
 
 
-class CaseFilters(BaseModel):
+class CaseFilterSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    before: UUID4 | None = None
-    limit: int = Field(default=20, ge=1, le=50)
     state: CaseState | None = None
     service: CaseService | None = None
     reason: CaseReason | None = None
@@ -41,7 +48,7 @@ class CaseFilters(BaseModel):
     min_reply_hours: int | None = Field(default=None, ge=1, le=720)
 
     @model_validator(mode="after")
-    def validate_filters(self) -> CaseFilters:
+    def validate_filters(self) -> CaseFilterSettings:
         if self.since and self.until and self.since > self.until:
             raise ValueError("Start date must not follow end date")
         if self.needs_reply is False and (
@@ -52,19 +59,13 @@ class CaseFilters(BaseModel):
             )
         return self
 
-    def parameters(self) -> dict:
-        filters = self.model_dump(mode="json")
-        if self.until:
-            filters["until"] = self.until.isoformat() + "Z"
-        return filters
 
-
-class AdminCaseFilters(CaseFilters):
+class AdminFilterSettings(CaseFilterSettings):
     assignment: CaseAssignment | None = None
     reminder_ready: bool | None = None
 
     @model_validator(mode="after")
-    def validate_reminder_filters(self) -> AdminCaseFilters:
+    def validate_reminder_filters(self) -> AdminFilterSettings:
         if self.reminder_ready and (
             self.needs_reply is False or self.assignment == "unassigned"
         ):
@@ -74,11 +75,57 @@ class AdminCaseFilters(CaseFilters):
         return self
 
 
+class CasePage(BaseModel):
+    before: UUID4 | None = None
+    limit: int = Field(default=20, ge=1, le=50)
+
+    def parameters(self) -> dict:
+        filters = self.model_dump(mode="json")
+        if filters.get("until"):
+            filters["until"] += "Z"
+        return filters
+
+
+class CaseFilters(CaseFilterSettings, CasePage):
+    pass
+
+
+class AdminCaseFilters(AdminFilterSettings, CasePage):
+    pass
+
+
+class SaveView(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=48)
+    revision: int = Field(ge=0, strict=True)
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def normalize_name(cls, value):
+        if isinstance(value, str):
+            if any(
+                unicodedata.category(char) in {"Cc", "Cs"} for char in value
+            ):
+                raise ValueError("View name cannot contain control characters")
+            return unicodedata.normalize("NFC", value.strip())
+        return value
+
+
+class SaveEmployeeView(SaveView):
+    filters: CaseFilterSettings
+
+
+class SaveAdminView(SaveView):
+    filters: AdminFilterSettings
+
+
 def support_case_router(
     operations: HubOperationsStore, require_user, require_admin
 ) -> APIRouter:
     cases = SupportCaseStore(operations.database_path)
     inbox = SupportInbox(operations.database_path)
+    views = SupportViewStore(operations.database_path)
 
     def private_response(response: Response) -> None:
         response.headers["Cache-Control"] = "private, no-store"
@@ -90,6 +137,8 @@ def support_case_router(
     admin_path = "/admin/enterprise/support-cases"
     employee_inbox = "/enterprise/me/support-inbox"
     admin_inbox = "/admin/enterprise/support-inbox"
+    employee_views = "/enterprise/me/support-views"
+    admin_views = "/admin/enterprise/support-views"
 
     def linked_receipt(key: UUID4, user: HubUser, *, admin: bool) -> dict:
         pointer = cases.receipt_pointer(user.user_id, str(key), admin=admin)
@@ -257,5 +306,59 @@ def support_case_router(
         user: HubUser = Depends(require_admin),
     ) -> dict:
         return inbox.acknowledge(user.user_id, "admin", body.ids)
+
+    @router.get(employee_views)
+    def employee_saved_views(user: HubUser = Depends(require_user)) -> dict:
+        return views.list(user.user_id, "employee")
+
+    @router.get(admin_views)
+    def administrator_saved_views(
+        user: HubUser = Depends(require_admin),
+    ) -> dict:
+        return views.list(user.user_id, "admin")
+
+    @router.put(employee_views + "/{key}")
+    def employee_save_view(
+        key: UUID4,
+        body: SaveEmployeeView,
+        user: HubUser = Depends(require_user),
+    ) -> dict:
+        return views.save(
+            user.user_id,
+            "employee",
+            str(key),
+            body.name,
+            body.revision,
+            body.filters.model_dump(mode="json", exclude_defaults=True),
+        )
+
+    @router.put(admin_views + "/{key}")
+    def administrator_save_view(
+        key: UUID4, body: SaveAdminView, user: HubUser = Depends(require_admin)
+    ) -> dict:
+        return views.save(
+            user.user_id,
+            "admin",
+            str(key),
+            body.name,
+            body.revision,
+            body.filters.model_dump(mode="json", exclude_defaults=True),
+        )
+
+    @router.delete(employee_views + "/{key}", status_code=204)
+    def employee_remove_view(
+        key: UUID4,
+        revision: Annotated[int, Query(ge=1)],
+        user: HubUser = Depends(require_user),
+    ) -> None:
+        views.delete(user.user_id, "employee", str(key), revision)
+
+    @router.delete(admin_views + "/{key}", status_code=204)
+    def administrator_remove_view(
+        key: UUID4,
+        revision: Annotated[int, Query(ge=1)],
+        user: HubUser = Depends(require_admin),
+    ) -> None:
+        views.delete(user.user_id, "admin", str(key), revision)
 
     return router

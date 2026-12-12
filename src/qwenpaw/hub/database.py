@@ -539,6 +539,20 @@ CREATE TABLE IF NOT EXISTS hub_support_reminders (
         REFERENCES hub_support_followups(case_id, request_revision) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS hub_support_views (
+    owner_user_id TEXT NOT NULL REFERENCES hub_users(user_id) ON DELETE CASCADE,
+    scope TEXT NOT NULL CHECK(scope IN ('employee', 'admin')),
+    view_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    name_key TEXT NOT NULL,
+    filters_json TEXT NOT NULL CHECK(json_valid(filters_json) AND json_type(filters_json) = 'object'),
+    revision INTEGER NOT NULL CHECK(revision >= 1),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (owner_user_id, scope, view_id),
+    UNIQUE (owner_user_id, scope, name_key)
+);
+
 CREATE TABLE IF NOT EXISTS hub_support_notifications (
     notification_id INTEGER PRIMARY KEY AUTOINCREMENT,
     recipient_user_id TEXT NOT NULL REFERENCES hub_users(user_id) ON DELETE CASCADE,

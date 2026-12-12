@@ -5086,6 +5086,18 @@
           "at_limit": "At reminder limit"
         }
       },
+      "views": {
+        "title": "Saved queue views",
+        "load": "Load views",
+        "choose": "Select a saved view",
+        "empty": "No saved views",
+        "name": "View name",
+        "apply": "Apply view",
+        "save": "Save as new view",
+        "replace": "Update view with current filters",
+        "delete": "Delete view",
+        "confirmDelete": "Delete this saved view?"
+      },
       "followup": {
         "title": "Employee follow-up",
         "filter": "Waiting for an employee reply",

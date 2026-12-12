@@ -4909,6 +4909,18 @@
           "at_limit": "达到上限的工单"
         }
       },
+      "views": {
+        "title": "常用工单视图",
+        "load": "加载视图",
+        "choose": "选择已保存视图",
+        "empty": "暂无已保存视图",
+        "name": "视图名称",
+        "apply": "应用视图",
+        "save": "保存为新视图",
+        "replace": "用当前筛选更新视图",
+        "delete": "删除视图",
+        "confirmDelete": "删除这个已保存的视图？"
+      },
       "followup": {
         "title": "员工追问",
         "filter": "仅显示待员工回复的工单",

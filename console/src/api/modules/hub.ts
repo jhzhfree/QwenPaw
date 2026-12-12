@@ -444,6 +444,15 @@ export interface HubSupportFilters {
   reminder_ready?: boolean;
 }
 
+export interface HubSupportView {
+  view_id: string;
+  name: string;
+  revision: number;
+  filters: HubSupportFilters;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface HubSupportNotice {
   notification_id: number;
   case_id: string;
@@ -767,6 +776,12 @@ function supportInboxPath(admin: boolean) {
     : "/hub/enterprise/me/support-inbox";
 }
 
+function supportViewsPath(admin: boolean) {
+  return admin
+    ? "/hub/admin/enterprise/support-views"
+    : "/hub/enterprise/me/support-views";
+}
+
 export const hubApi = {
   getHealth: () => request<HubHealth>("/hub/healthz"),
   enterpriseSettings: () =>
@@ -811,6 +826,29 @@ export const hubApi = {
   },
   supportCase: (admin: boolean, id: string) =>
     request<HubSupportCaseDetail>(supportCasesPath(admin, id)),
+  supportViews: (admin: boolean) =>
+    request<{ items: HubSupportView[] }>(supportViewsPath(admin)),
+  saveSupportView: (
+    admin: boolean,
+    id: string,
+    input: Pick<HubSupportView, "name" | "revision" | "filters">,
+  ) =>
+    request<HubSupportView>(
+      `${supportViewsPath(admin)}/${encodeURIComponent(id)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify(input),
+      },
+    ),
+  deleteSupportView: (admin: boolean, id: string, revision: number) =>
+    request<void>(
+      `${supportViewsPath(admin)}/${encodeURIComponent(
+        id,
+      )}?revision=${revision}`,
+      {
+        method: "DELETE",
+      },
+    ),
   supportCaseReceipt: (admin: boolean, id: string) =>
     request<HubEnterpriseQueryReceipt>(
       `${supportCasesPath(admin, id)}/receipt`,

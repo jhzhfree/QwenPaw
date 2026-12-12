@@ -5513,3 +5513,251 @@ def test_support_reminder_batch_rolls_back_and_serializes_retries(
         assert [
             store.detail(actor, key, admin=True)["revision"] for key in keys
         ] == [4, 4]
+
+
+def test_support_views_are_private_versioned_and_apply_current_filters(
+    tmp_path,
+):
+    personal_views = "/api/hub/enterprise/me/support-views"
+    admin_views = "/api/hub/admin/enterprise/support-views"
+    cases = "/api/hub/enterprise/me/support-cases"
+    key = str(uuid.uuid4())
+    with _client(tmp_path) as client:
+        operator = _headers(_register(client, "view-operator"))
+        _, alice_token = _create_user(client, "view-alice")
+        _, bob_token = _create_user(client, "view-bob")
+        alice, bob = _headers(alice_token), _headers(bob_token)
+        endpoint = f"{personal_views}/{key}"
+        inputs = {
+            "name": "  À vérifier  ",
+            "revision": 0,
+            "filters": {
+                "state": "open",
+                "service": "jira",
+                "needs_reply": False,
+            },
+        }
+        assert client.get(personal_views).status_code == 401
+        assert client.get(admin_views, headers=alice).status_code == 403
+        assert (
+            client.put(
+                f"{admin_views}/{key}", headers=alice, json=inputs
+            ).status_code
+            == 403
+        )
+        saved = client.put(endpoint, headers=alice, json=inputs)
+        assert (
+            saved.status_code == 200
+            and "no-store" in saved.headers["Cache-Control"]
+        )
+        view = saved.json()
+        assert view["name"] == "À vérifier" and view["revision"] == 1
+        assert view["filters"] == inputs["filters"]
+        retry = {**inputs, "name": "A\u0300 vérifier"}
+        assert client.put(endpoint, headers=alice, json=retry).json() == view
+        assert (
+            client.put(
+                endpoint, headers=alice, json={**inputs, "name": "Other"}
+            ).status_code
+            == 409
+        )
+        assert client.get(personal_views, headers=bob).json() == {"items": []}
+        assert (
+            client.put(
+                endpoint, headers=bob, json={**inputs, "revision": 1}
+            ).status_code
+            == 404
+        )
+        assert (
+            client.delete(endpoint + "?revision=1", headers=bob).status_code
+            == 404
+        )
+        assert (
+            client.put(
+                f"{personal_views}/{uuid.uuid4()}",
+                headers=alice,
+                json={**inputs, "name": "à VÉRIFIER"},
+            ).status_code
+            == 409
+        )
+
+        for invalid in (
+            {"before": str(uuid.uuid4())},
+            {"limit": 3},
+            {"assignment": "mine"},
+            {"reminder_ready": True},
+            {"since": "2026-12-12", "until": "2026-12-11"},
+            {"needs_reply": False, "order": "oldest_reply"},
+        ):
+            assert (
+                client.put(
+                    endpoint,
+                    headers=alice,
+                    json={**inputs, "filters": invalid},
+                ).status_code
+                == 422
+            )
+        for invalid_name in ("   ", "a\nb", "x" * 49):
+            assert (
+                client.put(
+                    endpoint,
+                    headers=alice,
+                    json={**inputs, "name": invalid_name},
+                ).status_code
+                == 422
+            )
+
+        admin_scope = {
+            "name": "Follow-ups",
+            "revision": 0,
+            "filters": {
+                "reminder_ready": True,
+                "order": "oldest_reply",
+                "assignment": "mine",
+            },
+        }
+        assert (
+            client.put(
+                f"{admin_views}/{key}", headers=operator, json=admin_scope
+            ).status_code
+            == 200
+        )
+        assert client.get(personal_views, headers=operator).json() == {
+            "items": []
+        }
+        assert (
+            client.put(
+                f"{admin_views}/{key}",
+                headers=operator,
+                json={
+                    **admin_scope,
+                    "revision": 1,
+                    "filters": {
+                        "reminder_ready": True,
+                        "assignment": "unassigned",
+                    },
+                },
+            ).status_code
+            == 422
+        )
+        assert (
+            client.get(admin_views, headers=operator).json()["items"][0][
+                "filters"
+            ]
+            == admin_scope["filters"]
+        )
+
+        selected = str(uuid.uuid4())
+        for case_id, headers, service in (
+            (selected, alice, "jira"),
+            (str(uuid.uuid4()), bob, "jira"),
+            (str(uuid.uuid4()), alice, "oa"),
+        ):
+            assert (
+                client.post(
+                    cases,
+                    headers=headers,
+                    json={
+                        "case_id": case_id,
+                        "service": service,
+                        "reason": "access",
+                    },
+                ).status_code
+                == 201
+            )
+        page = client.get(cases, headers=alice, params=view["filters"]).json()
+        assert [row["case_id"] for row in page["items"]] == [selected]
+        assert (
+            client.post(
+                f"{cases}/{selected}/transition",
+                headers=alice,
+                json={"action": "withdraw", "revision": 1},
+            ).status_code
+            == 200
+        )
+        assert (
+            client.get(cases, headers=alice, params=view["filters"]).json()[
+                "items"
+            ]
+            == []
+        )
+
+        changed = client.put(
+            endpoint,
+            headers=alice,
+            json={
+                "name": "Missing access",
+                "revision": 1,
+                "filters": {"service": "oa"},
+            },
+        ).json()
+        assert (
+            changed["revision"] == 2
+            and changed["created_at"] == view["created_at"]
+        )
+        assert (
+            client.put(
+                endpoint, headers=alice, json={**inputs, "revision": 1}
+            ).status_code
+            == 409
+        )
+        assert (
+            client.delete(endpoint + "?revision=1", headers=alice).status_code
+            == 409
+        )
+
+    with _client(tmp_path) as client:
+        assert client.get(personal_views, headers=alice).json()["items"] == [
+            changed
+        ]
+        assert (
+            client.delete(endpoint + "?revision=2", headers=alice).status_code
+            == 204
+        )
+        assert client.get(personal_views, headers=alice).json() == {
+            "items": []
+        }
+        assert (
+            client.get(admin_views, headers=operator).json()["items"][0][
+                "view_id"
+            ]
+            == key
+        )
+
+
+def test_support_view_quota_and_names_serialize_concurrent_creates(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from fastapi import HTTPException
+    from qwenpaw.hub.support_views import SupportViewStore
+
+    with _client(tmp_path) as client:
+        auth = client.app.state.auth_service
+        owner = auth.create_user(
+            username="view-quota-owner", password="safe-password", role="admin"
+        )
+        store = SupportViewStore(tmp_path / "control.db")
+        first = [(str(uuid.uuid4()), f"Queue {index}") for index in range(11)]
+        for key, name in first:
+            store.save(owner.user_id, "admin", key, name, 0, {})
+
+        def attempt(name):
+            try:
+                return store.save(
+                    owner.user_id, "admin", str(uuid.uuid4()), name, 0, {}
+                )["revision"]
+            except HTTPException as error:
+                return error.status_code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            assert sorted(pool.map(attempt, ("Last", "Other last"))) == [
+                1,
+                409,
+            ]
+        assert len(store.list(owner.user_id, "admin")["items"]) == 12
+        assert attempt("Queue 0") == 409
+        assert (
+            store.save(
+                owner.user_id, "employee", first[0][0], first[0][1], 0, {}
+            )["revision"]
+            == 1
+        )

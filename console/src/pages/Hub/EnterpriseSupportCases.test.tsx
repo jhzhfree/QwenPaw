@@ -23,6 +23,8 @@ vi.mock("../../api/modules/hub", () => ({
     acknowledgeSupportNotices: vi.fn(),
     supportAssignees: vi.fn(),
     sendSupportReminders: vi.fn(),
+    supportViews: vi.fn(),
+    saveSupportView: vi.fn(),
   },
 }));
 
@@ -89,6 +91,81 @@ it("filters cases by minimum reply wait and sends the selected queue order", asy
     { order: "oldest_reply", min_reply_hours: 24 },
     "3c311111-2222-4333-8444-555555555554",
   );
+});
+
+it("applies an employee's saved view to the first page of the current queue", async () => {
+  const filters = { service: "jira" as const, needs_reply: false };
+  vi.mocked(hubApi.supportViews).mockResolvedValue({
+    items: [
+      {
+        view_id: "3c311111-2222-4333-8444-555555555553",
+        name: "My Jira",
+        revision: 1,
+        filters,
+        created_at: time,
+        updated_at: time,
+      },
+    ],
+  });
+  vi.mocked(hubApi.supportCases)
+    .mockResolvedValueOnce({ items: [openCase], next_before: caseId })
+    .mockResolvedValueOnce({ items: [], next_before: null });
+  render(<EnterpriseSupportCases />);
+  fireEvent.click(screen.getByRole("button", { name: "hub.support.load" }));
+  await screen.findByRole("button", { name: "hub.support.queue.next" });
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.support.views.load" }),
+  );
+  fireEvent.mouseDown(
+    await screen.findByRole("combobox", { name: "hub.support.views.choose" }),
+  );
+  fireEvent.click(await screen.findByText("My Jira"));
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.support.views.apply" }),
+  );
+  await screen.findByText("hub.support.empty");
+  expect(hubApi.supportCases).toHaveBeenLastCalledWith(
+    false,
+    filters,
+    undefined,
+  );
+  expect(
+    screen.queryByRole("button", { name: "hub.support.queue.next" }),
+  ).not.toBeInTheDocument();
+});
+
+it("reuses the new view identifier when retrying a lost save response", async () => {
+  vi.mocked(hubApi.supportViews).mockResolvedValue({ items: [] });
+  vi.mocked(hubApi.saveSupportView)
+    .mockRejectedValueOnce(new Error("Connection interrupted"))
+    .mockImplementationOnce(async (_admin, id, input) => ({
+      ...input,
+      view_id: id,
+      revision: 1,
+      created_at: time,
+      updated_at: time,
+    }));
+  render(<EnterpriseSupportCases admin />);
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.support.views.load" }),
+  );
+  const name = await screen.findByRole("textbox", {
+    name: "hub.support.views.name",
+  });
+  fireEvent.change(name, { target: { value: " Daily review " } });
+  const save = screen.getByRole("button", { name: "hub.support.views.save" });
+  fireEvent.click(save);
+  await screen.findByText("Connection interrupted");
+  fireEvent.click(save);
+  await screen.findByRole("button", { name: "hub.support.views.replace" });
+  const calls = vi.mocked(hubApi.saveSupportView).mock.calls;
+  expect(calls).toHaveLength(2);
+  expect(calls[0]).toEqual([
+    true,
+    expect.any(String),
+    { name: "Daily review", filters: {}, revision: 0 },
+  ]);
+  expect(calls[0]).toEqual(calls[1]);
 });
 
 it("sends reminders only for selected ready cases that I handle", async () => {
