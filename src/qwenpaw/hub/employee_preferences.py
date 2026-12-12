@@ -180,3 +180,47 @@ class JiraBookmarkStore:
             )
             if result.rowcount != len(keys):
                 raise HTTPException(404, "Jira bookmark unavailable")
+
+
+class GitLabFavoriteStore:
+    """Keep private project references under one Hub and GitLab connection."""
+
+    def __init__(self, database: Path, scope: str):
+        self.database = database
+        self.scope = scope
+
+    def list(self, owner: str) -> list[dict]:
+        with connect_hub_database(self.database) as db:
+            rows = db.execute(
+                f"SELECT project_id, created_at FROM hub_gitlab_favorites WHERE {_BOOKMARK_SCOPE} "
+                "ORDER BY created_at DESC, project_id",
+                (owner, self.scope),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def save(self, owner: str, project: str) -> None:
+        with connect_hub_database(self.database) as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute(
+                f"SELECT 1 FROM hub_gitlab_favorites WHERE {_BOOKMARK_SCOPE} AND project_id = ?",
+                (owner, self.scope, project),
+            ).fetchone():
+                return
+            count = db.execute(
+                f"SELECT COUNT(*) FROM hub_gitlab_favorites WHERE {_BOOKMARK_SCOPE}", (owner, self.scope),
+            ).fetchone()[0]
+            if count >= 50:
+                raise HTTPException(409, "GitLab favorite limit reached")
+            db.execute(
+                "INSERT INTO hub_gitlab_favorites (owner_user_id, service_scope, project_id, created_at) "
+                "VALUES (?, ?, ?, ?)", (owner, self.scope, project, utc_now()),
+            )
+
+    def delete(self, owner: str, project: str) -> None:
+        with connect_hub_database(self.database) as db:
+            result = db.execute(
+                f"DELETE FROM hub_gitlab_favorites WHERE {_BOOKMARK_SCOPE} AND project_id = ?",
+                (owner, self.scope, project),
+            )
+            if not result.rowcount:
+                raise HTTPException(404, "GitLab favorite unavailable")

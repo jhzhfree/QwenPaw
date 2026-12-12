@@ -23,7 +23,7 @@ from ..enterprise_chat import (
 from .ad_auth import DirectoryUnavailable
 from .auth import HubAuthService, HubDatabaseBusyError, HubSession
 from .enterprise import EnterpriseAccess, JiraQuery, KnowledgeQuery, OrderId
-from .gitlab import GitLabMergeRequestQuery, GitLabProjectQuery
+from .gitlab import GitLabMergeDetailQuery, GitLabMergeRequestQuery, GitLabPipelineQuery, GitLabProjectQuery
 from .query_telemetry import ReadService, audit_enterprise_query
 from .model_service.catalog import ModelCatalog
 from .models import RuntimeRecord
@@ -209,6 +209,27 @@ def enterprise_chat_router(
     ):
         async def page():
             return (await access.gitlab_merge_requests(authority.session, body)).model_dump(mode="json")
+
+        return await read(authority, "gitlab", page())
+
+    @router.post("/gitlab/merge-request")
+    async def gitlab_merge_detail(
+        body: GitLabMergeDetailQuery,
+        authority: _AuthorizedRead = Depends(partial(require_turn, "gitlab")),
+    ):
+        async def detail():
+            result = await access.gitlab_merge_detail(authority.session, body.project, body.iid)
+            return result.model_dump(mode="json")
+
+        return await read(authority, "gitlab", detail())
+
+    @router.post("/gitlab/pipelines")
+    async def gitlab_pipelines(
+        body: GitLabPipelineQuery,
+        authority: _AuthorizedRead = Depends(partial(require_turn, "gitlab")),
+    ):
+        async def page():
+            return (await access.gitlab_pipelines(authority.session, body)).model_dump(mode="json")
 
         return await read(authority, "gitlab", page())
 

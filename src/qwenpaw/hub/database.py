@@ -471,6 +471,14 @@ CREATE TABLE IF NOT EXISTS hub_jira_bookmarks (
     PRIMARY KEY (owner_user_id, service_scope, issue_key)
 );
 
+CREATE TABLE IF NOT EXISTS hub_gitlab_favorites (
+    owner_user_id TEXT NOT NULL REFERENCES hub_users(user_id) ON DELETE CASCADE,
+    service_scope TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (owner_user_id, service_scope, project_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_tenants_type_status
 ON hub_tenants(tenant_type, status);
 CREATE INDEX IF NOT EXISTS idx_runtimes_owner_created

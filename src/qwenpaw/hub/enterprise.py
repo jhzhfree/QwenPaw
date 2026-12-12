@@ -37,10 +37,11 @@ from starlette.concurrency import run_in_threadpool
 
 from .auth import HubAuthService, HubSession, HubUser
 from .credentials import TenantCredentialVault
-from .employee_preferences import JiraBookmarkStore, KnowledgePresetStore
+from .employee_preferences import GitLabFavoriteStore, JiraBookmarkStore, KnowledgePresetStore
 from .gitlab import (
-    GitLabMergeRequestPage, GitLabMergeRequestQuery, GitLabProjectId, GitLabProjectSummary,
-    MERGE_REQUEST_TOOL, PROJECT_ID_PATTERN, PROJECT_TOOL, parse_result,
+    GITLAB_TOOL_FLAGS, MERGE_DETAIL_TOOL, MERGE_REQUEST_TOOL, PIPELINE_TOOL, PROJECT_ID_PATTERN, PROJECT_TOOL,
+    GitLabMergeDetail, GitLabMergeRequestPage, GitLabMergeRequestQuery, GitLabPipelinePage,
+    GitLabPipelineQuery, GitLabProjectId, GitLabProjectSummary, parse_result,
 )
 from .oa_follow_up import follow_up_page
 from .oa_requests import OARequestConflict, OARequestDataError, OARequestStore
@@ -790,7 +791,7 @@ class EnterpriseAccess:
             session, "gitlab", metadata={"io.enterprisemcp/includeGitLabProjectGrants": True},
         ):
             name, meta = tool.get("name"), tool.get("_meta")
-            if (name not in (PROJECT_TOOL, MERGE_REQUEST_TOOL) or not isinstance(meta, dict)
+            if (name not in GITLAB_TOOL_FLAGS.values() or not isinstance(meta, dict)
                     or meta.get("io.enterprisemcp/invocationGranted") is not True):
                 continue
             projects = meta.get("io.enterprisemcp/gitlabProjectGrants")
@@ -799,8 +800,7 @@ class EnterpriseAccess:
                     if isinstance(project, str) and re.fullmatch(PROJECT_ID_PATTERN, project):
                         found.setdefault(project, set()).add(name)
         return [
-            {"project_id": project, "summary": PROJECT_TOOL in tools,
-             "merge_requests": MERGE_REQUEST_TOOL in tools}
+            {"project_id": project, **{flag: tool in tools for flag, tool in GITLAB_TOOL_FLAGS.items()}}
             for project, tools in sorted(found.items(), key=lambda item: int(item[0]))
         ]
 
@@ -818,6 +818,26 @@ class EnterpriseAccess:
                 or (result.has_more and (not keys or result.page == 100))
                 or (query.state != "all" and any(item.state != query.state for item in result.merge_requests))):
             raise HTTPException(502, "GitLab results do not match the requested page")
+        return result
+
+    async def gitlab_merge_detail(self, session: HubSession, project: str, iid: str) -> GitLabMergeDetail:
+        data = await self.tool(session, "gitlab", MERGE_DETAIL_TOOL, {"asset_id": project, "iid": iid})
+        result = parse_result(GitLabMergeDetail, data, project)
+        if result.iid != iid:
+            raise HTTPException(502, "GitLab response does not match the merge request")
+        return result
+
+    async def gitlab_pipelines(self, session: HubSession, query: GitLabPipelineQuery) -> GitLabPipelinePage:
+        data = await self.tool(session, "gitlab", PIPELINE_TOOL, {
+            "asset_id": query.project, **query.model_dump(exclude={"project"}, exclude_none=True),
+        })
+        result = parse_result(GitLabPipelinePage, data, query.project)
+        rows = result.pipelines
+        if (result.page != query.page or len({row.id for row in rows}) != len(rows)
+                or (result.has_more and (not rows or query.page == 100))
+                or any((query.status is not None and row.status != query.status)
+                       or (query.ref is not None and row.ref != query.ref) for row in rows)):
+            raise HTTPException(502, "GitLab results do not match the requested pipelines")
         return result
 
 
@@ -842,6 +862,11 @@ def enterprise_router(
         if jira else None
     )
     jira_bookmark_slots = asyncio.Semaphore(4)
+    gitlab = access.endpoints.get("gitlab")
+    favorites = (
+        GitLabFavoriteStore(vault.database_path, f"{access.issuer}\n{access.settings.instance}\n{gitlab}")
+        if gitlab else None
+    )
     oa_status_slots = asyncio.Semaphore(4)
     oa = access.endpoints.get("oa")
     history = (
@@ -868,6 +893,11 @@ def enterprise_router(
         if bookmarks is None:
             raise HTTPException(404, "Jira is not configured")
         return bookmarks
+
+    def favorite_store() -> GitLabFavoriteStore:
+        if favorites is None:
+            raise HTTPException(404, "GitLab is not configured")
+        return favorites
 
     def private_response(response: Response) -> None:
         response.headers["Cache-Control"] = "private, no-store"
@@ -1250,6 +1280,65 @@ def enterprise_router(
         return await record_console_read(
             operations, session.user, response, "gitlab", lambda: access.gitlab_merge_requests(session, body),
         )
+
+    @router.get("/api/hub/enterprise/gitlab/projects/{project}/merge-requests/{iid}")
+    async def gitlab_merge_detail(
+        project: GitLabProjectId, iid: GitLabProjectId, response: Response,
+        session: HubSession = Depends(require_session),
+    ) -> GitLabMergeDetail:
+        return await record_console_read(
+            operations, session.user, response, "gitlab", lambda: access.gitlab_merge_detail(session, project, iid),
+        )
+
+    @router.post("/api/hub/enterprise/gitlab/pipelines")
+    async def gitlab_pipelines(
+        body: GitLabPipelineQuery, response: Response, session: HubSession = Depends(require_session),
+    ) -> GitLabPipelinePage:
+        return await record_console_read(
+            operations, session.user, response, "gitlab", lambda: access.gitlab_pipelines(session, body),
+        )
+
+    @router.get("/api/hub/enterprise/gitlab/favorites", dependencies=[Depends(private_response)])
+    async def list_gitlab_favorites(session: HubSession = Depends(require_session)) -> dict:
+        rows = await run_in_threadpool(favorite_store().list, session.user.user_id)
+        if not rows:
+            return {"items": []}
+        try:
+            granted = {item["project_id"] for item in await access.gitlab_projects(session)}
+        except HTTPException as error:
+            if error.status_code == 403:
+                granted = set()
+            elif error.status_code in (429, 502, 503, 504):
+                return {"items": [{**row, "status": "unconfirmed"} for row in rows]}
+            else:
+                raise
+        return {"items": [
+            {**row, "status": "available" if row["project_id"] in granted else "not_granted"}
+            for row in rows
+        ]}
+
+    async def granted_gitlab_project(project: str, session: HubSession) -> dict:
+        for item in await access.gitlab_projects(session):
+            if item["project_id"] == project:
+                return item
+        raise HTTPException(403, "GitLab project unavailable")
+
+    @router.put("/api/hub/enterprise/gitlab/favorites/{project}", status_code=204)
+    async def save_gitlab_favorite(project: GitLabProjectId, session: HubSession = Depends(require_session)) -> None:
+        store = favorite_store()
+        await granted_gitlab_project(project, session)
+        await run_in_threadpool(store.save, session.user.user_id, project)
+
+    @router.post("/api/hub/enterprise/gitlab/favorites/{project}/open", dependencies=[Depends(private_response)])
+    async def open_gitlab_favorite(project: GitLabProjectId, session: HubSession = Depends(require_session)) -> dict:
+        rows = await run_in_threadpool(favorite_store().list, session.user.user_id)
+        if all(row["project_id"] != project for row in rows):
+            raise HTTPException(404, "GitLab favorite unavailable")
+        return await granted_gitlab_project(project, session)
+
+    @router.delete("/api/hub/enterprise/gitlab/favorites/{project}", status_code=204)
+    def delete_gitlab_favorite(project: GitLabProjectId, session: HubSession = Depends(require_session)) -> None:
+        favorite_store().delete(session.user.user_id, project)
 
     async def jira_search_page(body: JiraSearch, session: HubSession) -> JiraSearchPage:
         arguments = {
