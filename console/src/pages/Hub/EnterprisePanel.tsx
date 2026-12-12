@@ -1867,7 +1867,7 @@ function OARequestHistory({
                     id: request.order_id,
                   })}
                 >
-                  {t("hub.enterprise.checkStatus")}
+                  {t("hub.enterprise.checkApprovalStatus")}
                 </Button>,
               ]}
             >
@@ -2370,7 +2370,7 @@ function WorkOrders({
               })
             }
           >
-            {t("hub.enterprise.checkStatus")}
+            {t("hub.enterprise.checkApprovalStatus")}
           </Button>
         </Space>
       </Form>

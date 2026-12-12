@@ -5008,7 +5008,11 @@
         "release": "Release",
         "resolve": "Resolve",
         "withdraw": "Withdraw",
-        "reopen": "Reopen"
+        "reopen": "Reopen",
+        "handoff": "Hand off case",
+        "request_followup": "Request follow-up",
+        "answer_followup": "Submit reply",
+        "cancel_followup": "Cancel follow-up"
       },
       "actor": {
         "employee": "Employee",
@@ -5038,7 +5042,54 @@
         "state": "Current state",
         "service": "By service",
         "reason": "By reason",
-        "byDay": "Cases received by UTC date"
+        "byDay": "Cases received by UTC date",
+        "workflow": "Follow-ups and handoffs",
+        "requested": "Follow-ups requested",
+        "answered": "Replies received",
+        "closed": "Closed without reply",
+        "pending": "Waiting for reply",
+        "handoffs": "Handoffs",
+        "mean_reply_minutes": "Mean reply time (minutes)"
+      },
+      "followup": {
+        "title": "Employee follow-up",
+        "filter": "Waiting for an employee reply",
+        "promptLabel": "Select a follow-up question",
+        "answerLabel": "Select a reply",
+        "status": {
+          "pending": "Waiting for a reply",
+          "answered": "Reply received",
+          "closed": "Follow-up closed"
+        },
+        "prompt": {
+          "confirm_restored": "Confirm whether the service works now",
+          "retry_query": "Retry your previous query",
+          "check_access": "Check whether you have access now"
+        },
+        "answer": {
+          "confirmed": "Working now",
+          "still_affected": "Still affected",
+          "unable_to_check": "Unable to check"
+        }
+      },
+      "handoff": {
+        "search": "Search administrator username",
+        "lookup": "Find eligible administrators",
+        "choose": "Select a new handler",
+        "empty": "No eligible administrator found"
+      },
+      "inbox": {
+        "title": "Support notifications",
+        "load": "Refresh notifications",
+        "unreadOnly": "Unread only",
+        "count_one": "{{count}} unread notification",
+        "count_other": "{{count}} unread notifications",
+        "readPage": "Mark this page as read",
+        "readOne": "Mark as read",
+        "openCase": "Open related case",
+        "read": "Read",
+        "unread": "Unread",
+        "empty": "No matching notifications"
       }
     },
     "enterprise": {
@@ -5326,7 +5377,7 @@
       "comment": "Comment",
       "requestKey": "Request key",
       "submit": "Submit decision",
-      "checkStatus": "Check approval status",
+      "checkApprovalStatus": "Check approval status",
       "approvalHelp": "New requests appear in My requests. After approval, open the request and continue with its original details.",
       "awaiting": "Waiting for independent approval.",
       "myRequests": "My requests",

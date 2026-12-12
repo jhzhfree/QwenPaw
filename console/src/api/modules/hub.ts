@@ -361,6 +361,32 @@ export type HubSupportResolution =
   | "policy_explained"
   | "duplicate"
   | "closed";
+export type HubSupportPrompt =
+  | "confirm_restored"
+  | "retry_query"
+  | "check_access";
+export type HubSupportAnswer =
+  | "confirmed"
+  | "still_affected"
+  | "unable_to_check";
+export type HubSupportAction =
+  | "claim"
+  | "release"
+  | "resolve"
+  | "withdraw"
+  | "reopen"
+  | "handoff"
+  | "request_followup"
+  | "answer_followup"
+  | "cancel_followup";
+
+export interface HubSupportTransition {
+  action: HubSupportAction;
+  resolution?: HubSupportResolution;
+  assignee_id?: string;
+  prompt?: HubSupportPrompt;
+  answer?: HubSupportAnswer;
+}
 
 export interface HubSupportCase {
   case_id: string;
@@ -375,16 +401,26 @@ export interface HubSupportCase {
   owner_username?: string;
   assignee_username?: string | null;
   assigned_to_me?: boolean;
+  needs_reply?: boolean;
 }
 
 export interface HubSupportCaseDetail extends HubSupportCase {
   events: {
     revision: number;
-    action: "create" | "claim" | "release" | "resolve" | "withdraw" | "reopen";
+    action: "create" | HubSupportAction;
     actor_role: "admin" | "employee";
     resolution: HubSupportResolution | null;
     occurred_at: string;
+    prompt?: HubSupportPrompt;
+    answer?: HubSupportAnswer;
   }[];
+  followup?: {
+    request_revision: number;
+    prompt: HubSupportPrompt;
+    answer: HubSupportAnswer | null;
+    status: "pending" | "answered" | "closed";
+    requested_at: string;
+  } | null;
 }
 
 export interface HubSupportFilters {
@@ -394,6 +430,22 @@ export interface HubSupportFilters {
   assignment?: "mine" | "unassigned";
   since?: string;
   until?: string;
+  needs_reply?: boolean;
+}
+
+export interface HubSupportNotice {
+  notification_id: number;
+  case_id: string;
+  revision: number;
+  read_at: string | null;
+  action: HubSupportAction;
+  occurred_at: string;
+}
+
+export interface HubSupportInbox {
+  items: HubSupportNotice[];
+  next_before: number | null;
+  unread: number;
 }
 
 export interface HubSupportSummary {
@@ -409,6 +461,14 @@ export interface HubSupportSummary {
     number
   >;
   mean_resolution_minutes: number | null;
+  workflow?: {
+    requested: number;
+    answered: number;
+    pending: number;
+    closed: number;
+    handoffs: number;
+    mean_reply_minutes: number | null;
+  };
   days: { date: string; total: number }[];
 }
 
@@ -685,6 +745,12 @@ function supportCasesPath(admin: boolean, id?: string) {
   return id ? `${base}/${encodeURIComponent(id)}` : base;
 }
 
+function supportInboxPath(admin: boolean) {
+  return admin
+    ? "/hub/admin/enterprise/support-inbox"
+    : "/hub/enterprise/me/support-inbox";
+}
+
 export const hubApi = {
   getHealth: () => request<HubHealth>("/hub/healthz"),
   enterpriseSettings: () =>
@@ -720,7 +786,7 @@ export const hubApi = {
   ) => {
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(filters)) {
-      if (value) params.set(key, value);
+      if (value !== undefined && value !== "") params.set(key, String(value));
     }
     if (before) params.set("before", before);
     return request<{ items: HubSupportCase[]; next_before: string | null }>(
@@ -746,11 +812,7 @@ export const hubApi = {
   updateSupportCase: (
     admin: boolean,
     id: string,
-    input: {
-      action: "claim" | "release" | "resolve" | "withdraw" | "reopen";
-      revision: number;
-      resolution?: HubSupportResolution;
-    },
+    input: HubSupportTransition & { revision: number },
   ) =>
     request<HubSupportCase>(`${supportCasesPath(admin, id)}/transition`, {
       method: "POST",
@@ -765,6 +827,25 @@ export const hubApi = {
   supportSummary: (days: number) =>
     request<HubSupportSummary>(
       `${supportCasesPath(true)}/summary?days=${days}`,
+    ),
+  supportAssignees: (query: string) =>
+    request<{ items: { user_id: string; username: string }[] }>(
+      `${supportCasesPath(true)}/assignees?${new URLSearchParams({
+        q: query,
+      })}`,
+    ),
+  supportInbox: (admin: boolean, unreadOnly: boolean, before?: number) => {
+    const params = new URLSearchParams({ unread_only: String(unreadOnly) });
+    if (before !== undefined) params.set("before", String(before));
+    return request<HubSupportInbox>(`${supportInboxPath(admin)}?${params}`);
+  },
+  acknowledgeSupportNotices: (admin: boolean, ids: number[]) =>
+    request<{ updated: number; unread: number }>(
+      `${supportInboxPath(admin)}/read`,
+      {
+        method: "POST",
+        body: JSON.stringify({ ids }),
+      },
     ),
   myAccessSnapshots: () =>
     request<HubAccessComparison>("/hub/enterprise/me/check-snapshots"),

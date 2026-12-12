@@ -4833,7 +4833,11 @@
         "release": "放回队列",
         "resolve": "登记结论并解决",
         "withdraw": "撤回工单",
-        "reopen": "重新打开"
+        "reopen": "重新打开",
+        "handoff": "交接工单",
+        "request_followup": "发起追问",
+        "answer_followup": "提交回复",
+        "cancel_followup": "取消追问"
       },
       "actor": {
         "employee": "员工",
@@ -4863,7 +4867,53 @@
         "state": "按当前状态",
         "service": "按服务",
         "reason": "按原因",
-        "byDay": "按 UTC 日期查看收件量"
+        "byDay": "按 UTC 日期查看收件量",
+        "workflow": "员工追问与工单交接",
+        "requested": "发起追问",
+        "answered": "收到回复",
+        "closed": "未回复已关闭",
+        "pending": "等待员工回复",
+        "handoffs": "已交接",
+        "mean_reply_minutes": "平均回复时间（分钟）"
+      },
+      "followup": {
+        "title": "员工追问",
+        "filter": "仅显示待员工回复的工单",
+        "promptLabel": "选择追问内容",
+        "answerLabel": "选择回复结果",
+        "status": {
+          "pending": "待员工回复",
+          "answered": "员工已回复",
+          "closed": "追问已关闭"
+        },
+        "prompt": {
+          "confirm_restored": "确认服务是否已经恢复",
+          "retry_query": "重试上一次查询",
+          "check_access": "检查当前是否有访问权限"
+        },
+        "answer": {
+          "confirmed": "已恢复",
+          "still_affected": "问题仍存在",
+          "unable_to_check": "暂时无法检查"
+        }
+      },
+      "handoff": {
+        "search": "搜索管理员账号",
+        "lookup": "查找可接手的管理员",
+        "choose": "选择接手人",
+        "empty": "没有符合条件的管理员"
+      },
+      "inbox": {
+        "title": "支持通知",
+        "load": "刷新通知",
+        "unreadOnly": "仅显示未读",
+        "count_other": "{{count}} 条未读通知",
+        "readPage": "将本页标为已读",
+        "readOne": "标为已读",
+        "openCase": "打开关联工单",
+        "read": "已读",
+        "unread": "未读",
+        "empty": "没有符合条件的通知"
       }
     },
     "enterprise": {
@@ -5147,7 +5197,7 @@
       "comment": "办理意见",
       "requestKey": "请求键",
       "submit": "提交办理",
-      "checkStatus": "查审批状态",
+      "checkApprovalStatus": "查审批状态",
       "approvalHelp": "新申请会出现在「我的申请」。批准后打开申请即可按原参数续办。",
       "awaiting": "等待独立审批。",
       "myRequests": "我的申请",

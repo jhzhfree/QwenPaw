@@ -4508,3 +4508,479 @@ def test_support_case_atomic_claim_and_disabled_handler_reassignment(tmp_path):
             len(report["days"]) == 7
             and sum(day["total"] for day in report["days"]) == 1
         )
+
+
+def test_support_followup_handoff_and_inboxes(tmp_path):
+    cases = "/api/hub/enterprise/me/support-cases"
+    queue = "/api/hub/admin/enterprise/support-cases"
+    inbox = "/api/hub/enterprise/me/support-inbox"
+    admin_inbox = "/api/hub/admin/enterprise/support-inbox"
+    key = str(uuid.uuid4())
+
+    with _client(tmp_path) as client:
+        operator = _headers(_register(client, "support-primary"))
+        _, alice_token = _create_user(client, "alice")
+        bob, bob_token = _create_user(client, "bob")
+        alice, outsider = _headers(alice_token), _headers(bob_token)
+        auth = client.app.state.auth_service
+        secondary = auth.create_user(
+            username="support-secondary",
+            password="safe-password",
+            role="admin",
+        )
+        _, secondary_token = auth.authenticate(
+            "support-secondary", "safe-password"
+        )
+        recipient = _headers(secondary_token)
+
+        def change(base, headers, revision, action, **fields):
+            return client.post(
+                f"{base}/{key}/transition",
+                headers=headers,
+                json={"action": action, "revision": revision, **fields},
+            )
+
+        assert client.get(inbox).status_code == 401
+        assert client.get(admin_inbox, headers=alice).status_code == 403
+        assert (
+            client.get(queue + "/assignees", headers=alice).status_code == 403
+        )
+        assert client.get(
+            queue + "/assignees", headers=operator, params={"q": "SECONDARY"}
+        ).json() == {
+            "items": [
+                {"user_id": secondary.user_id, "username": "support-secondary"}
+            ],
+        }
+        assert client.get(
+            queue + "/assignees", headers=operator, params={"q": "%"}
+        ).json() == {"items": []}
+        assert (
+            client.post(
+                cases,
+                headers=alice,
+                json={"case_id": key, "service": "jira", "reason": "access"},
+            ).status_code
+            == 201
+        )
+        assert (
+            client.get(f"{cases}/{key}", headers=alice).json()["followup"]
+            is None
+        )
+        assert change(queue, operator, 1, "claim").status_code == 200
+        assert (
+            change(
+                queue, operator, 2, "request_followup", prompt="bad"
+            ).status_code
+            == 422
+        )
+        assert change(
+            queue, operator, 2, "request_followup", prompt="retry_query"
+        ).json()["needs_reply"]
+        assert (
+            change(
+                queue, operator, 3, "request_followup", prompt="check_access"
+            ).status_code
+            == 409
+        )
+        assert (
+            change(
+                cases, outsider, 3, "answer_followup", answer="confirmed"
+            ).status_code
+            == 404
+        )
+        assert (
+            change(
+                queue, recipient, 3, "handoff", assignee_id=secondary.user_id
+            ).status_code
+            == 409
+        )
+        assert (
+            change(
+                queue, operator, 3, "handoff", assignee_id=bob.user_id
+            ).status_code
+            == 422
+        )
+        assert (
+            change(
+                queue, operator, 2, "handoff", assignee_id=secondary.user_id
+            ).status_code
+            == 409
+        )
+        auth.update_user(secondary.user_id, disabled=True)
+        assert (
+            change(
+                queue, operator, 3, "handoff", assignee_id=secondary.user_id
+            ).status_code
+            == 422
+        )
+        auth.update_user(secondary.user_id, disabled=False)
+        _, refreshed_secondary = auth.authenticate(
+            "support-secondary", "safe-password"
+        )
+        recipient = _headers(refreshed_secondary)
+        assert (
+            change(
+                queue, operator, 3, "handoff", assignee_id=secondary.user_id
+            ).status_code
+            == 200
+        )
+        assert (
+            change(
+                queue, operator, 4, "resolve", resolution="restored"
+            ).status_code
+            == 409
+        )
+        assert (
+            change(
+                cases, alice, 3, "answer_followup", answer="still_affected"
+            ).status_code
+            == 409
+        )
+        assert (
+            client.get(
+                cases, headers=alice, params={"needs_reply": True}
+            ).json()["items"][0]["case_id"]
+            == key
+        )
+        assert (
+            client.get(
+                queue,
+                headers=recipient,
+                params={"assignment": "mine", "needs_reply": True},
+            ).json()["items"][0]["case_id"]
+            == key
+        )
+        assert (
+            client.get(
+                cases, headers=alice, params={"needs_reply": False}
+            ).json()["items"]
+            == []
+        )
+        assert (
+            change(
+                cases, alice, 4, "answer_followup", answer="still_affected"
+            ).status_code
+            == 200
+        )
+        assert (
+            change(
+                cases, alice, 5, "answer_followup", answer="confirmed"
+            ).status_code
+            == 409
+        )
+        assert (
+            client.get(f"{cases}/{key}", headers=alice).json()["followup"][
+                "status"
+            ]
+            == "answered"
+        )
+        assert (
+            client.get(
+                cases, headers=alice, params={"needs_reply": True}
+            ).json()["items"]
+            == []
+        )
+        assert (
+            change(
+                queue, recipient, 5, "request_followup", prompt="check_access"
+            ).status_code
+            == 200
+        )
+        assert (
+            change(queue, recipient, 6, "cancel_followup").status_code == 200
+        )
+        assert (
+            client.get(f"{cases}/{key}", headers=alice).json()["followup"][
+                "status"
+            ]
+            == "closed"
+        )
+        assert (
+            change(
+                queue,
+                recipient,
+                7,
+                "request_followup",
+                prompt="confirm_restored",
+            ).status_code
+            == 200
+        )
+        assert (
+            change(
+                queue, recipient, 8, "resolve", resolution="restored"
+            ).status_code
+            == 200
+        )
+        assert (
+            change(
+                cases, alice, 9, "answer_followup", answer="confirmed"
+            ).status_code
+            == 409
+        )
+
+        page = client.get(
+            inbox, headers=alice, params={"limit": 2, "unread_only": True}
+        )
+        assert page.headers["Cache-Control"] == "private, no-store"
+        first = page.json()
+        assert first["unread"] == 7
+        assert [row["action"] for row in first["items"]] == [
+            "resolve",
+            "request_followup",
+        ]
+        new_ids = [row["notification_id"] for row in first["items"]]
+        administrator_items = client.get(
+            admin_inbox, headers=recipient
+        ).json()["items"]
+        assert [row["action"] for row in administrator_items] == [
+            "answer_followup",
+            "handoff",
+        ]
+        assert client.get(admin_inbox, headers=operator).json()["items"] == []
+        hidden = administrator_items[0]["notification_id"]
+        assert (
+            client.get(
+                inbox, headers=alice, params={"before": hidden}
+            ).status_code
+            == 404
+        )
+        assert (
+            client.post(
+                inbox + "/read",
+                headers=alice,
+                json={"ids": [new_ids[0], hidden]},
+            ).status_code
+            == 404
+        )
+        assert (
+            client.post(
+                inbox + "/read", headers=outsider, json={"ids": new_ids}
+            ).status_code
+            == 404
+        )
+        assert (
+            client.post(
+                inbox + "/read", headers=alice, json={"ids": [str(new_ids[0])]}
+            ).status_code
+            == 422
+        )
+        assert (
+            client.post(
+                inbox + "/read", headers=alice, json={"ids": []}
+            ).status_code
+            == 422
+        )
+        assert client.post(
+            inbox + "/read", headers=alice, json={"ids": new_ids + new_ids}
+        ).json() == {
+            "updated": 2,
+            "unread": 5,
+        }
+        assert client.post(
+            inbox + "/read", headers=alice, json={"ids": new_ids}
+        ).json() == {"updated": 0, "unread": 5}
+        older = client.get(
+            inbox,
+            headers=alice,
+            params={"before": first["next_before"], "unread_only": True},
+        ).json()
+        assert older["unread"] == 5 and len(older["items"]) == 5
+        assert all(item["read_at"] is None for item in older["items"])
+        assert client.get(inbox, headers=outsider).json()["items"] == []
+        export = client.get(f"{cases}/{key}/download", headers=alice).json()[
+            "case"
+        ]
+        assert export["revision"] == 9
+        assert export["events"][2]["prompt"] == "retry_query"
+        assert export["events"][4]["answer"] == "still_affected"
+        assert "support-secondary" not in json.dumps(export)
+        report = client.get(
+            queue + "/summary/download", headers=recipient
+        ).json()
+        assert report["workflow"] == {
+            "requested": 3,
+            "answered": 1,
+            "pending": 0,
+            "closed": 2,
+            "mean_reply_minutes": 0.0,
+            "handoffs": 1,
+        }
+        assert key not in json.dumps(
+            report
+        ) and "support-secondary" not in json.dumps(report)
+        auth.update_user(secondary.user_id, role="user")
+        _, new_token = auth.authenticate("support-secondary", "safe-password")
+        assert (
+            client.get(admin_inbox, headers=_headers(new_token)).status_code
+            == 403
+        )
+
+    with _client(tmp_path) as restarted:
+        items = restarted.get(inbox, headers=alice).json()
+        assert items["unread"] == 5 and items["items"][0]["read_at"]
+        assert (
+            restarted.get(f"{cases}/{key}", headers=alice).json()["followup"][
+                "status"
+            ]
+            == "closed"
+        )
+
+
+def test_support_notice_failure_rolls_back_transition(tmp_path, monkeypatch):
+    from qwenpaw.hub import support_cases
+
+    cases = "/api/hub/enterprise/me/support-cases"
+    queue = "/api/hub/admin/enterprise/support-cases"
+    inbox = "/api/hub/enterprise/me/support-inbox"
+    with _client(tmp_path) as client:
+        admin = _headers(_register(client, "operator"))
+        _, token = _create_user(client, "caller")
+        employee = _headers(token)
+        key = str(uuid.uuid4())
+        client.post(
+            cases,
+            headers=employee,
+            json={"case_id": key, "service": "general", "reason": "access"},
+        )
+        notify = support_cases.notify
+
+        def failing_notice(*args):
+            notify(*args)
+            raise RuntimeError("interrupted case write")
+
+        with monkeypatch.context() as patch_notice:
+            patch_notice.setattr(support_cases, "notify", failing_notice)
+            with pytest.raises(RuntimeError, match="interrupted case write"):
+                client.post(
+                    f"{queue}/{key}/transition",
+                    headers=admin,
+                    json={"action": "claim", "revision": 1},
+                )
+        assert client.get(inbox, headers=employee).json() == {
+            "items": [],
+            "next_before": None,
+            "unread": 0,
+        }
+        item = client.get(f"{cases}/{key}", headers=employee).json()
+        assert (
+            item["state"] == "open"
+            and item["revision"] == len(item["events"]) == 1
+        )
+
+
+@pytest.mark.parametrize("action", ["release", "withdraw"])
+def test_support_followup_closes_on_release_or_withdrawal(tmp_path, action):
+    cases = "/api/hub/enterprise/me/support-cases"
+    queue = "/api/hub/admin/enterprise/support-cases"
+    with _client(tmp_path) as client:
+        admin = _headers(_register(client, "operator"))
+        _, token = _create_user(client, "caller")
+        employee = _headers(token)
+        key = str(uuid.uuid4())
+        client.post(
+            cases,
+            headers=employee,
+            json={"case_id": key, "service": "general", "reason": "access"},
+        )
+        admin_case = f"{queue}/{key}/transition"
+        assert (
+            client.post(
+                admin_case,
+                headers=admin,
+                json={"action": "claim", "revision": 1},
+            ).status_code
+            == 200
+        )
+        assert (
+            client.post(
+                admin_case,
+                headers=admin,
+                json={
+                    "action": "request_followup",
+                    "revision": 2,
+                    "prompt": "check_access",
+                },
+            ).status_code
+            == 200
+        )
+        base, actor = (
+            (queue, admin) if action == "release" else (cases, employee)
+        )
+        assert (
+            client.post(
+                f"{base}/{key}/transition",
+                headers=actor,
+                json={"action": action, "revision": 3},
+            ).status_code
+            == 200
+        )
+        detail = client.get(f"{cases}/{key}", headers=employee).json()
+        assert (
+            detail["followup"]["status"] == "closed"
+            and not detail["needs_reply"]
+        )
+        assert (
+            client.get(queue + "/summary", headers=admin).json()["workflow"][
+                "mean_reply_minutes"
+            ]
+            is None
+        )
+
+
+def test_support_upgrade_preserves_legacy_cases(tmp_path):
+    cases = "/api/hub/enterprise/me/support-cases"
+    queue = "/api/hub/admin/enterprise/support-cases"
+    inbox = "/api/hub/enterprise/me/support-inbox"
+    with _client(tmp_path) as client:
+        admin = _headers(_register(client, "operator"))
+        _, token = _create_user(client, "caller")
+        employee = _headers(token)
+        key = str(uuid.uuid4())
+        assert (
+            client.post(
+                cases,
+                headers=employee,
+                json={
+                    "case_id": key,
+                    "service": "oa",
+                    "reason": "unavailable",
+                },
+            ).status_code
+            == 201
+        )
+        assert (
+            client.post(
+                f"{queue}/{key}/transition",
+                headers=admin,
+                json={"action": "claim", "revision": 1},
+            ).status_code
+            == 200
+        )
+
+    with closing(sqlite3.connect(tmp_path / "control.db")) as db, db:
+        db.execute("DROP TABLE hub_support_notifications")
+        db.execute("DROP TABLE hub_support_followups")
+
+    with _client(tmp_path) as client:
+        detail = client.get(f"{cases}/{key}", headers=employee).json()
+        assert detail["revision"] == 2 and detail["state"] == "assigned"
+        assert detail["followup"] is None
+        assert [event["action"] for event in detail["events"]] == [
+            "create",
+            "claim",
+        ]
+        assert client.get(inbox, headers=employee).json()["items"] == []
+        assert (
+            client.post(
+                f"{queue}/{key}/transition",
+                headers=admin,
+                json={
+                    "action": "request_followup",
+                    "revision": 2,
+                    "prompt": "retry_query",
+                },
+            ).status_code
+            == 200
+        )
+        assert client.get(inbox, headers=employee).json()["unread"] == 1

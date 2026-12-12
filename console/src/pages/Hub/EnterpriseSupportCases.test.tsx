@@ -16,6 +16,9 @@ vi.mock("../../api/modules/hub", () => ({
     supportCase: vi.fn(),
     updateSupportCase: vi.fn(),
     captureAccessSnapshot: vi.fn(),
+    supportInbox: vi.fn(),
+    acknowledgeSupportNotices: vi.fn(),
+    supportAssignees: vi.fn(),
   },
 }));
 
@@ -134,4 +137,166 @@ it("shows the before and after access state following a capture", async () => {
     ).toHaveLength(2);
   });
   expect(hubApi.captureAccessSnapshot).toHaveBeenCalledTimes(1);
+});
+
+it("opens a notification's case and writes only a selected page of unread IDs", async () => {
+  vi.mocked(hubApi.supportCase).mockResolvedValue(openCase);
+  vi.mocked(hubApi.supportInbox)
+    .mockResolvedValueOnce({
+      items: [
+        {
+          notification_id: 19,
+          case_id: caseId,
+          revision: 2,
+          action: "request_followup",
+          occurred_at: time,
+          read_at: null,
+        },
+      ],
+      next_before: 19,
+      unread: 2,
+    })
+    .mockResolvedValueOnce({ items: [], next_before: null, unread: 1 });
+  vi.mocked(hubApi.acknowledgeSupportNotices).mockResolvedValue({
+    updated: 1,
+    unread: 1,
+  });
+  render(<EnterpriseSupportCases />);
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.support.inbox.load" }),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "hub.support.inbox.openCase" }),
+  );
+  await screen.findByText("hub.support.history");
+  expect(hubApi.supportCase).toHaveBeenCalledWith(false, caseId);
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.support.inbox.readPage" }),
+  );
+  await screen.findByText("hub.support.inbox.empty");
+  expect(hubApi.acknowledgeSupportNotices).toHaveBeenCalledWith(false, [19]);
+  expect(hubApi.supportInbox).toHaveBeenLastCalledWith(false, true, undefined);
+});
+
+it("submits a structured employee reply at the displayed revision", async () => {
+  const pending: HubSupportCaseDetail = {
+    ...openCase,
+    state: "assigned",
+    revision: 3,
+    needs_reply: true,
+    followup: {
+      request_revision: 3,
+      prompt: "retry_query",
+      status: "pending",
+      answer: null,
+      requested_at: time,
+    },
+  };
+  const answered: HubSupportCaseDetail = {
+    ...pending,
+    revision: 4,
+    needs_reply: false,
+    followup: {
+      ...pending.followup!,
+      status: "answered",
+      answer: "still_affected",
+    },
+  };
+  vi.mocked(hubApi.supportCase)
+    .mockResolvedValueOnce(pending)
+    .mockResolvedValue(answered);
+  vi.mocked(hubApi.supportCases).mockResolvedValue({
+    items: [answered],
+    next_before: null,
+  });
+  vi.mocked(hubApi.updateSupportCase).mockResolvedValue(answered);
+  render(<EnterpriseSupportCases />);
+  fireEvent.change(
+    screen.getByRole("textbox", { name: "hub.support.caseId" }),
+    { target: { value: caseId } },
+  );
+  fireEvent.click(screen.getByRole("button", { name: "hub.support.findCase" }));
+  const reply = await screen.findByRole("combobox", {
+    name: "hub.support.followup.answerLabel",
+  });
+  fireEvent.mouseDown(reply);
+  fireEvent.click(
+    await screen.findByText("hub.support.followup.answer.still_affected"),
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.support.action.answer_followup" }),
+  );
+  await screen.findByText("hub.support.followup.status.answered");
+  expect(hubApi.updateSupportCase).toHaveBeenCalledWith(false, caseId, {
+    action: "answer_followup",
+    answer: "still_affected",
+    revision: 3,
+    resolution: undefined,
+  });
+});
+
+it("uses the selected administrator identifier for handoff and refreshes the handler", async () => {
+  const assigned: HubSupportCaseDetail = {
+    ...openCase,
+    state: "assigned",
+    revision: 2,
+    assigned_to_me: true,
+    assignee_username: "primary",
+    followup: {
+      request_revision: 2,
+      prompt: "check_access",
+      status: "pending",
+      answer: null,
+      requested_at: time,
+    },
+  };
+  const handedOff = {
+    ...assigned,
+    assigned_to_me: false,
+    assignee_username: "secondary",
+    revision: 3,
+  };
+  vi.mocked(hubApi.supportCase)
+    .mockResolvedValueOnce(assigned)
+    .mockResolvedValue(handedOff);
+  vi.mocked(hubApi.supportCases).mockResolvedValue({
+    items: [handedOff],
+    next_before: null,
+  });
+  vi.mocked(hubApi.updateSupportCase).mockResolvedValue(handedOff);
+  vi.mocked(hubApi.supportAssignees).mockResolvedValue({
+    items: [{ user_id: "b".repeat(32), username: "secondary" }],
+  });
+  render(<EnterpriseSupportCases admin />);
+  fireEvent.change(
+    screen.getByRole("textbox", { name: "hub.support.caseId" }),
+    { target: { value: caseId } },
+  );
+  fireEvent.click(screen.getByRole("button", { name: "hub.support.findCase" }));
+  const search = await screen.findByRole("textbox", {
+    name: "hub.support.handoff.search",
+  });
+  fireEvent.change(search, { target: { value: " secon " } });
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.support.handoff.lookup" }),
+  );
+  fireEvent.mouseDown(
+    await screen.findByRole("combobox", { name: "hub.support.handoff.choose" }),
+  );
+  fireEvent.click(await screen.findByText("secondary"));
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.support.action.handoff" }),
+  );
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "hub.support.action.release" }),
+    ).not.toBeInTheDocument(),
+  );
+  expect(hubApi.supportAssignees).toHaveBeenCalledWith("secon");
+  expect(hubApi.updateSupportCase).toHaveBeenCalledWith(true, caseId, {
+    action: "handoff",
+    assignee_id: "b".repeat(32),
+    revision: 2,
+    resolution: undefined,
+  });
 });

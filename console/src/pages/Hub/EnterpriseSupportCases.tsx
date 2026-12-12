@@ -3,6 +3,7 @@ import {
   Alert,
   Button,
   Card,
+  Checkbox,
   Descriptions,
   Input,
   List,
@@ -27,7 +28,13 @@ import {
   type HubSupportService,
   type HubSupportState,
   type HubSupportSummary,
+  type HubSupportTransition,
 } from "../../api/modules/hub";
+import {
+  EnterpriseSupportInbox,
+  EnterpriseSupportWorkflow,
+  useSupportAction,
+} from "./EnterpriseSupportWorkflow";
 import { downloadReceipt } from "./pageUtils";
 
 const states = ["open", "assigned", "resolved", "withdrawn"] as const;
@@ -45,25 +52,6 @@ const colors: Record<HubSupportState, string> = {
   resolved: "green",
   withdrawn: "default",
 };
-type Transition = Parameters<typeof hubApi.updateSupportCase>[2]["action"];
-
-function useSupportAction() {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  async function run(operation: () => Promise<void>) {
-    setBusy(true);
-    setError("");
-    try {
-      await operation();
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure));
-    } finally {
-      setBusy(false);
-    }
-  }
-  return { busy, error, run };
-}
-
 export default function EnterpriseSupportCases({
   admin = false,
   suggestedReceipt,
@@ -165,11 +153,15 @@ export default function EnterpriseSupportCases({
     });
   }
 
-  function transition(action: Transition) {
+  function transition(
+    action: HubSupportTransition["action"],
+    fields: Partial<HubSupportTransition> = {},
+  ) {
     if (!detail) return;
     const id = detail.case_id;
     void run(async () => {
       await hubApi.updateSupportCase(admin, id, {
+        ...fields,
         action,
         revision: detail.revision,
         resolution: action === "resolve" ? resolution : undefined,
@@ -231,6 +223,7 @@ export default function EnterpriseSupportCases({
             </Space>
           </form>
         )}
+        <EnterpriseSupportInbox admin={admin} disabled={busy} showCase={open} />
         <Space wrap>
           <Select<HubSupportState>
             aria-label={t("hub.support.stateFilter")}
@@ -288,6 +281,18 @@ export default function EnterpriseSupportCases({
               />
             </label>
           ))}
+          <Checkbox
+            checked={filters.needs_reply === true}
+            disabled={busy}
+            onChange={(event) =>
+              setFilters({
+                ...filters,
+                needs_reply: event.target.checked || undefined,
+              })
+            }
+          >
+            {t("hub.support.followup.filter")}
+          </Checkbox>
           <Button disabled={busy || invalidDates} onClick={() => loadCases()}>
             {t("hub.support.load")}
           </Button>
@@ -347,6 +352,9 @@ export default function EnterpriseSupportCases({
               >
                 <Space wrap>
                   {stateTag(item.state)}{" "}
+                  {item.needs_reply && (
+                    <Tag>{t("hub.support.followup.status.pending")}</Tag>
+                  )}
                   {t(`hub.support.service.${item.service}`)}
                   {t(`hub.support.reason.${item.reason}`)}{" "}
                   {displayTime(item.created_at)}
@@ -502,6 +510,13 @@ export default function EnterpriseSupportCases({
                     </>
                   )}
               </Space>
+              <EnterpriseSupportWorkflow
+                key={`${detail.case_id}:${detail.revision}`}
+                admin={admin}
+                detail={detail}
+                busy={busy}
+                submit={({ action, ...fields }) => transition(action, fields)}
+              />
               {receipt && (
                 <Card size="small" title={t("hub.support.receiptSummary")}>
                   <Space wrap>
@@ -528,6 +543,10 @@ export default function EnterpriseSupportCases({
                       <Tag>{t(`hub.support.actor.${event.actor_role}`)}</Tag>
                       {event.resolution &&
                         t(`hub.support.resolution.${event.resolution}`)}
+                      {event.prompt &&
+                        t(`hub.support.followup.prompt.${event.prompt}`)}
+                      {event.answer &&
+                        t(`hub.support.followup.answer.${event.answer}`)}
                     </Space>
                   </List.Item>
                 )}
@@ -735,6 +754,18 @@ export function EnterpriseSupportSummary() {
                 {report.mean_resolution_minutes ?? "—"}
               </Tag>
             </Space>
+            {report.workflow && (
+              <Space wrap>
+                <Typography.Text strong>
+                  {t("hub.support.summary.workflow")}
+                </Typography.Text>
+                {Object.entries(report.workflow).map(([key, value]) => (
+                  <Tag key={key}>
+                    {t(`hub.support.summary.${key}`)} · {value ?? "—"}
+                  </Tag>
+                ))}
+              </Space>
+            )}
             <details>
               <summary>{t("hub.support.summary.byDay")}</summary>
               <List
