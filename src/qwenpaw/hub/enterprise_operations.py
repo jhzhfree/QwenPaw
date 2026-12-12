@@ -22,6 +22,7 @@ from .enterprise import EnterpriseAccess, KnowledgeExcerptQuery
 from .gitlab import GITLAB_TOOL_FLAGS, MERGE_REQUEST_TOOL, PROJECT_TOOL
 from .operations import HubOperationsStore
 from .query_telemetry import QuerySource, ReadService, audit_enterprise_query
+from .support_checks import EmployeeCheckStore
 
 _EXPECTED_TOOLS = {
     "jira": ("get_jira_issue", "list_jira_issues"),
@@ -137,18 +138,51 @@ def employee_enterprise_router(
 ) -> APIRouter:
     router = APIRouter(prefix="/api/hub/enterprise")
     check_slots = asyncio.Semaphore(4)
+    snapshots = EmployeeCheckStore(operations.database_path)
 
     def private_response(response: Response) -> None:
         response.headers["Cache-Control"] = "private, no-store"
 
-    @router.post("/me/check", dependencies=[Depends(private_response)])
-    async def my_check(session: HubSession = Depends(require_session)) -> dict:
+    async def run_check(session: HubSession) -> dict:
         if check_slots.locked():
             raise HTTPException(
                 429, "Enterprise checks are busy. Try again soon."
             )
         async with check_slots:
             return await check_employee_access(access, session)
+
+    @router.post("/me/check", dependencies=[Depends(private_response)])
+    async def my_check(session: HubSession = Depends(require_session)) -> dict:
+        return await run_check(session)
+
+    @router.get(
+        "/me/check-snapshots", dependencies=[Depends(private_response)]
+    )
+    def my_check_snapshots(
+        session: HubSession = Depends(require_session),
+    ) -> dict:
+        return snapshots.recent(session.user.user_id)
+
+    @router.post(
+        "/me/check-snapshots", dependencies=[Depends(private_response)]
+    )
+    async def capture_check_snapshot(
+        session: HubSession = Depends(require_session),
+    ) -> dict:
+        report = await run_check(session)
+        return await run_in_threadpool(
+            snapshots.capture, session.user.user_id, report
+        )
+
+    @router.delete(
+        "/me/check-snapshots",
+        status_code=204,
+        dependencies=[Depends(private_response)],
+    )
+    def clear_check_snapshots(
+        session: HubSession = Depends(require_session),
+    ) -> None:
+        snapshots.clear(session.user.user_id)
 
     @router.get("/me/queries", dependencies=[Depends(private_response)])
     async def my_queries(

@@ -479,6 +479,46 @@ CREATE TABLE IF NOT EXISTS hub_gitlab_favorites (
     PRIMARY KEY (owner_user_id, service_scope, project_id)
 );
 
+CREATE TABLE IF NOT EXISTS hub_support_cases (
+    case_id TEXT PRIMARY KEY,
+    owner_user_id TEXT NOT NULL REFERENCES hub_users(user_id) ON DELETE CASCADE,
+    service TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    query_id TEXT,
+    state TEXT NOT NULL CHECK(state IN ('open', 'assigned', 'resolved', 'withdrawn')),
+    assignee_user_id TEXT REFERENCES hub_users(user_id) ON DELETE SET NULL,
+    resolution TEXT,
+    revision INTEGER NOT NULL CHECK(revision >= 1),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_support_cases_owner
+    ON hub_support_cases(owner_user_id, created_at DESC, case_id DESC);
+CREATE INDEX IF NOT EXISTS idx_support_cases_owner_active
+    ON hub_support_cases(owner_user_id) WHERE state IN ('open', 'assigned');
+CREATE INDEX IF NOT EXISTS idx_support_cases_created
+    ON hub_support_cases(created_at DESC, case_id DESC);
+
+CREATE TABLE IF NOT EXISTS hub_support_case_events (
+    case_id TEXT NOT NULL REFERENCES hub_support_cases(case_id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    actor_role TEXT NOT NULL CHECK(actor_role IN ('employee', 'admin')),
+    actor_user_id TEXT NOT NULL,
+    resolution TEXT,
+    occurred_at TEXT NOT NULL,
+    PRIMARY KEY (case_id, revision)
+);
+
+CREATE TABLE IF NOT EXISTS hub_enterprise_check_snapshots (
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_user_id TEXT NOT NULL REFERENCES hub_users(user_id) ON DELETE CASCADE,
+    checked_at TEXT NOT NULL,
+    checks_json TEXT NOT NULL CHECK(json_valid(checks_json))
+);
+CREATE INDEX IF NOT EXISTS idx_enterprise_check_owner
+    ON hub_enterprise_check_snapshots(owner_user_id, checked_at DESC, sequence DESC);
+
 CREATE INDEX IF NOT EXISTS idx_tenants_type_status
 ON hub_tenants(tenant_type, status);
 CREATE INDEX IF NOT EXISTS idx_runtimes_owner_created

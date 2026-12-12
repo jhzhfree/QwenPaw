@@ -1,0 +1,177 @@
+"""Hub API for employee cases and administrator triage."""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timezone
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from pydantic import BaseModel, ConfigDict, Field, UUID4, model_validator
+
+from .auth import HubUser
+from .database import utc_now
+from .operations import HubOperationsStore
+from .support_cases import (
+    AdminCaseUpdate,
+    CaseAssignment,
+    CaseReason,
+    CaseService,
+    CaseState,
+    EmployeeCaseUpdate,
+    NewSupportCase,
+    SupportCaseStore,
+)
+
+
+class CaseFilters(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    before: UUID4 | None = None
+    limit: int = Field(default=20, ge=1, le=50)
+    state: CaseState | None = None
+    service: CaseService | None = None
+    reason: CaseReason | None = None
+    since: date | None = None
+    until: date | None = None
+
+    @model_validator(mode="after")
+    def validate_period(self) -> CaseFilters:
+        if self.since and self.until and self.since > self.until:
+            raise ValueError("Start date must not follow end date")
+        return self
+
+    def parameters(self) -> dict:
+        filters = self.model_dump(mode="json")
+        if self.until:
+            filters["until"] = self.until.isoformat() + "Z"
+        return filters
+
+
+class AdminCaseFilters(CaseFilters):
+    assignment: CaseAssignment | None = None
+
+
+def support_case_router(
+    operations: HubOperationsStore, require_user, require_admin
+) -> APIRouter:
+    cases = SupportCaseStore(operations.database_path)
+
+    def private_response(response: Response) -> None:
+        response.headers["Cache-Control"] = "private, no-store"
+
+    router = APIRouter(
+        prefix="/api/hub", dependencies=[Depends(private_response)]
+    )
+    employee_path = "/enterprise/me/support-cases"
+    admin_path = "/admin/enterprise/support-cases"
+
+    def linked_receipt(key: UUID4, user: HubUser, *, admin: bool) -> dict:
+        pointer = cases.receipt_pointer(user.user_id, str(key), admin=admin)
+        receipt = (
+            operations.enterprise_query_receipt(*pointer) if pointer else None
+        )
+        if receipt is None:
+            raise HTTPException(404, "Query receipt unavailable")
+        return receipt
+
+    @router.post(employee_path, status_code=201)
+    def create(
+        body: NewSupportCase,
+        response: Response,
+        user: HubUser = Depends(require_user),
+    ) -> dict:
+        item, created = cases.create(user.user_id, body)
+        response.status_code = 201 if created else 200
+        response.headers[
+            "Location"
+        ] = f"/api/hub{employee_path}/{item['case_id']}"
+        return item
+
+    @router.get(employee_path)
+    def employee_list(
+        filters: Annotated[CaseFilters, Query()],
+        user: HubUser = Depends(require_user),
+    ) -> dict:
+        return cases.list(user.user_id, admin=False, **filters.parameters())
+
+    @router.get(employee_path + "/{key}")
+    def employee_detail(
+        key: UUID4, user: HubUser = Depends(require_user)
+    ) -> dict:
+        return cases.detail(user.user_id, str(key), admin=False)
+
+    @router.post(employee_path + "/{key}/transition")
+    def employee_update(
+        key: UUID4,
+        body: EmployeeCaseUpdate,
+        user: HubUser = Depends(require_user),
+    ) -> dict:
+        return cases.update(user.user_id, str(key), body)
+
+    @router.get(employee_path + "/{key}/receipt")
+    def employee_receipt(
+        key: UUID4, user: HubUser = Depends(require_user)
+    ) -> dict:
+        return linked_receipt(key, user, admin=False)
+
+    @router.get(employee_path + "/{key}/download")
+    def employee_export(
+        key: UUID4, response: Response, user: HubUser = Depends(require_user)
+    ) -> dict:
+        item = cases.detail(user.user_id, str(key), admin=False)
+        response.headers[
+            "Content-Disposition"
+        ] = f'attachment; filename="enterprise-support-{key}.json"'
+        return {
+            "format": "qwenpaw.enterprise.support-case.v1",
+            "exported_at": utc_now(),
+            "case": item,
+        }
+
+    @router.get(admin_path)
+    def administrator_list(
+        filters: Annotated[AdminCaseFilters, Query()],
+        user: HubUser = Depends(require_admin),
+    ) -> dict:
+        return cases.list(user.user_id, admin=True, **filters.parameters())
+
+    @router.get(admin_path + "/summary")
+    def administrator_summary(
+        days: Annotated[int, Query(ge=1, le=30)] = 7,
+        _: HubUser = Depends(require_admin),
+    ) -> dict:
+        return cases.report(days, datetime.now(timezone.utc))
+
+    @router.get(admin_path + "/summary/download")
+    def administrator_export(
+        response: Response,
+        days: Annotated[int, Query(ge=1, le=30)] = 7,
+        _: HubUser = Depends(require_admin),
+    ) -> dict:
+        report = cases.report(days, datetime.now(timezone.utc))
+        response.headers[
+            "Content-Disposition"
+        ] = f'attachment; filename="enterprise-support-summary-{report["through_date"]}.json"'
+        return {"format": "qwenpaw.enterprise.support-summary.v1", **report}
+
+    @router.get(admin_path + "/{key}")
+    def administrator_detail(
+        key: UUID4, user: HubUser = Depends(require_admin)
+    ) -> dict:
+        return cases.detail(user.user_id, str(key), admin=True)
+
+    @router.get(admin_path + "/{key}/receipt")
+    def administrator_receipt(
+        key: UUID4, user: HubUser = Depends(require_admin)
+    ) -> dict:
+        return linked_receipt(key, user, admin=True)
+
+    @router.post(admin_path + "/{key}/transition")
+    def administrator_update(
+        key: UUID4,
+        body: AdminCaseUpdate,
+        user: HubUser = Depends(require_admin),
+    ) -> dict:
+        return cases.update(user.user_id, str(key), body)
+
+    return router

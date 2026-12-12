@@ -93,6 +93,7 @@ from .enterprise_operations import (
     employee_enterprise_router,
 )
 from .query_telemetry import audit_enterprise_query
+from .support_routes import support_case_router
 from .provisioner import (
     RuntimeModelNetwork,
     RuntimeProvisionerUnavailableError,
@@ -470,6 +471,10 @@ def create_hub_app(  # pylint: disable=too-many-statements
                 detail="Administrator permission required",
             )
         return user
+
+    app.include_router(
+        support_case_router(operations, require_user, require_admin)
+    )
 
     def require_local_accounts() -> None:
         try:
