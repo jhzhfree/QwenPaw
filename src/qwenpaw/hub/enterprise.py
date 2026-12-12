@@ -40,6 +40,8 @@ from .credentials import TenantCredentialVault
 from .employee_preferences import JiraBookmarkStore, KnowledgePresetStore
 from .oa_follow_up import follow_up_page
 from .oa_requests import OARequestConflict, OARequestDataError, OARequestStore
+from .operations import HubOperationsStore
+from .query_telemetry import record_console_read
 
 _MCP_VERSION = "2026-07-28"
 _MCP_WRITE_SUBMIT = "io.enterprisemcp/writeRequests/submit"
@@ -777,6 +779,7 @@ def enterprise_router(
     auth: HubAuthService,
     require_session,
     vault: TenantCredentialVault,
+    operations: HubOperationsStore,
 ) -> APIRouter:
     router = APIRouter()
     presets = (
@@ -1144,9 +1147,11 @@ def enterprise_router(
 
     @router.post("/api/hub/enterprise/jira/query")
     async def jira(
-        body: JiraQuery, session: HubSession = Depends(require_session)
+        body: JiraQuery, response: Response, session: HubSession = Depends(require_session)
     ):
-        return await access.query_jira(session, body)
+        return await record_console_read(
+            operations, session.user, response, "jira", lambda: access.query_jira(session, body),
+        )
 
     @router.get("/api/hub/enterprise/jira/projects")
     async def projects(session: HubSession = Depends(require_session)):
@@ -1177,12 +1182,7 @@ def enterprise_router(
             for key, grants in sorted(found.items())
         ]
 
-    @router.post("/api/hub/enterprise/jira/search")
-    async def search_jira(
-        body: JiraSearch,
-        response: Response,
-        session: HubSession = Depends(require_session),
-    ) -> JiraSearchPage:
+    async def jira_search_page(body: JiraSearch, session: HubSession) -> JiraSearchPage:
         arguments = {
             "asset_id": body.project,
             **body.model_dump(exclude={"project"}, exclude_none=True),
@@ -1203,15 +1203,23 @@ def enterprise_router(
             or (page.has_more and (not keys or page.start_at + len(keys) > _JIRA_MAX_OFFSET))
         ):
             raise HTTPException(502, "Jira results do not match the search")
-        response.headers["Cache-Control"] = "private, no-store"
         return page
+
+    @router.post("/api/hub/enterprise/jira/search")
+    async def search_jira(
+        body: JiraSearch, response: Response, session: HubSession = Depends(require_session),
+    ) -> JiraSearchPage:
+        return await record_console_read(
+            operations, session.user, response, "jira", lambda: jira_search_page(body, session),
+        )
 
     @router.get("/api/hub/enterprise/oa/work-orders/{order_id}")
     async def work_order(
-        order_id: OrderId, session: HubSession = Depends(require_session)
+        order_id: OrderId, response: Response, session: HubSession = Depends(require_session)
     ):
-        return await access.tool(
-            session, "oa", "get_oa_work_order", {"asset_id": order_id}
+        return await record_console_read(
+            operations, session.user, response, "oa",
+            lambda: access.tool(session, "oa", "get_oa_work_order", {"asset_id": order_id}),
         )
 
     @router.post("/api/hub/enterprise/oa/work-orders/{order_id}/decisions")

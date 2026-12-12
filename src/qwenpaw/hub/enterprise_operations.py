@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 import time
 from contextlib import aclosing
 from datetime import date
@@ -13,15 +12,15 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from starlette.concurrency import run_in_threadpool
 
-from ..enterprise_chat import QUERY_ID_HEADER, QUERY_ID_PATTERN, QUERY_PHASES
+from ..enterprise_chat import QUERY_ID_HEADER, QUERY_ID_PATTERN
 
 from .ad_auth import ActiveDirectory, DirectoryUnavailable
-from .auth import HubSession, HubUser
+from .auth import HubSession
 from .database import utc_now
 from .enterprise import EnterpriseAccess, KnowledgeExcerptQuery
 from .operations import HubOperationsStore
+from .query_telemetry import QuerySource, ReadService, audit_enterprise_query
 
-_logger = logging.getLogger(__name__)
 _EXPECTED_TOOLS = {
     "jira": ("get_jira_issue", "list_jira_issues"),
     "oa": ("get_oa_work_order", "process_oa_work_order"),
@@ -151,10 +150,12 @@ def employee_enterprise_router(
     async def my_query_history(
         before: Annotated[str | None, Query(pattern=QUERY_ID_PATTERN)] = None,
         limit: Annotated[int, Query(ge=1, le=50)] = 20,
-        source: Literal["knowledge_console"] | None = None,
+        source: QuerySource | None = None,
         since: date | None = None,
         until: date | None = None,
         outcome: Literal["success", "error"] | None = None,
+        service: ReadService | None = None,
+        read_errors: bool = False,
         session: HubSession = Depends(require_session),
     ) -> dict:
         if since and until and since > until:
@@ -163,6 +164,7 @@ def employee_enterprise_router(
             operations.enterprise_query_history, session.user.user_id, before=before, limit=limit,
             source=source, since=since.isoformat() if since else None,
             until=until.isoformat() if until else None, outcome=outcome,
+            service=service, read_errors=read_errors,
         )
         if page is None:
             raise HTTPException(404, "Query history cursor not found")
@@ -242,40 +244,3 @@ def employee_enterprise_router(
         return report
 
     return router
-
-
-async def audit_enterprise_query(
-    operations: HubOperationsStore,
-    user: HubUser,
-    query_id: str,
-    status: int,
-    *,
-    service: str | None = None,
-    phase: str | None = None,
-    duration_ms: int | None = None,
-    source: str | None = None,
-) -> None:
-    """Correlate operations without recording input, output or exceptions."""
-    detail: dict = {"status": status}
-    if service is not None:
-        detail["service"] = service
-    if phase in QUERY_PHASES:
-        detail["phase"] = phase
-    if duration_ms is not None:
-        detail["duration_ms"] = duration_ms
-    if source == "knowledge_console":
-        detail["source"] = source
-    try:
-        await run_in_threadpool(
-            operations.record,
-            actor_user_id=user.user_id,
-            actor_username=user.username,
-            action="enterprise.read" if service else "enterprise.query",
-            resource_type="enterprise_query",
-            resource_id=query_id,
-            correlation_id=query_id,
-            outcome="success" if 200 <= status < 300 else "failure",
-            detail=detail,
-        )
-    except Exception:  # pylint: disable=broad-except
-        _logger.warning("Enterprise query audit event could not be persisted")

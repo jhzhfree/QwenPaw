@@ -7,6 +7,7 @@ import json
 import re
 import sqlite3
 import uuid
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,17 @@ from .database import (
     initialize_hub_database,
     utc_now,
 )
+from .query_telemetry import CONSOLE_QUERY_SOURCES
+
+_QUERY_SOURCE = "json_extract(q.detail_json, '$.source')"
+_QUERY_STATUS = "json_extract(q.detail_json, '$.status')"
+_READ_MATCH = """
+    r.actor_user_id = q.actor_user_id AND r.resource_id = q.resource_id
+    AND r.resource_type = 'enterprise_query' AND r.action = 'enterprise.read'
+    AND json_extract(r.detail_json, '$.service') IN ('knowledge', 'jira', 'oa')
+    AND json_type(r.detail_json, '$.status') = 'integer'
+"""
+_READ_FAILURE = "json_extract(r.detail_json, '$.status') BETWEEN 400 AND 599"
 
 
 class HubOperationsStore:
@@ -171,32 +183,44 @@ class HubOperationsStore:
     def enterprise_query_history(
         self, actor_user_id: str, *, before: str | None, limit: int,
         source: str | None, since: str | None, until: str | None, outcome: str | None,
+        service: str | None = None, read_errors: bool = False,
     ) -> dict | None:
         """Page owned receipts in a stable order inside the requested filters."""
         filters = [
-            "actor_user_id = ?", "resource_type = 'enterprise_query'", "action = 'enterprise.query'",
-            "length(resource_id) = 32", "resource_id NOT GLOB '*[^0-9a-f]*'",
+            "q.actor_user_id = ?", "q.resource_type = 'enterprise_query'", "q.action = 'enterprise.query'",
+            "length(q.resource_id) = 32", "q.resource_id NOT GLOB '*[^0-9a-f]*'",
         ]
         params = [actor_user_id]
+        if source == "assistant":
+            filters.append(f"{_QUERY_SOURCE} IS NULL")
+        elif source is not None:
+            filters.append(f"{_QUERY_SOURCE} = ?")
+            params.append(source)
         for value, clause in (
-            (source, "json_extract(detail_json, '$.source') = ?"),
-            (since, "substr(created_at, 1, 10) >= ?"),
-            (until, "substr(created_at, 1, 10) <= ?"),
+            (since, "substr(q.created_at, 1, 10) >= ?"),
+            (until, "substr(q.created_at, 1, 10) <= ?"),
         ):
             if value is not None:
                 filters.append(clause)
                 params.append(value)
         if outcome is not None:
-            filters.append("json_type(detail_json, '$.status') = 'integer'")
+            filters.append("json_type(q.detail_json, '$.status') = 'integer'")
             if outcome == "success":
-                filters.append("json_extract(detail_json, '$.status') BETWEEN 200 AND 299")
+                filters.append(f"{_QUERY_STATUS} BETWEEN 200 AND 299")
             else:
-                filters.append("json_extract(detail_json, '$.status') BETWEEN 400 AND 599")
+                filters.append(f"{_QUERY_STATUS} BETWEEN 400 AND 599")
+        if service is not None or read_errors:
+            read_filter = _READ_MATCH
+            if service is not None:
+                read_filter += " AND json_extract(r.detail_json, '$.service') = ?"
+                params.append(service)
+            read_filter += f" AND {_READ_FAILURE}" if read_errors else ""
+            filters.append(f"EXISTS (SELECT 1 FROM hub_audit_events AS r WHERE {read_filter})")
         scope = " AND ".join(filters)
         with self._connect() as db:
             if before is not None:
                 cursor = db.execute(
-                    f"SELECT created_at, event_id FROM hub_audit_events WHERE {scope} AND resource_id = ? "
+                    f"SELECT q.created_at, q.event_id FROM hub_audit_events AS q WHERE {scope} AND q.resource_id = ? "
                     "ORDER BY created_at DESC, event_id DESC LIMIT 1",
                     (*params, before),
                 ).fetchone()
@@ -205,12 +229,67 @@ class HubOperationsStore:
                 scope += " AND (created_at, event_id) < (?, ?)"
                 params.extend((cursor["created_at"], cursor["event_id"]))
             rows = db.execute(
-                f"SELECT resource_id, created_at, detail_json FROM hub_audit_events WHERE {scope} "
-                "ORDER BY created_at DESC, event_id DESC LIMIT ?",
+                f"""
+                SELECT q.resource_id, q.created_at, q.detail_json,
+                  (SELECT COUNT(*) FROM hub_audit_events AS r WHERE {_READ_MATCH} AND {_READ_FAILURE}) AS failed_reads
+                FROM hub_audit_events AS q WHERE {scope}
+                ORDER BY q.created_at DESC, q.event_id DESC LIMIT ?
+                """,
                 (*params, limit + 1),
             ).fetchall()
-        items = [self._enterprise_query_summary(row) for row in rows[:limit]]
+        items = [
+            {**self._enterprise_query_summary(row), "failed_reads": row["failed_reads"]}
+            for row in rows[:limit]
+        ]
         return {"items": items, "next_before": items[-1]["query_id"] if len(rows) > limit else None}
+
+    def enterprise_traffic(self, days: int, observed: datetime) -> dict:
+        """Summarize UTC audit activity without exposing actors or identifiers."""
+        first = observed.date() - timedelta(days=days - 1)
+        daily = {
+            (first + timedelta(days=offset)).isoformat(): {"total": 0, "failed": 0}
+            for offset in range(days)
+        }
+        sources = {name: {"total": 0, "failed": 0} for name in ("assistant", *CONSOLE_QUERY_SOURCES, "other")}
+        services = {name: {"total": 0, "failed": 0} for name in ("knowledge", "jira", "oa")}
+        with self._connect() as db:
+            rows = db.execute(
+                f"""
+                SELECT substr(q.created_at, 1, 10) AS day, q.action,
+                    CASE WHEN q.action = 'enterprise.query' THEN {_QUERY_SOURCE}
+                         ELSE json_extract(q.detail_json, '$.service') END AS label,
+                    COUNT(*) AS total,
+                    SUM(CASE WHEN json_type(q.detail_json, '$.status') = 'integer'
+                          AND {_QUERY_STATUS} BETWEEN 400 AND 599 THEN 1 ELSE 0 END) AS failed
+                FROM hub_audit_events AS q
+                WHERE q.created_at >= ? AND q.created_at <= ? AND q.resource_type = 'enterprise_query'
+                  AND q.action IN ('enterprise.query', 'enterprise.read')
+                  AND length(q.resource_id) = 32 AND q.resource_id NOT GLOB '*[^0-9a-f]*'
+                GROUP BY day, q.action, label
+                """,
+                (first.isoformat(), observed.isoformat()),
+            ).fetchall()
+        for row in rows:
+            label = row["label"]
+            if row["action"] == "enterprise.query":
+                source = "assistant" if label is None else label
+                groups = (daily[row["day"]], sources.get(source, sources["other"]))
+            elif label in services:
+                groups = (services[label],)
+            else:
+                continue
+            for group in groups:
+                group["total"] += row["total"]
+                group["failed"] += row["failed"]
+        return {
+            "since": first.isoformat(),
+            "until": observed.date().isoformat(),
+            "observed_at": observed.isoformat(),
+            "queries": {key: sum(item[key] for item in daily.values()) for key in ("total", "failed")},
+            "sources": sources,
+            "services": services,
+            "days": [{"date": day, **counts} for day, counts in daily.items()],
+        }
 
     def enterprise_query_diagnostics(self, query_id: str) -> dict | None:
         """Return safe timing and phase data for the administrator lookup."""
@@ -307,7 +386,7 @@ class HubOperationsStore:
                 if type(status) is int and 100 <= status <= 599
                 else None
             ),
-            **({"source": "knowledge_console"} if detail.get("source") == "knowledge_console" else {}),
+            **({"source": detail["source"]} if detail.get("source") in CONSOLE_QUERY_SOURCES else {}),
         }
 
     @staticmethod

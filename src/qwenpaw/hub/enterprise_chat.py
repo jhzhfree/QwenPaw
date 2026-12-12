@@ -24,7 +24,7 @@ from ..enterprise_chat import (
 from .ad_auth import DirectoryUnavailable
 from .auth import HubAuthService, HubDatabaseBusyError, HubSession
 from .enterprise import EnterpriseAccess, JiraQuery, KnowledgeQuery, OrderId
-from .enterprise_operations import audit_enterprise_query
+from .query_telemetry import audit_enterprise_query
 from .model_service.catalog import ModelCatalog
 from .models import RuntimeRecord
 from .operations import HubOperationsStore

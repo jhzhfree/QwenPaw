@@ -8,6 +8,7 @@ import logging
 import time
 from contextlib import aclosing, asynccontextmanager
 from pathlib import Path
+from datetime import datetime, timezone
 from typing import Any, AsyncIterator
 from urllib.parse import quote, unquote
 from uuid import uuid4
@@ -88,10 +89,10 @@ from .credentials import TenantCredentialVault
 from .enterprise import EnterpriseAccess, enterprise_router
 from .enterprise_chat import enterprise_chat_router, issue_enterprise_turn
 from .enterprise_operations import (
-    audit_enterprise_query,
     check_enterprise,
     employee_enterprise_router,
 )
+from .query_telemetry import audit_enterprise_query
 from .provisioner import (
     RuntimeModelNetwork,
     RuntimeProvisionerUnavailableError,
@@ -407,7 +408,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
     if enterprise is not None:
         app.include_router(
             enterprise_router(
-                enterprise, hub_auth, require_session, credential_vault,
+                enterprise, hub_auth, require_session, credential_vault, operations,
             )
         )
     app.include_router(employee_enterprise_router(enterprise, operations, require_session))
@@ -1614,6 +1615,15 @@ def create_hub_app(  # pylint: disable=too-many-statements
         return _page_payload(events, page, page_size, total)
 
     enterprise_check_lock = asyncio.Lock()
+
+    @app.get("/api/hub/admin/enterprise/traffic")
+    async def enterprise_traffic(
+        response: Response,
+        days: int = Query(default=7, ge=1, le=30),
+        _: HubUser = Depends(require_admin),
+    ) -> dict:
+        response.headers["Cache-Control"] = "private, no-store"
+        return await run_in_threadpool(operations.enterprise_traffic, days, datetime.now(timezone.utc))
 
     @app.get("/api/hub/admin/enterprise/queries/{query_id}")
     async def enterprise_query_diagnostics(
