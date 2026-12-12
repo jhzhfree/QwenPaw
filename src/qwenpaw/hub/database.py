@@ -529,6 +529,16 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_support_followup_pending
 CREATE UNIQUE INDEX IF NOT EXISTS idx_support_followup_reply
     ON hub_support_followups(case_id, reply_revision) WHERE reply_revision IS NOT NULL;
 
+CREATE TABLE IF NOT EXISTS hub_support_reminders (
+    case_id TEXT NOT NULL,
+    request_revision INTEGER NOT NULL,
+    sent_count INTEGER NOT NULL CHECK(sent_count BETWEEN 1 AND 3),
+    last_sent_at TEXT NOT NULL,
+    PRIMARY KEY (case_id, request_revision),
+    FOREIGN KEY (case_id, request_revision)
+        REFERENCES hub_support_followups(case_id, request_revision) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS hub_support_notifications (
     notification_id INTEGER PRIMARY KEY AUTOINCREMENT,
     recipient_user_id TEXT NOT NULL REFERENCES hub_users(user_id) ON DELETE CASCADE,

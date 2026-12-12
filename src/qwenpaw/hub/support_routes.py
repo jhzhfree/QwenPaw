@@ -20,6 +20,7 @@ from .support_cases import (
     CaseState,
     EmployeeCaseUpdate,
     NewSupportCase,
+    ReminderBatch,
     SupportCaseStore,
 )
 from .support_inbox import AcknowledgeNotices, Number, SupportInbox
@@ -60,6 +61,17 @@ class CaseFilters(BaseModel):
 
 class AdminCaseFilters(CaseFilters):
     assignment: CaseAssignment | None = None
+    reminder_ready: bool | None = None
+
+    @model_validator(mode="after")
+    def validate_reminder_filters(self) -> AdminCaseFilters:
+        if self.reminder_ready and (
+            self.needs_reply is False or self.assignment == "unassigned"
+        ):
+            raise ValueError(
+                "Reminder readiness requires an assigned, pending follow-up"
+            )
+        return self
 
 
 def support_case_router(
@@ -148,6 +160,13 @@ def support_case_router(
         user: HubUser = Depends(require_admin),
     ) -> dict:
         return cases.list(user.user_id, admin=True, **filters.parameters())
+
+    @router.post(admin_path + "/reminders")
+    def administrator_send_reminders(
+        body: ReminderBatch,
+        user: HubUser = Depends(require_admin),
+    ) -> dict:
+        return cases.send_reminders(user.user_id, body)
 
     @router.get(admin_path + "/summary")
     def administrator_summary(

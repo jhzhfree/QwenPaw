@@ -29,11 +29,25 @@ CaseOrder = Literal["newest", "oldest_reply"]
 FollowupPrompt = Literal["confirm_restored", "retry_query", "check_access"]
 FollowupAnswer = Literal["confirmed", "still_affected", "unable_to_check"]
 _CASE_LIMIT = 20
+_REMINDER_LIMIT = 3
+_REMINDER_INTERVAL = timedelta(hours=24)
 
-_CASE_SELECT = """
+_REMINDER_AVAILABLE = """
+    c.state = 'assigned' AND pending.request_revision IS NOT NULL
+    AND assignee.user_id IS NOT NULL AND owner.disabled = 0 AND owner.deleted_at IS NULL
+    AND owner.user_id != assignee.user_id
+"""
+_REMINDER_READY = f"""
+    ({_REMINDER_AVAILABLE}) AND coalesce(reminder.sent_count, 0) < {_REMINDER_LIMIT}
+    AND coalesce(reminder.last_sent_at, pending.requested_at) <= ?
+"""
+
+_CASE_SELECT = f"""
     SELECT c.*, owner.username AS owner_username, assignee.username AS assignee_username,
            pending.request_revision IS NOT NULL AS needs_reply,
-           pending.requested_at AS reply_requested_at
+           pending.requested_at AS reply_requested_at, pending.request_revision,
+           coalesce(reminder.sent_count, 0) AS reminder_count, reminder.last_sent_at,
+           ({_REMINDER_AVAILABLE}) AS reminder_available
     FROM hub_support_cases AS c
     JOIN hub_users AS owner ON owner.user_id = c.owner_user_id
     LEFT JOIN hub_users AS assignee
@@ -41,6 +55,8 @@ _CASE_SELECT = """
          AND assignee.deleted_at IS NULL
     LEFT JOIN hub_support_followups AS pending
       ON pending.case_id = c.case_id AND pending.reply_revision IS NULL AND pending.closed_revision IS NULL
+    LEFT JOIN hub_support_reminders AS reminder
+      ON reminder.case_id = pending.case_id AND reminder.request_revision = pending.request_revision
 """
 _ACTIVE_ADMIN = "role = 'admin' AND disabled = 0 AND deleted_at IS NULL"
 
@@ -102,6 +118,47 @@ class AdminCaseUpdate(BaseModel):
         return self
 
 
+class ReminderItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    case_id: UUID4
+    revision: int = Field(ge=1, strict=True)
+
+
+class ReminderBatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[ReminderItem] = Field(min_length=1, max_length=10)
+
+    @model_validator(mode="after")
+    def distinct_cases(self) -> ReminderBatch:
+        if len({item.case_id for item in self.items}) != len(self.items):
+            raise ValueError("Each case must appear once per reminder batch")
+        return self
+
+
+def _reminder_status(row, observed: datetime) -> dict:
+    count, last = row["reminder_count"], row["last_sent_at"]
+    next_at = None
+    if not row["reminder_available"]:
+        status = "unavailable"
+    elif count >= _REMINDER_LIMIT:
+        status = "limit"
+    else:
+        ready_at = (
+            datetime.fromisoformat(last or row["reply_requested_at"])
+            + _REMINDER_INTERVAL
+        )
+        status = "ready" if ready_at <= observed else "waiting"
+        next_at = ready_at.isoformat()
+    return {
+        "status": status,
+        "sent": count,
+        "last_sent_at": last,
+        "next_at": next_at,
+    }
+
+
 def _not_found() -> HTTPException:
     return HTTPException(404, "Support case unavailable")
 
@@ -117,7 +174,12 @@ class SupportCaseStore:
         ).fetchone()
 
     @staticmethod
-    def _project(row, *, admin_id: str | None = None) -> dict:
+    def _project(
+        row,
+        *,
+        admin_id: str | None = None,
+        observed: datetime | None = None,
+    ) -> dict:
         result = {
             name: row[name]
             for name in (
@@ -141,6 +203,10 @@ class SupportCaseStore:
                 row["assignee_username"] is not None
                 and row["assignee_user_id"] == admin_id
             )
+            if row["needs_reply"]:
+                result["reminder"] = _reminder_status(
+                    row, observed or datetime.fromisoformat(utc_now())
+                )
         return result
 
     @staticmethod
@@ -257,8 +323,10 @@ class SupportCaseStore:
         needs_reply: bool | None = None,
         order: CaseOrder = "newest",
         min_reply_hours: int | None = None,
+        reminder_ready: bool | None = None,
     ) -> dict:
         clauses, params = [], []
+        observed = datetime.fromisoformat(utc_now())
         if not admin:
             clauses.append("c.owner_user_id = ?")
             params.append(actor)
@@ -271,10 +339,11 @@ class SupportCaseStore:
             clauses.append("pending.requested_at IS NOT NULL")
         if min_reply_hours is not None:
             clauses.append("pending.requested_at <= ?")
-            cutoff = datetime.fromisoformat(utc_now()) - timedelta(
-                hours=min_reply_hours
-            )
+            cutoff = observed - timedelta(hours=min_reply_hours)
             params.append(cutoff.isoformat())
+        if admin and reminder_ready:
+            clauses.append(_REMINDER_READY)
+            params.append((observed - _REMINDER_INTERVAL).isoformat())
         for value, clause in (
             (state, "c.state = ?"),
             (service, "c.service = ?"),
@@ -318,7 +387,9 @@ class SupportCaseStore:
                 (*params, limit + 1),
             ).fetchall()
         items = [
-            self._project(row, admin_id=actor if admin else None)
+            self._project(
+                row, admin_id=actor if admin else None, observed=observed
+            )
             for row in rows[:limit]
         ]
         return {
@@ -391,6 +462,61 @@ class SupportCaseStore:
             if row["query_id"]
             else None
         )
+
+    def send_reminders(self, actor: str, batch: ReminderBatch) -> dict:
+        with connect_hub_database(self.database) as db:
+            db.execute("BEGIN IMMEDIATE")
+            if (
+                db.execute(
+                    f"SELECT 1 FROM hub_users WHERE user_id = ? AND {_ACTIVE_ADMIN}",
+                    (actor,),
+                ).fetchone()
+                is None
+            ):
+                raise HTTPException(403, "Administrator permission required")
+            now = utc_now()
+            observed = datetime.fromisoformat(now)
+            cases = []
+            for item in batch.items:
+                case = self._row(db, str(item.case_id))
+                if (
+                    case is None
+                    or case["assignee_user_id"] != actor
+                    or case["revision"] != item.revision
+                    or _reminder_status(case, observed)["status"] != "ready"
+                ):
+                    raise HTTPException(
+                        409,
+                        "One or more cases cannot be reminded. Reload the queue.",
+                    )
+                cases.append(case)
+            for case in cases:
+                key, revision = case["case_id"], case["revision"] + 1
+                db.execute(
+                    "UPDATE hub_support_cases SET revision = ?, updated_at = ? WHERE case_id = ?",
+                    (revision, now, key),
+                )
+                db.execute(
+                    """
+                    INSERT INTO hub_support_reminders(case_id, request_revision, sent_count, last_sent_at)
+                    VALUES (?, ?, 1, ?)
+                    ON CONFLICT(case_id, request_revision) DO UPDATE SET
+                        sent_count = sent_count + 1, last_sent_at = excluded.last_sent_at
+                    """,
+                    (key, case["request_revision"], now),
+                )
+                self._event(
+                    db,
+                    key,
+                    revision,
+                    "remind_followup",
+                    "admin",
+                    actor,
+                    None,
+                    now,
+                )
+                notify(db, case["owner_user_id"], "employee", key, revision)
+        return {"sent": len(cases)}
 
     def update(
         self, actor: str, key: str, body: EmployeeCaseUpdate | AdminCaseUpdate
@@ -636,6 +762,21 @@ class SupportCaseStore:
                     (*period, *cutoffs),
                 ).fetchone()
             )
+            reminders = dict(
+                db.execute(
+                    f"""
+                WITH cohort AS ({_CASE_SELECT} WHERE c.created_at >= ? AND c.created_at <= ?)
+                SELECT (SELECT COUNT(*) FROM cohort JOIN hub_support_case_events USING(case_id)
+                        WHERE action = 'remind_followup') AS sent,
+                    COUNT(CASE WHEN reminder_available AND reminder_count < {_REMINDER_LIMIT}
+                        AND coalesce(last_sent_at, reply_requested_at) <= ? THEN 1 END) AS ready,
+                    COUNT(CASE WHEN reminder_available AND reminder_count >= {_REMINDER_LIMIT}
+                        THEN 1 END) AS at_limit
+                FROM cohort
+                """,
+                    (*period, (observed - _REMINDER_INTERVAL).isoformat()),
+                ).fetchone()
+            )
         reply_backlog = {
             name: workflow.pop(name)
             for name in ("at_least_24h", "at_least_72h")
@@ -660,6 +801,7 @@ class SupportCaseStore:
             "attention": attention,
             "workflow": workflow,
             "reply_backlog": reply_backlog,
+            "reminders": reminders,
             "mean_resolution_minutes": round(
                 elapsed_minutes / by_state["resolved"]
             )
