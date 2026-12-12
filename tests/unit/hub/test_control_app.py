@@ -2715,6 +2715,8 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
                         "asset_id": arguments["asset_id"], "status": "Open", "issue_type": "Task",
                     }
                 )
+            elif key == "list_jira_issues":
+                data = {"asset_id": arguments["asset_id"], "issues": []}
             elif key == "search_jira_issues":
                 if employee != "alice" or arguments["asset_id"] != "OPS":
                     data = {"code": "ASSET_UNAVAILABLE"}
@@ -2971,6 +2973,7 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
             "issue_key": "OPS-41", "summary": "New project results", "status": "Open", "issue_type": "Task",
         }]}
         assert "no-store" in page.headers["Cache-Control"]
+        search_id = page.headers[QUERY_ID_HEADER]
         assert client.post(path + "/jira/search", headers=alice_headers, json={**jira_search, "start_at": 11}).status_code == 502
         assert client.post(path + "/jira/search", headers=alice_headers, json={**jira_search, "project": "FIN"}).status_code == 403
         for invalid in ({"start_at": "10"}, {"start_at": 991}, {"updated_within_days": 1}, {"jql": "irrelevant"}):
@@ -2981,9 +2984,34 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         assert client.post(path + "/jira/query", headers=alice_headers, json={
             "project": "OPS", "issue": "FIN-1",
         }).status_code == 422
+        recent_jira = client.post(path + "/jira/query", headers=alice_headers, json={"project": "OPS"})
+        assert recent_jira.status_code == 200 and recent_jira.json()["issues"] == []
+        failed_read = client.post(path + "/jira/query", headers=alice_headers, json={
+            "project": "OPS", "issue": "OPS-9",
+        })
+        assert failed_read.status_code == 200 and failed_read.json()["code"] == "ASSET_UNAVAILABLE"
+        jira_id = failed_read.headers[QUERY_ID_HEADER]
+        invalid = client.post(path + "/jira/query", headers=alice_headers, json={"project": "OPS", "issue": "FIN-1"})
+        invalid_id = invalid.headers[QUERY_ID_HEADER]
+        receipts = path + "/me/queries/"
+        assert client.get(receipts + invalid_id, headers=alice_headers).json()["reads"] == []
+        assert client.get(receipts + jira_id + "/download", headers=alice_headers).json()["reads"] == [{"service": "jira", "status": 403}]
+        assert client.get(receipts + jira_id, headers=bob_headers).status_code == 404
+        assert client.get(receipts + search_id, headers=alice_headers).json()["source"] == "jira_console"
+        history_query = {"source": "jira_console", "service": "jira", "outcome": "success", "read_errors": True}
+        matching = client.get(history, headers=alice_headers, params=history_query).json()["items"]
+        assert [(item["query_id"], item["status"], item["failed_reads"]) for item in matching] == [(jira_id, 200, 1)]
+        bad_scope = {**history_query, "before": jira_id, "service": "oa"}
+        assert client.get(history, headers=alice_headers, params=bad_scope).status_code == 404
+        assert client.get(history, headers=bob_headers, params={**history_query, "before": jira_id}).status_code == 404
 
         order = path + "/oa/work-orders/OA-1"
-        assert client.get(order, headers=alice_headers).json()["version"] == 1
+        order_response = client.get(order, headers=alice_headers)
+        assert order_response.json()["version"] == 1
+        oa_id = order_response.headers[QUERY_ID_HEADER]
+        oa_receipt = client.get(receipts + oa_id, headers=alice_headers).json()
+        assert oa_receipt["source"] == "oa_console" and oa_receipt["reads"] == [{"service": "oa", "status": 200}]
+        assert "OA-1" not in json.dumps(oa_receipt)
         data = {"action": "COMPLETE", "expected_version": 1, "comment": "Reviewed",
                 "request_key": str(uuid.uuid4())}
         assert client.post(order + "/decisions", headers=alice_headers, json=data).json()["code"] == "WRITE_APPROVAL_REQUIRED"
@@ -3090,6 +3118,19 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         reader_probe.assert_called_once_with()
         assert secret not in report.text and "KB_ADMIN" not in report.text
         assert len(order_payloads) == 2
+        traffic_path = "/api/hub/admin/enterprise/traffic"
+        assert client.get(traffic_path).status_code == 401
+        assert client.get(traffic_path, headers=bob_headers).status_code == 403
+        assert client.get(traffic_path, headers=admin, params={"days": 31}).status_code == 422
+        traffic = client.get(traffic_path, headers=admin, params={"days": 7})
+        assert traffic.status_code == 200 and "no-store" in traffic.headers["Cache-Control"]
+        aggregates = traffic.json()
+        assert len(aggregates["days"]) == 7 and aggregates["days"][-1]["date"] == date
+        assert aggregates["sources"]["oa_console"]["total"] == 1
+        assert aggregates["sources"]["jira_console"]["failed"] >= 1
+        assert aggregates["services"]["jira"]["failed"] > aggregates["sources"]["jira_console"]["failed"]
+        for value in ("actor_username", "query_id", "OPS-9", "OA-1", "alice@example.test", secret):
+            assert value not in traffic.text
 
         audit = client.get("/api/hub/admin/audit", headers=admin, params={"q": query_id})
         assert audit.status_code == 200
@@ -3121,6 +3162,9 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
             ("jira", 200), ("jira", 403), ("knowledge", 200), ("oa", 200),
         ]
         assert all(read["duration_ms"] >= 0 for read in diagnostic["reads"])
+        direct = client.get(diagnostic_path + jira_id, headers=admin).json()
+        assert direct["source"] == "jira_console" and direct["status"] == 200
+        assert direct["reads"][0]["status"] == 403 and direct["duration_ms"] >= 0
         for marker in ("confidential-query-marker", "OPS-9", "alice Jira issue", secret):
             assert marker not in report.text
         for response, phase in ((timeout, "forward"), (rechecked, "session_recheck")):

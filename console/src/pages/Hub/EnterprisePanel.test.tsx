@@ -216,25 +216,31 @@ it("lets an employee check access and reopen a redacted query receipt", async ()
   });
   await waitFor(() => expect(source).toBeEnabled());
   fireEvent.mouseDown(source);
-  fireEvent.click(await screen.findByText("hub.enterprise.knowledgeConsole"));
+  fireEvent.click(
+    await screen.findByText("hub.enterprise.querySources.knowledge_console"),
+  );
   fireEvent.change(screen.getByLabelText("hub.enterprise.historyDate.since"), {
     target: { value: "2026-12-10" },
   });
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: "hub.enterprise.onlyReadErrors" }),
+  );
   vi.mocked(hubApi.enterpriseQueryHistory)
     .mockResolvedValueOnce({
-      items: [previous],
+      items: [{ ...previous, failed_reads: 1 }],
       next_before: previous.query_id,
     })
     .mockResolvedValueOnce({ items: [], next_before: null });
   fireEvent.click(
     screen.getByRole("button", { name: /hub\.enterprise\.loadMyQueries$/ }),
   );
+  await screen.findByText("hub.enterprise.failedReads");
   fireEvent.click(
     await screen.findByRole("button", { name: "hub.enterprise.historyMore" }),
   );
   await waitFor(() =>
     expect(hubApi.enterpriseQueryHistory).toHaveBeenLastCalledWith(
-      { source: "knowledge_console", since: "2026-12-10" },
+      { source: "knowledge_console", since: "2026-12-10", read_errors: true },
       previous.query_id,
     ),
   );
@@ -1088,7 +1094,10 @@ it("keeps the project and update window when moving between Jira result pages", 
   const second = { ...first, issue_key: "OPS-42", summary: "Inspect delivery" };
   vi.mocked(hubApi.enterpriseJiraQuery)
     .mockClear()
-    .mockResolvedValueOnce({ ...second, asset_id: "OTHER" })
+    .mockImplementationOnce(async (_project, _issue, onReceipt) => {
+      onReceipt?.("f9c269cc42fc4b6a880088ddabdc1143");
+      return { ...second, asset_id: "OTHER" };
+    })
     .mockResolvedValueOnce({
       ...second,
       asset_id: "OPS",
@@ -1144,11 +1153,16 @@ it("keeps the project and update window when moving between Jira result pages", 
   });
   fireEvent.click(details);
   await screen.findByText("hub.enterprise.jiraIssueUnavailable");
+  expect(screen.getByText(/f9c269cc42fc4b6a880088ddabdc1143/)).toBeVisible();
   expect(screen.getByText("OPS-42 Inspect delivery")).toBeVisible();
   await waitFor(() => expect(details).toBeEnabled());
   fireEvent.click(details);
   await screen.findByText("OPS-42 Authorized fresh detail");
-  expect(hubApi.enterpriseJiraQuery).toHaveBeenLastCalledWith("OPS", "OPS-42");
+  expect(hubApi.enterpriseJiraQuery).toHaveBeenLastCalledWith(
+    "OPS",
+    "OPS-42",
+    expect.any(Function),
+  );
   fireEvent.click(screen.getByRole("button", { name: "common.close" }));
   expect(screen.queryByText("OPS-42 Authorized fresh detail")).toBeNull();
   expect(screen.getByText("OPS-42 Inspect delivery")).toBeVisible();
@@ -1156,9 +1170,27 @@ it("keeps the project and update window when moving between Jira result pages", 
     screen.getByRole("button", { name: "hub.enterprise.jiraPreviousPage" }),
   );
   await screen.findByText("OPS-41 Inspect equipment");
-  expect(hubApi.enterpriseJiraSearch).toHaveBeenNthCalledWith(1, "OPS", 0, 30);
-  expect(hubApi.enterpriseJiraSearch).toHaveBeenNthCalledWith(2, "OPS", 1, 30);
-  expect(hubApi.enterpriseJiraSearch).toHaveBeenNthCalledWith(3, "OPS", 0, 30);
+  expect(hubApi.enterpriseJiraSearch).toHaveBeenNthCalledWith(
+    1,
+    "OPS",
+    0,
+    30,
+    expect.any(Function),
+  );
+  expect(hubApi.enterpriseJiraSearch).toHaveBeenNthCalledWith(
+    2,
+    "OPS",
+    1,
+    30,
+    expect.any(Function),
+  );
+  expect(hubApi.enterpriseJiraSearch).toHaveBeenNthCalledWith(
+    3,
+    "OPS",
+    0,
+    30,
+    expect.any(Function),
+  );
 }, 20000);
 
 it("keeps Jira project search available without a separate detail grant", async () => {
