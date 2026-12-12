@@ -2260,7 +2260,7 @@ function WorkOrders({
           <Input
             id="enterprise-order"
             value={orderId}
-            disabled={Boolean(retryOf) || preparing}
+            disabled={Boolean(retryOf) || preparing || busy}
             onChange={(event) => {
               setOrderId(event.target.value);
               setResult(undefined);
