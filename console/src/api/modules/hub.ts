@@ -378,10 +378,11 @@ export type HubSupportAction =
   | "handoff"
   | "request_followup"
   | "answer_followup"
-  | "cancel_followup";
+  | "cancel_followup"
+  | "remind_followup";
 
 export interface HubSupportTransition {
-  action: HubSupportAction;
+  action: Exclude<HubSupportAction, "remind_followup">;
   resolution?: HubSupportResolution;
   assignee_id?: string;
   prompt?: HubSupportPrompt;
@@ -403,6 +404,12 @@ export interface HubSupportCase {
   assigned_to_me?: boolean;
   needs_reply?: boolean;
   reply_requested_at?: string | null;
+  reminder?: {
+    status: "ready" | "waiting" | "limit" | "unavailable";
+    sent: number;
+    last_sent_at: string | null;
+    next_at: string | null;
+  };
 }
 
 export interface HubSupportCaseDetail extends HubSupportCase {
@@ -434,6 +441,7 @@ export interface HubSupportFilters {
   needs_reply?: boolean;
   order?: "newest" | "oldest_reply";
   min_reply_hours?: number;
+  reminder_ready?: boolean;
 }
 
 export interface HubSupportNotice {
@@ -476,6 +484,7 @@ export interface HubSupportSummary {
     at_least_24h: number;
     at_least_72h: number;
   };
+  reminders?: { sent: number; ready: number; at_limit: number };
   days: { date: string; total: number }[];
 }
 
@@ -841,6 +850,13 @@ export const hubApi = {
         q: query,
       })}`,
     ),
+  sendSupportReminders: (
+    items: Pick<HubSupportCase, "case_id" | "revision">[],
+  ) =>
+    request<{ sent: number }>(`${supportCasesPath(true)}/reminders`, {
+      method: "POST",
+      body: JSON.stringify({ items }),
+    }),
   supportInbox: (admin: boolean, unreadOnly: boolean, before?: number) => {
     const params = new URLSearchParams({ unread_only: String(unreadOnly) });
     if (before !== undefined) params.set("before", String(before));

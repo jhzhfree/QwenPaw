@@ -78,6 +78,8 @@ export default function EnterpriseSupportCases({
   const [receipt, setReceipt] = useState<HubEnterpriseQueryReceipt>();
   const [resolution, setResolution] = useState<HubSupportResolution>();
   const [caseIdInput, setCaseIdInput] = useState("");
+  const [reminderSelection, setReminderSelection] = useState<string[]>([]);
+  const [remindersSent, setRemindersSent] = useState<number>();
   const lookup = caseIdInput.trim().toLowerCase();
   const validCaseId =
     /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
@@ -89,7 +91,18 @@ export default function EnterpriseSupportCases({
     filters.since && filters.until && filters.since > filters.until,
   );
   const replyRequired =
-    filters.min_reply_hours !== undefined || filters.order === "oldest_reply";
+    filters.min_reply_hours !== undefined ||
+    filters.order === "oldest_reply" ||
+    filters.reminder_ready;
+  const selectedCases =
+    applied === filters
+      ? page?.items.filter(
+          (item) =>
+            item.assigned_to_me &&
+            item.reminder?.status === "ready" &&
+            reminderSelection.includes(item.case_id),
+        ) ?? []
+      : [];
 
   useEffect(() => {
     if (suggestedReceipt) {
@@ -126,6 +139,8 @@ export default function EnterpriseSupportCases({
 
   function loadCases(before?: string) {
     void run(async () => {
+      setReminderSelection([]);
+      setRemindersSent(undefined);
       setPage(undefined);
       const next = await hubApi.supportCases(admin, filters, before);
       setPage(next);
@@ -168,10 +183,30 @@ export default function EnterpriseSupportCases({
         revision: detail.revision,
         resolution: action === "resolve" ? resolution : undefined,
       });
+      setReminderSelection([]);
       setReceipt(undefined);
       setResolution(undefined);
       setDetail(await hubApi.supportCase(admin, id));
       setPage(await hubApi.supportCases(admin, filters));
+      setApplied(filters);
+    });
+  }
+
+  function sendReminders(items: HubSupportCase[]) {
+    if (!admin || busy || !items.length) return;
+    void run(async () => {
+      setRemindersSent(undefined);
+      const result = await hubApi.sendSupportReminders(
+        items.map(({ case_id, revision }) => ({ case_id, revision })),
+      );
+      setReminderSelection([]);
+      setRemindersSent(result.sent);
+      setPage(undefined);
+      if (detail && items.some((item) => item.case_id === detail.case_id)) {
+        setDetail(undefined);
+        setDetail(await hubApi.supportCase(true, detail.case_id));
+      }
+      setPage(await hubApi.supportCases(true, filters));
       setApplied(filters);
     });
   }
@@ -263,7 +298,12 @@ export default function EnterpriseSupportCases({
               allowClear
               disabled={busy}
               onChange={(value) =>
-                setFilters({ ...filters, assignment: value })
+                setFilters({
+                  ...filters,
+                  assignment: value,
+                  reminder_ready:
+                    value === "unassigned" ? undefined : filters.reminder_ready,
+                })
               }
             />
           )}
@@ -295,6 +335,20 @@ export default function EnterpriseSupportCases({
           >
             {t("hub.support.followup.filter")}
           </Checkbox>
+          {admin && (
+            <Checkbox
+              checked={filters.reminder_ready === true}
+              disabled={busy || filters.assignment === "unassigned"}
+              onChange={(event) =>
+                setFilters({
+                  ...filters,
+                  reminder_ready: event.target.checked || undefined,
+                })
+              }
+            >
+              {t("hub.support.reminder.filter")}
+            </Checkbox>
+          )}
           <Select<number>
             allowClear
             aria-label={t("hub.support.queue.waitLabel")}
@@ -355,6 +409,21 @@ export default function EnterpriseSupportCases({
           />
         )}
         {error && <Alert type="error" message={error} />}
+        {remindersSent !== undefined && (
+          <Alert
+            type="success"
+            message={t("hub.support.reminder.delivered", {
+              count: remindersSent,
+            })}
+          />
+        )}
+        {admin && selectedCases.length > 0 && (
+          <Button disabled={busy} onClick={() => sendReminders(selectedCases)}>
+            {t("hub.support.reminder.sendSelected", {
+              count: selectedCases.length,
+            })}
+          </Button>
+        )}
         {page && (
           <List
             rowKey="case_id"
@@ -374,6 +443,31 @@ export default function EnterpriseSupportCases({
                 ]}
               >
                 <Space wrap>
+                  {admin &&
+                    applied === filters &&
+                    item.assigned_to_me &&
+                    item.reminder?.status === "ready" && (
+                      <Checkbox
+                        aria-label={t("hub.support.reminder.selectCase", {
+                          id: item.case_id,
+                        })}
+                        checked={reminderSelection.includes(item.case_id)}
+                        disabled={
+                          busy ||
+                          (reminderSelection.length >= 10 &&
+                            !reminderSelection.includes(item.case_id))
+                        }
+                        onChange={(event) =>
+                          setReminderSelection(
+                            event.target.checked
+                              ? [...reminderSelection, item.case_id]
+                              : reminderSelection.filter(
+                                  (key) => key !== item.case_id,
+                                ),
+                          )
+                        }
+                      />
+                    )}
                   {stateTag(item.state)}{" "}
                   {item.needs_reply && (
                     <Tag>{t("hub.support.followup.status.pending")}</Tag>
@@ -383,6 +477,9 @@ export default function EnterpriseSupportCases({
                       {t("hub.support.queue.waitSince")}{" "}
                       {displayTime(item.reply_requested_at)}
                     </Typography.Text>
+                  )}
+                  {admin && item.reminder?.status === "ready" && (
+                    <Tag>{t("hub.support.reminder.status.ready")}</Tag>
                   )}
                   {t(`hub.support.service.${item.service}`)}
                   {t(`hub.support.reason.${item.reason}`)}{" "}
@@ -539,6 +636,40 @@ export default function EnterpriseSupportCases({
                     </>
                   )}
               </Space>
+              {admin && detail.reminder && (
+                <Space wrap>
+                  <Tag>
+                    {t("hub.support.reminder.status." + detail.reminder.status)}
+                  </Tag>
+                  <Typography.Text>
+                    {t("hub.support.reminder.roundCount", {
+                      count: detail.reminder.sent,
+                    })}
+                  </Typography.Text>
+                  {detail.reminder.last_sent_at && (
+                    <Typography.Text>
+                      {t("hub.support.reminder.lastSent")}{" "}
+                      {displayTime(detail.reminder.last_sent_at)}
+                    </Typography.Text>
+                  )}
+                  {detail.reminder.status === "waiting" &&
+                    detail.reminder.next_at && (
+                      <Typography.Text>
+                        {t("hub.support.reminder.nextAt")}{" "}
+                        {displayTime(detail.reminder.next_at)}
+                      </Typography.Text>
+                    )}
+                  {detail.assigned_to_me &&
+                    detail.reminder.status === "ready" && (
+                      <Button
+                        disabled={busy}
+                        onClick={() => sendReminders([detail])}
+                      >
+                        {t("hub.support.reminder.sendOne")}
+                      </Button>
+                    )}
+                </Space>
+              )}
               <EnterpriseSupportWorkflow
                 key={`${detail.case_id}:${detail.revision}`}
                 admin={admin}
@@ -808,6 +939,18 @@ export function EnterpriseSupportSummary() {
                   {t("hub.support.queue.waitHours", { hours: 72 })} ·{" "}
                   {report.reply_backlog.at_least_72h}
                 </Tag>
+              </Space>
+            )}
+            {report.reminders && (
+              <Space wrap>
+                <Typography.Text strong>
+                  {t("hub.support.reminder.reportLabel")}
+                </Typography.Text>
+                {Object.entries(report.reminders).map(([key, count]) => (
+                  <Tag key={key}>
+                    {t("hub.support.reminder.report." + key)} · {count}
+                  </Tag>
+                ))}
               </Space>
             )}
             <details>

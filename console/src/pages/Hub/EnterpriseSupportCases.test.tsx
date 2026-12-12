@@ -22,6 +22,7 @@ vi.mock("../../api/modules/hub", () => ({
     supportInbox: vi.fn(),
     acknowledgeSupportNotices: vi.fn(),
     supportAssignees: vi.fn(),
+    sendSupportReminders: vi.fn(),
   },
 }));
 
@@ -88,6 +89,106 @@ it("filters cases by minimum reply wait and sends the selected queue order", asy
     { order: "oldest_reply", min_reply_hours: 24 },
     "3c311111-2222-4333-8444-555555555554",
   );
+});
+
+it("sends reminders only for selected ready cases that I handle", async () => {
+  const ready = {
+    ...openCase,
+    state: "assigned" as const,
+    assigned_to_me: true,
+    needs_reply: true,
+    reminder: {
+      status: "ready" as const,
+      sent: 0,
+      last_sent_at: null,
+      next_at: time,
+    },
+  };
+  const other = {
+    ...ready,
+    case_id: "3c311111-2222-4333-8444-555555555554",
+    assigned_to_me: false,
+  };
+  const waiting = {
+    ...ready,
+    case_id: "3c311111-2222-4333-8444-555555555553",
+    reminder: { ...ready.reminder, status: "waiting" as const },
+  };
+  vi.mocked(hubApi.supportCases)
+    .mockResolvedValueOnce({
+      items: [ready, other, waiting],
+      next_before: null,
+    })
+    .mockResolvedValueOnce({ items: [], next_before: null });
+  vi.mocked(hubApi.sendSupportReminders).mockResolvedValue({ sent: 1 });
+  render(<EnterpriseSupportCases admin />);
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: "hub.support.reminder.filter" }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "hub.support.load" }));
+  fireEvent.click(
+    await screen.findByRole("checkbox", {
+      name: "hub.support.reminder.selectCase",
+    }),
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.support.reminder.sendSelected" }),
+  );
+  await screen.findByText("hub.support.reminder.delivered");
+  expect(hubApi.sendSupportReminders).toHaveBeenCalledWith([
+    { case_id: caseId, revision: ready.revision },
+  ]);
+  expect(hubApi.supportCases).toHaveBeenLastCalledWith(true, {
+    reminder_ready: true,
+  });
+});
+
+it("refreshes reminder timing and hides the detail action during cooldown", async () => {
+  const ready: HubSupportCaseDetail = {
+    ...openCase,
+    state: "assigned",
+    assigned_to_me: true,
+    revision: 3,
+    needs_reply: true,
+    reminder: { status: "ready", sent: 0, last_sent_at: null, next_at: time },
+  };
+  const updated: HubSupportCaseDetail = {
+    ...ready,
+    revision: 4,
+    reminder: {
+      status: "waiting",
+      sent: 1,
+      last_sent_at: time,
+      next_at: "2026-12-13T12:00:00Z",
+    },
+  };
+  vi.mocked(hubApi.supportCase)
+    .mockResolvedValueOnce(ready)
+    .mockResolvedValue(updated);
+  vi.mocked(hubApi.supportCases).mockResolvedValue({
+    items: [updated],
+    next_before: null,
+  });
+  vi.mocked(hubApi.sendSupportReminders).mockResolvedValue({ sent: 1 });
+  render(<EnterpriseSupportCases admin />);
+  fireEvent.change(
+    screen.getByRole("textbox", { name: "hub.support.caseId" }),
+    { target: { value: caseId } },
+  );
+  fireEvent.click(screen.getByRole("button", { name: "hub.support.findCase" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "hub.support.reminder.sendOne" }),
+  );
+  await screen.findByText("hub.support.reminder.status.waiting");
+  expect(
+    screen.queryByRole("button", { name: "hub.support.reminder.sendOne" }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.getByText(/hub\.support\.reminder\.nextAt/),
+  ).toBeInTheDocument();
+  expect(hubApi.sendSupportReminders).toHaveBeenCalledWith([
+    { case_id: caseId, revision: 3 },
+  ]);
 });
 
 beforeEach(() => {

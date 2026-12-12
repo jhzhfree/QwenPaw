@@ -4837,7 +4837,8 @@
         "handoff": "交接工单",
         "request_followup": "发起追问",
         "answer_followup": "提交回复",
-        "cancel_followup": "取消追问"
+        "cancel_followup": "取消追问",
+        "remind_followup": "发送追问提醒"
       },
       "actor": {
         "employee": "员工",
@@ -4885,6 +4886,28 @@
         "waitSince": "开始等待回复于",
         "backlog": "待回复积压",
         "next": "下一页工单"
+      },
+      "reminder": {
+        "filter": "仅显示可提醒工单",
+        "selectCase": "选择工单 {{id}} 发送提醒",
+        "sendSelected_other": "提醒所选 {{count}} 个工单",
+        "sendOne": "发送提醒",
+        "delivered_other": "已发送 {{count}} 条提醒",
+        "roundCount": "本轮已提醒 {{count}} 次，最多 3 次",
+        "lastSent": "上次提醒",
+        "nextAt": "下次可提醒时间",
+        "status": {
+          "ready": "可发送提醒",
+          "waiting": "尚未到提醒时间",
+          "limit": "已达到提醒上限",
+          "unavailable": "当前不可提醒"
+        },
+        "reportLabel": "追问提醒",
+        "report": {
+          "sent": "已发送提醒",
+          "ready": "可提醒工单",
+          "at_limit": "达到上限的工单"
+        }
       },
       "followup": {
         "title": "员工追问",

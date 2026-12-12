@@ -5161,3 +5161,355 @@ def test_support_pending_reply_queue_ages_and_paginates_within_owner(
             "at_least_24h": 3,
             "at_least_72h": 2,
         }
+
+
+def test_support_reminders_are_scoped_atomic_and_throttled(
+    tmp_path, monkeypatch
+):
+    from qwenpaw.hub import support_cases
+
+    employee = "/api/hub/enterprise/me/support-cases"
+    admin = "/api/hub/admin/enterprise/support-cases"
+    notices = "/api/hub/enterprise/me/support-inbox"
+    reminders = admin + "/reminders"
+    # Advance a synthetic clock without sleeping. The real report time is after all fixtures.
+    started = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(
+        days=4
+    )
+    now = started
+    monkeypatch.setattr(support_cases, "utc_now", lambda: now.isoformat())
+    with _client(tmp_path) as client:
+        first = _headers(_register(client, "reminder-operator"))
+        owner, alice_token = _create_user(client, "reminder-owner")
+        _, bob_token = _create_user(client, "reminder-other")
+        alice, bob = _headers(alice_token), _headers(bob_token)
+        auth = client.app.state.auth_service
+        other_operator = auth.create_user(
+            username="second-operator",
+            password="fixture-password",
+            role="admin",
+        )
+        _, operator_token = auth.authenticate(
+            "second-operator", "fixture-password"
+        )
+        second = _headers(operator_token)
+        a, b, c = (str(uuid.uuid4()) for _ in range(3))
+
+        def change(base, key, headers, action, revision, **fields):
+            return client.post(
+                f"{base}/{key}/transition",
+                headers=headers,
+                json={"action": action, "revision": revision, **fields},
+            )
+
+        def send(headers, *items):
+            return client.post(
+                reminders,
+                headers=headers,
+                json={
+                    "items": [
+                        {"case_id": key, "revision": rev} for key, rev in items
+                    ]
+                },
+            )
+
+        def case(key, headers=first):
+            return client.get(f"{admin}/{key}", headers=headers).json()
+
+        for key, person, operator in (
+            (a, alice, first),
+            (b, bob, first),
+            (c, bob, second),
+        ):
+            assert (
+                client.post(
+                    employee,
+                    headers=person,
+                    json={
+                        "case_id": key,
+                        "service": "jira",
+                        "reason": "access",
+                    },
+                ).status_code
+                == 201
+            )
+            assert change(admin, key, operator, "claim", 1).status_code == 200
+            assert (
+                change(
+                    admin,
+                    key,
+                    operator,
+                    "request_followup",
+                    2,
+                    prompt="check_access",
+                ).status_code
+                == 200
+            )
+
+        assert send(alice, (a, 3)).status_code == 403
+        assert send(first).status_code == 422
+        assert send(first, (a, 3), (a, 4)).status_code == 422
+        assert (
+            send(
+                first, *((str(uuid.uuid4()), 3) for _ in range(11))
+            ).status_code
+            == 422
+        )
+        assert (
+            client.get(
+                employee, headers=alice, params={"reminder_ready": True}
+            ).status_code
+            == 422
+        )
+        assert (
+            client.get(
+                admin,
+                headers=first,
+                params={"reminder_ready": True, "assignment": "unassigned"},
+            ).status_code
+            == 422
+        )
+        assert case(a)["reminder"] == {
+            "status": "waiting",
+            "sent": 0,
+            "last_sent_at": None,
+            "next_at": (started + timedelta(hours=24)).isoformat(),
+        }
+        now += timedelta(hours=24) - timedelta(seconds=1)
+        assert send(first, (a, 3)).status_code == 409
+        now += timedelta(seconds=1)
+        mine = client.get(
+            admin,
+            headers=first,
+            params={"reminder_ready": True, "assignment": "mine"},
+        ).json()
+        assert {row["case_id"] for row in mine["items"]} == {a, b}
+        assert send(first, (a, 3), (c, 3)).status_code == 409
+        assert case(a)["revision"] == 3
+
+        auth.update_user(owner.user_id, disabled=True)
+        assert case(a)["reminder"]["status"] == "unavailable"
+        assert send(first, (a, 3), (b, 3)).status_code == 409
+        assert case(b)["revision"] == 3
+        auth.update_user(owner.user_id, disabled=False)
+        _, alice_token = auth.authenticate("reminder-owner", "safe-password")
+        alice = _headers(alice_token)
+
+        delivered = send(first, (a, 3), (b, 3))
+        assert delivered.status_code == 200 and delivered.json() == {"sent": 2}
+        assert "no-store" in delivered.headers["Cache-Control"]
+        assert send(first, (a, 3)).status_code == 409
+        assert send(first, (a, 4)).status_code == 409
+        assert case(a)["reminder"]["last_sent_at"] == now.isoformat()
+        assert case(a)["reply_requested_at"] == started.isoformat()
+        assert case(a)["revision"] == 4
+        personal = client.get(f"{employee}/{a}", headers=alice).json()
+        assert "reminder" not in personal
+        assert personal["events"][-1]["action"] == "remind_followup"
+        alice_items = client.get(notices, headers=alice).json()["items"]
+        matching = [
+            notice
+            for notice in alice_items
+            if notice["action"] == "remind_followup"
+        ]
+        assert (
+            len(matching) == 1
+            and matching[0]["case_id"] == a
+            and matching[0]["revision"] == 4
+        )
+        mark_read = {"ids": [matching[0]["notification_id"]]}
+        assert (
+            client.post(
+                notices + "/read", headers=bob, json=mark_read
+            ).status_code
+            == 404
+        )
+        assert (
+            client.post(
+                notices + "/read", headers=alice, json=mark_read
+            ).json()["updated"]
+            == 1
+        )
+        assert (
+            client.get(
+                admin,
+                headers=first,
+                params={"reminder_ready": True, "before": a},
+            ).status_code
+            == 404
+        )
+        assert not any(
+            notice["case_id"] == a
+            for notice in client.get(notices, headers=bob).json()["items"]
+        )
+
+        assert (
+            change(
+                admin,
+                a,
+                first,
+                "handoff",
+                4,
+                assignee_id=other_operator.user_id,
+            ).status_code
+            == 200
+        )
+        assert send(second, (a, 5)).status_code == 409
+        now += timedelta(hours=24)
+        assert send(first, (a, 5)).status_code == 409
+        assert send(second, (a, 5)).json() == {"sent": 1}
+        now += timedelta(hours=24)
+        assert send(second, (a, 6)).json() == {"sent": 1}
+        now += timedelta(hours=24)
+        assert case(a, second)["reminder"]["status"] == "limit"
+        assert case(a, second)["reminder"]["next_at"] is None
+        assert send(second, (a, 7)).status_code == 409
+        report = client.get(admin + "/summary/download", headers=first).json()
+        assert report["reminders"] == {"sent": 4, "ready": 2, "at_limit": 1}
+        assert a not in json.dumps(report)
+        assert client.get(admin + "/summary?days=1", headers=first).json()[
+            "reminders"
+        ] == {
+            "sent": 0,
+            "ready": 0,
+            "at_limit": 0,
+        }
+        assert (
+            change(
+                employee, a, alice, "answer_followup", 7, answer="confirmed"
+            ).status_code
+            == 200
+        )
+        assert send(second, (a, 8)).status_code == 409
+        assert (
+            change(
+                admin, a, second, "request_followup", 8, prompt="retry_query"
+            ).status_code
+            == 200
+        )
+        assert case(a, second)["reminder"]["sent"] == 0
+        assert case(a, second)["reminder"]["status"] == "waiting"
+
+        self_case = str(uuid.uuid4())
+        assert (
+            client.post(
+                employee,
+                headers=first,
+                json={
+                    "case_id": self_case,
+                    "service": "general",
+                    "reason": "other",
+                },
+            ).status_code
+            == 201
+        )
+        assert change(admin, self_case, first, "claim", 1).status_code == 200
+        assert (
+            change(
+                admin,
+                self_case,
+                first,
+                "request_followup",
+                2,
+                prompt="retry_query",
+            ).status_code
+            == 200
+        )
+        now += timedelta(hours=24)
+        assert case(self_case)["reminder"]["status"] == "unavailable"
+        assert send(first, (self_case, 3)).status_code == 409
+
+    with _client(tmp_path) as client:
+        assert case(b)["reminder"]["sent"] == 1
+        assert case(a, second)["reminder"]["sent"] == 0
+        assert (
+            sum(
+                item["action"] == "remind_followup"
+                for item in client.get(notices, headers=alice).json()["items"]
+            )
+            == 3
+        )
+
+
+def test_support_reminder_batch_rolls_back_and_serializes_retries(
+    tmp_path, monkeypatch
+):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from fastapi import HTTPException
+
+    from qwenpaw.hub import support_cases
+    from qwenpaw.hub.support_cases import ReminderBatch, SupportCaseStore
+
+    base = "/api/hub/admin/enterprise/support-cases"
+    employee = "/api/hub/enterprise/me/support-cases"
+    with _client(tmp_path) as client:
+        admin = _headers(_register(client, "batch-reminder"))
+        _, token = _create_user(client, "batch-owner")
+        person = _headers(token)
+        actor = client.get("/api/hub/me", headers=admin).json()["user_id"]
+        keys = [str(uuid.uuid4()) for _ in range(2)]
+        for key in keys:
+            assert (
+                client.post(
+                    employee,
+                    headers=person,
+                    json={"case_id": key, "service": "oa", "reason": "other"},
+                ).status_code
+                == 201
+            )
+            for action, rev, fields in (
+                ("claim", 1, {}),
+                ("request_followup", 2, {"prompt": "retry_query"}),
+            ):
+                assert (
+                    client.post(
+                        f"{base}/{key}/transition",
+                        headers=admin,
+                        json={"action": action, "revision": rev, **fields},
+                    ).status_code
+                    == 200
+                )
+        future = (datetime.now(timezone.utc) + timedelta(hours=25)).isoformat()
+        monkeypatch.setattr(support_cases, "utc_now", lambda: future)
+        store = SupportCaseStore(tmp_path / "control.db")
+        payload = ReminderBatch.model_validate(
+            {"items": [{"case_id": key, "revision": 3} for key in keys]}
+        )
+        notify = support_cases.notify
+
+        def fail_second(db, recipient, audience, key, revision):
+            notify(db, recipient, audience, key, revision)
+            if key == keys[1]:
+                raise RuntimeError("fixture interruption")
+
+        with monkeypatch.context() as test_patch:
+            test_patch.setattr(support_cases, "notify", fail_second)
+            with pytest.raises(RuntimeError, match="fixture interruption"):
+                store.send_reminders(actor, payload)
+        assert [
+            store.detail(actor, key, admin=True)["revision"] for key in keys
+        ] == [3, 3]
+        inbox = client.get(
+            "/api/hub/enterprise/me/support-inbox", headers=person
+        ).json()["items"]
+        assert all(item["action"] != "remind_followup" for item in inbox)
+
+        def attempt():
+            try:
+                return store.send_reminders(actor, payload)
+            except HTTPException as error:
+                return error.status_code
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            outcomes = [
+                task.result()
+                for task in (
+                    executor.submit(attempt),
+                    executor.submit(attempt),
+                )
+            ]
+        assert {"sent": 2} in outcomes and 409 in outcomes
+        assert [
+            store.detail(actor, key, admin=True)["revision"] for key in keys
+        ] == [4, 4]

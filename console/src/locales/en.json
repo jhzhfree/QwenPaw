@@ -5012,7 +5012,8 @@
         "handoff": "Hand off case",
         "request_followup": "Request follow-up",
         "answer_followup": "Submit reply",
-        "cancel_followup": "Cancel follow-up"
+        "cancel_followup": "Cancel follow-up",
+        "remind_followup": "Sent follow-up reminder"
       },
       "actor": {
         "employee": "Employee",
@@ -5060,6 +5061,30 @@
         "waitSince": "Awaiting reply since",
         "backlog": "Pending reply backlog",
         "next": "Next page of cases"
+      },
+      "reminder": {
+        "filter": "Ready for a reminder",
+        "selectCase": "Select case {{id}} for a reminder",
+        "sendSelected_one": "Remind {{count}} selected case",
+        "sendSelected_other": "Remind {{count}} selected cases",
+        "sendOne": "Send reminder",
+        "delivered_one": "{{count}} reminder sent",
+        "delivered_other": "{{count}} reminders sent",
+        "roundCount": "Reminders this round: {{count}} of 3",
+        "lastSent": "Last reminder",
+        "nextAt": "Next reminder available",
+        "status": {
+          "ready": "Ready for a reminder",
+          "waiting": "Waiting for reminder interval",
+          "limit": "Reminder limit reached",
+          "unavailable": "Reminder unavailable"
+        },
+        "reportLabel": "Follow-up reminders",
+        "report": {
+          "sent": "Reminders sent",
+          "ready": "Ready for a reminder",
+          "at_limit": "At reminder limit"
+        }
       },
       "followup": {
         "title": "Employee follow-up",
