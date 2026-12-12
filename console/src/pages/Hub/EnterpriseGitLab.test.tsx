@@ -6,11 +6,18 @@ import EnterpriseGitLab from "./EnterpriseGitLab";
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
-vi.mock("../../api/modules/hub", () => ({
+vi.mock(import("../../api/modules/hub"), async (importOriginal) => ({
+  ...(await importOriginal()),
   hubApi: {
     enterpriseGitLabGrants: vi.fn(),
     enterpriseGitLabProject: vi.fn(),
     enterpriseGitLabMergeRequests: vi.fn(),
+    enterpriseGitLabPipelines: vi.fn(),
+    enterpriseGitLabMergeDetail: vi.fn(),
+    enterpriseGitLabFavorites: vi.fn(),
+    enterpriseGitLabSaveFavorite: vi.fn(),
+    enterpriseGitLabOpenFavorite: vi.fn(),
+    enterpriseGitLabDeleteFavorite: vi.fn(),
   },
 }));
 
@@ -95,4 +102,101 @@ it("uses separate grants, follows the selected page and keeps browser links on t
   expect(
     screen.queryByRole("link", { name: "!12 Read test request" }),
   ).toBeNull();
+});
+
+it("reopens a personal project with current grants and reads merge and pipeline metadata", async () => {
+  const detail = {
+    asset_id: "101",
+    iid: "12",
+    title: "Procurement review",
+    state: "opened" as const,
+    updated_at: "2026-12-12T09:00:00Z",
+    source_branch: "feat/review",
+    target_branch: "main",
+    draft: true,
+  };
+  vi.mocked(hubApi.enterpriseGitLabFavorites).mockResolvedValue({
+    items: [
+      {
+        project_id: "101",
+        created_at: "2026-12-12T09:00:00Z",
+        status: "available",
+      },
+    ],
+  });
+  vi.mocked(hubApi.enterpriseGitLabOpenFavorite).mockResolvedValue({
+    project_id: "101",
+    summary: false,
+    merge_requests: false,
+    merge_detail: true,
+    pipelines: true,
+  });
+  vi.mocked(hubApi.enterpriseGitLabMergeDetail).mockResolvedValue(detail);
+  vi.mocked(hubApi.enterpriseGitLabPipelines).mockResolvedValue({
+    asset_id: "101",
+    page: 1,
+    has_more: false,
+    pipelines: [
+      {
+        id: "500",
+        ref: "main",
+        status: "success",
+        updated_at: detail.updated_at,
+      },
+    ],
+  });
+  vi.mocked(hubApi.enterpriseGitLabDeleteFavorite).mockResolvedValue(undefined);
+  render(<EnterpriseGitLab />);
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: "hub.enterprise.gitlabUi.loadFavorites",
+    }),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "hub.enterprise.gitlabUi.openFavorite",
+    }),
+  );
+  const iid = await screen.findByRole("textbox", {
+    name: "hub.enterprise.gitlabUi.mergeNumber",
+  });
+  fireEvent.change(iid, { target: { value: "!12" } });
+  expect(
+    screen.getByRole("button", {
+      name: "hub.enterprise.gitlabUi.loadMergeRequests",
+    }),
+  ).toBeDisabled();
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: "hub.enterprise.gitlabUi.readMergeDetail",
+    }),
+  );
+  await screen.findByText("!12 Procurement review");
+  expect(hubApi.enterpriseGitLabMergeDetail).toHaveBeenCalledWith(
+    "101",
+    "12",
+    expect.any(Function),
+  );
+  const ref = screen.getByRole("textbox", {
+    name: "hub.enterprise.gitlabUi.pipelineRef",
+  });
+  fireEvent.change(ref, { target: { value: "main" } });
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: "hub.enterprise.gitlabUi.loadPipelines",
+    }),
+  );
+  await screen.findByText("#500");
+  expect(hubApi.enterpriseGitLabPipelines).toHaveBeenLastCalledWith(
+    "101",
+    1,
+    { ref: "main" },
+    expect.any(Function),
+  );
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: "hub.enterprise.gitlabUi.removeFavorite",
+    }),
+  );
+  await screen.findByText("hub.enterprise.gitlabUi.noFavorites");
 });

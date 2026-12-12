@@ -22,6 +22,7 @@ vi.mock("../../api/modules/hub", () => ({
     enterpriseQueryHistory: vi.fn(),
     myEnterpriseQuery: vi.fn(),
     downloadEnterpriseQuery: vi.fn(),
+    exportEnterpriseReceipts: vi.fn(),
     enterpriseWorkOrder: vi.fn(),
     enterpriseKnowledgeCatalog: vi.fn(),
     knowledgePresets: vi.fn(),
@@ -1712,3 +1713,74 @@ it("paginates OA follow-up and opens confirmed details through the current gatew
   ).toBeNull();
   expect(hubApi.enterpriseResumeOARequest).not.toHaveBeenCalled();
 }, 20000);
+
+it("exports a selected page of owned receipts and clears selections on rerun", async () => {
+  vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({
+    knowledge: false,
+    jira: false,
+    oa: false,
+    client_id: "fixture",
+    issuer: "https://hub.example.test/identity",
+  });
+  const summary = ["a".repeat(32), "b".repeat(32)].map((query_id) => ({
+    query_id,
+    created_at: "2026-12-12T09:00:00Z",
+    status: 200,
+  }));
+  vi.mocked(hubApi.enterpriseQueryHistory)
+    .mockReset()
+    .mockResolvedValue({ items: summary, next_before: null });
+  vi.mocked(hubApi.exportEnterpriseReceipts).mockResolvedValue({
+    format: "qwenpaw.enterprise.receipts.v1",
+    exported_at: "2026-12-12T09:00:00Z",
+    items: [{ ...summary[0], reads: [] }],
+  });
+  vi.stubGlobal("URL", {
+    createObjectURL: vi.fn(() => "blob:receipts"),
+    revokeObjectURL: vi.fn(),
+  });
+  let filename = "";
+  const save = vi
+    .spyOn(HTMLAnchorElement.prototype, "click")
+    .mockImplementation(function (this: HTMLAnchorElement) {
+      filename = this.download;
+    });
+  try {
+    render(<EnterprisePanel revision={0} />);
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "hub.enterprise.loadMyQueries",
+      }),
+    );
+    const checks = await screen.findAllByRole("checkbox", {
+      name: "hub.enterprise.selectReceipt",
+    });
+    const exportButton = screen.getByRole("button", {
+      name: "hub.enterprise.exportPickedReceipts",
+    });
+    await waitFor(() => expect(checks[0]).toBeEnabled());
+    fireEvent.click(checks[0]);
+    fireEvent.click(exportButton);
+    await waitFor(() =>
+      expect(filename).toBe("enterprise-receipts-2026-12-12.json"),
+    );
+    expect(hubApi.exportEnterpriseReceipts).toHaveBeenLastCalledWith([
+      summary[0].query_id,
+    ]);
+    const load = screen.getByRole("button", {
+      name: /hub\.enterprise\.loadMyQueries$/,
+    });
+    await waitFor(() => expect(load).toBeEnabled());
+    fireEvent.click(load);
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", {
+          name: "hub.enterprise.exportPickedReceipts",
+        }),
+      ).toBeDisabled(),
+    );
+  } finally {
+    save.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});

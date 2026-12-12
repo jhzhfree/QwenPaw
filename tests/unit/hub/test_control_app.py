@@ -3904,6 +3904,7 @@ def test_gitlab_read_grants_and_receipts_are_account_scoped(tmp_path, monkeypatc
     monkeypatch.setenv("QWENPAW_HUB_ENTERPRISE_CONFIG_FILE", str(config))
     scopes = {}
     wrong_asset = False
+    discovery_down = False
 
     def gateway(request):
         token = request.headers["Authorization"].removeprefix("Bearer ")
@@ -3911,6 +3912,8 @@ def test_gitlab_read_grants_and_receipts_are_account_scoped(tmp_path, monkeypatc
         own_project = scopes[claims["client_id"]]
         call = json.loads(request.content)
         if call["method"] == "tools/list":
+            if discovery_down:
+                return httpx.Response(503)
             assert call["params"]["_meta"]["io.enterprisemcp/includeGitLabProjectGrants"]
             result = {"tools": [{
                 "name": "get_gitlab_project",
@@ -3927,6 +3930,14 @@ def test_gitlab_read_grants_and_receipts_are_account_scoped(tmp_path, monkeypatc
                 data = {"asset_id": own_project if not wrong_asset else "999",
                         "path": "department/project", "name": "Shared project", "default_branch": "main",
                         "archived": False, "private": "do not expose"}
+            elif call["params"]["name"] == "list_gitlab_pipelines":
+                data = {"asset_id": own_project, "page": arguments["page"], "has_more": False,
+                        "pipelines": [{"id": "111", "status": arguments["status"], "ref": arguments["ref"],
+                                       "updated_at": "2026-12-12T06:30:00Z", "variables": "private"}]}
+            elif call["params"]["name"] == "get_gitlab_merge_request":
+                data = {"asset_id": own_project, "iid": arguments["iid"], "title": "Review", "state": "opened",
+                        "updated_at": "2026-12-12T06:30:00Z", "source_branch": "feature/a", "target_branch": "main",
+                        "draft": True, "diff": "private diff"}
             else:
                 assert call["params"]["name"] == "list_gitlab_merge_requests"
                 data = {"asset_id": own_project, "page": arguments["page"], "has_more": False,
@@ -3945,8 +3956,9 @@ def test_gitlab_read_grants_and_receipts_are_account_scoped(tmp_path, monkeypatc
             assert settings["gitlab"] and settings["gitlab_browse_url"].endswith("/gitlab")
             scopes[settings["client_id"]] = private_project
         grants = root + "/gitlab/projects"
-        assert client.get(grants, headers=alice).json() == [{"project_id": "101", "summary": True, "merge_requests": False}]
-        assert client.get(grants, headers=bob).json() == [{"project_id": "202", "summary": True, "merge_requests": False}]
+        flags = {"summary": True, "merge_requests": False, "merge_detail": False, "pipelines": False}
+        assert client.get(grants, headers=alice).json() == [{"project_id": "101", **flags}]
+        assert client.get(grants, headers=bob).json() == [{"project_id": "202", **flags}]
         result = client.get(grants + "/101", headers=alice)
         assert "no-store" in result.headers["Cache-Control"] and "private" not in result.json()
         receipt_route = root + "/me/queries/" + result.headers[QUERY_ID_HEADER]
@@ -3959,8 +3971,79 @@ def test_gitlab_read_grants_and_receipts_are_account_scoped(tmp_path, monkeypatc
         assert client.post(pages, headers=alice, json=query).json()["merge_requests"][0]["state"] == "merged"
         assert client.post(pages, headers=alice, json={**query, "page": 101}).status_code == 422
         assert client.post(pages, headers=alice, json={**query, "token": "not accepted"}).status_code == 422
+        detail = client.get(grants + "/101/merge-requests/5", headers=alice)
+        assert detail.json()["source_branch"] == "feature/a" and detail.json()["draft"]
+        assert "private diff" not in detail.text
+        pipelines = root + "/gitlab/pipelines"
+        pipeline = client.post(pipelines, headers=alice, json={"project": "101", "status": "failed", "ref": "main"})
+        assert pipeline.status_code == 200 and pipeline.json()["pipelines"][0]["status"] == "failed"
+        assert "variables" not in pipeline.text
+        assert client.post(pipelines, headers=alice, json={"project": "101", "ref": "../"}).status_code == 422
+        store = root + "/gitlab/favorites"
+        for _ in range(2):
+            assert client.put(store + "/101", headers=alice).status_code == 204
+        assert client.put(store + "/101", headers=bob).status_code == 403
+        assert client.get(store, headers=bob).json() == {"items": []}
+        saved = client.get(store, headers=alice).json()["items"]
+        assert len(saved) == 1 and set(saved[0]) == {"project_id", "created_at", "status"}
+        discovery_down = True
+        assert client.get(store, headers=alice).json()["items"] == [{**saved[0], "status": "unconfirmed"}]
+        discovery_down = False
+        assert client.post(store + "/101/open", headers=alice).json() == {"project_id": "101", **flags}
+        assert client.post(store + "/101/open", headers=bob).status_code == 404
+        assert client.delete(store + "/101", headers=bob).status_code == 404
+        assert client.delete(store + "/101", headers=alice).status_code == 204
+        assert client.get(store, headers=alice).json() == {"items": []}
+        export = root + "/me/query-receipts/export"
+        ids = [detail.headers[QUERY_ID_HEADER], pipeline.headers[QUERY_ID_HEADER]]
+        attachment = client.post(export, headers=alice, json={"query_ids": [*ids, ids[0]]})
+        assert attachment.status_code == 200 and "no-store" in attachment.headers["Cache-Control"]
+        assert "attachment" in attachment.headers["Content-Disposition"]
+        assert attachment.json()["format"] == "qwenpaw.enterprise.receipts.v1"
+        assert [row["query_id"] for row in attachment.json()["items"]] == ids
+        assert "feature/a" not in attachment.text and "actor_username" not in attachment.text
+        foreign = client.get(grants + "/202", headers=bob).headers[QUERY_ID_HEADER]
+        assert client.post(export, headers=alice, json={"query_ids": [ids[0], foreign]}).status_code == 404
+        assert client.post(export, headers=alice, json={"query_ids": [ids[0]] * 11}).status_code == 422
+        assert client.post(export, headers=alice, json={"query_ids": []}).status_code == 422
         wrong_asset = True
         assert client.get(grants + "/101", headers=alice).status_code == 502
         filters = {"source": "gitlab_console", "service": "gitlab", "read_errors": True}
         history = client.get(root + "/me/query-history", headers=alice, params=filters).json()
         assert [(row["status"], row["failed_reads"]) for row in history["items"]] == [(502, 1)]
+
+
+def test_gitlab_favorite_limit_and_service_scope(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from fastapi import HTTPException
+
+    from qwenpaw.hub.employee_preferences import GitLabFavoriteStore
+
+    with _client(tmp_path) as client:
+        headers = _headers(_register(client, "alice"))
+        owner = client.get("/api/hub/me", headers=headers).json()["user_id"]
+
+    store = GitLabFavoriteStore(tmp_path / "control.db", "first")
+    other = GitLabFavoriteStore(tmp_path / "control.db", "second")
+    for project in range(1, 50):
+        store.save(owner, str(project))
+
+    before = store.list(owner)
+    store.save(owner, "1")
+    assert store.list(owner) == before
+    assert other.list(owner) == []
+
+    def add(project):
+        try:
+            store.save(owner, project)
+        except HTTPException as error:
+            return error.status_code
+        return 204
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        codes = list(executor.map(add, ("50", "51")))
+    assert sorted(codes) == [204, 409]
+    assert len(store.list(owner)) == 50
+    other.save(owner, "51")
+    assert [row["project_id"] for row in other.list(owner)] == ["51"]
