@@ -46,6 +46,22 @@ def _services(access: EnterpriseAccess) -> list[str]:
     return (["knowledge"] if access.knowledge else []) + list(access.endpoints)
 
 
+def require_enterprise_model(
+    access: EnterpriseAccess, catalog: ModelCatalog, user_id: str,
+) -> None:
+    model_id = access.settings.chat_model_id
+    if model_id is None:
+        return
+    try:
+        _, model, _ = catalog.resolve(user_id, model_id)
+        if model.get("supports_tool_calling") is False:
+            raise PermissionError("This model does not support enterprise tools")
+    except PermissionError as error:
+        raise HTTPException(
+            403, "Organization model is unavailable for this employee",
+        ) from error
+
+
 def issue_enterprise_turn(
     access: EnterpriseAccess,
     auth: HubAuthService,
@@ -62,6 +78,7 @@ def issue_enterprise_turn(
             "ver": user.token_version,
             "runtime_id": record.runtime_id,
             "services": _services(access),
+            "model_id": access.settings.chat_model_id,
             "jti": query_id,
             "exp": min(
                 session.expires_at, int(time.time()) + TURN_TTL_SECONDS
@@ -102,6 +119,7 @@ def enterprise_chat_router(
             or claims.get("purpose") != TURN_PURPOSE
             or claims.get("runtime_id") != identity["runtime_id"]
             or claims.get("sub") != identity["user_id"]
+            or claims.get("model_id") != access.settings.chat_model_id
         ):
             raise HTTPException(
                 401, "Invalid or expired enterprise chat grant"
@@ -124,6 +142,7 @@ def enterprise_chat_router(
             QUERY_ID_PATTERN, query_id
         ):
             raise HTTPException(401, "Invalid enterprise query grant")
+        require_enterprise_model(access, catalog, session.user.user_id)
         return _AuthorizedRead(session, query_id)
 
     async def read(authority: _AuthorizedRead, service: str, result):

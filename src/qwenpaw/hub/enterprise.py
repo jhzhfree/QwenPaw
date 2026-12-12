@@ -35,6 +35,7 @@ from pydantic import (
 )
 from starlette.concurrency import run_in_threadpool
 
+from ..enterprise_chat import QUERY_ID_PATTERN
 from .auth import HubAuthService, HubSession, HubUser
 from .credentials import TenantCredentialVault
 from .employee_preferences import GitLabFavoriteStore, JiraBookmarkStore, KnowledgePresetStore
@@ -44,7 +45,12 @@ from .gitlab import (
     GitLabPipelineQuery, GitLabProjectId, GitLabProjectSummary, parse_result,
 )
 from .oa_follow_up import follow_up_page
-from .oa_requests import OARequestConflict, OARequestDataError, OARequestStore
+from .oa_requests import (
+    OA_REQUEST_CIPHER,
+    OARequestConflict,
+    OARequestDataError,
+    OARequestStore,
+)
 from .operations import HubOperationsStore
 from .query_telemetry import record_console_read
 
@@ -117,6 +123,7 @@ class EnterpriseSettings(BaseModel):
     oa_timeline_enabled: bool = Field(default=False, strict=True)
     oa_reconciliation_request_enabled: bool = Field(default=False, strict=True)
     chat_tools_enabled: bool = Field(default=False, strict=True)
+    chat_model_id: str | None = Field(default=None, pattern=QUERY_ID_PATTERN)
 
 
 class KnowledgeQuery(BaseModel):
@@ -872,7 +879,7 @@ def enterprise_router(
     history = (
         OARequestStore(
             vault.database_path,
-            Fernet(vault.get_or_create_system_secret("OA_REQUEST_CIPHER")),
+            Fernet(vault.get_or_create_system_secret(OA_REQUEST_CIPHER)),
             f"{access.issuer}\n{access.settings.instance}\n{oa}",
         )
         if oa is not None
@@ -1140,6 +1147,7 @@ def enterprise_router(
                 oa is not None and access.settings.oa_reconciliation_request_enabled
             ),
             "chat_tools_enabled": access.settings.chat_tools_enabled,
+            "chat_model_managed": access.settings.chat_model_id is not None,
             "client_id": _client_id(session.user),
             "issuer": access.issuer,
         }

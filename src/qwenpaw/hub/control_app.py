@@ -43,6 +43,9 @@ from ..app.exception_handlers import (
 )
 from ..constant import CORS_ORIGINS
 from ..enterprise_chat import (
+    MANAGED_QUERY_CONTRACT,
+    QUERY_CONTRACT_HEADER,
+    QUERY_CONTRACT_PATH,
     QUERY_ID_HEADER,
     QUERY_ID_PATTERN,
     QUERY_PATH,
@@ -87,7 +90,11 @@ from .bootstrap import get_hub_root
 from .config import HubConfig, HubConfigStore
 from .credentials import TenantCredentialVault
 from .enterprise import EnterpriseAccess, enterprise_router
-from .enterprise_chat import enterprise_chat_router, issue_enterprise_turn
+from .enterprise_chat import (
+    enterprise_chat_router,
+    issue_enterprise_turn,
+    require_enterprise_model,
+)
 from .enterprise_operations import (
     check_enterprise,
     employee_enterprise_router,
@@ -1861,7 +1868,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
         request: Request,
         session: HubSession = Depends(require_personal_runtime_session),
     ) -> Response:
-        if path.startswith("remote-access/") or (
+        if path == QUERY_CONTRACT_PATH or path.startswith("remote-access/") or (
             f"/api/{path}" == TOOL_PATH
             or f"/api/{path}".startswith(f"{TOOL_PATH}/")
         ):
@@ -1879,6 +1886,20 @@ def create_hub_app(  # pylint: disable=too-many-statements
             or not enterprise.settings.chat_tools_enabled
         ):
             raise HTTPException(404, "Enterprise query is unavailable")
+        managed_access = (
+            enterprise
+            if query_id is not None
+            and enterprise is not None
+            and enterprise.settings.chat_model_id is not None
+            else None
+        )
+        if managed_access is not None:
+            await run_in_threadpool(
+                require_enterprise_model,
+                managed_access,
+                model_catalog,
+                session.user.user_id,
+            )
         if query_id is not None:
             request.state.enterprise_query_phase = "runtime_start"
         record = await ensure_personal_runtime(session.user)
@@ -1997,6 +2018,27 @@ def create_hub_app(  # pylint: disable=too-many-statements
                 ),
             )
             async with session_timeout:
+                if managed_access is not None:
+                    contract_url = runtime_url(
+                        record,
+                        scheme="http",
+                        path=f"/api/{QUERY_CONTRACT_PATH}",
+                    )
+                    async with client.stream(
+                        "GET",
+                        contract_url,
+                        timeout=5,
+                        headers={"X-QwenPaw-Runtime-Token": internal_token},
+                    ) as contract:
+                        if (
+                            contract.status_code != 204
+                            or contract.headers.get(QUERY_CONTRACT_HEADER)
+                            != MANAGED_QUERY_CONTRACT
+                        ):
+                            raise HTTPException(
+                                503,
+                                "Update the personal runtime for managed enterprise queries",
+                            )
                 upstream = await send_with_response_header_timeout(
                     client,
                     upstream_request,
@@ -2056,6 +2098,13 @@ def create_hub_app(  # pylint: disable=too-many-statements
                 current = await run_in_threadpool(hub_auth.refresh_session, session)
                 if current is None:
                     raise HTTPException(401, "Employee session is no longer active")
+                if managed_access is not None:
+                    await run_in_threadpool(
+                        require_enterprise_model,
+                        managed_access,
+                        model_catalog,
+                        current.user.user_id,
+                    )
             except BaseException:
                 try:
                     await upstream.aclose()

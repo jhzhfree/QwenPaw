@@ -4966,6 +4966,7 @@
       "chatToolsEnabled": "使用「智能体即时查询」查询已配置的企业应用。",
       "queryTab": "智能体即时查询",
       "queryRetention": "每次查询使用当前权限取数。问答仅在本页显示，离开此标签页后清除。",
+      "queryManagedModel": "即时查询使用管理员指定的组织模型。请选择一个私人智能体作为运行环境。",
       "queryAgent": "私人智能体",
       "noNativeAgent": "请启用至少一个使用 QwenPaw 原生运行时的私人智能体。",
       "querySubmit": "查询企业资料",

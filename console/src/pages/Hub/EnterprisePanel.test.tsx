@@ -63,6 +63,7 @@ it("clears live queries when switching tabs and shows a fresh access denial", as
     jira: false,
     oa: true,
     chat_tools_enabled: true,
+    chat_model_managed: true,
     client_id: "qwenpaw-fixture",
     issuer: "https://hub.example.test/identity",
   });
@@ -92,6 +93,10 @@ it("clears live queries when switching tabs and shows a fresh access denial", as
   const live = await screen.findByRole("tab", {
     name: "hub.enterprise.queryTab",
   });
+  fireEvent.click(live);
+  expect(
+    await screen.findByText("hub.enterprise.queryManagedModel"),
+  ).toBeTruthy();
   const run = async () => {
     const question = await screen.findByLabelText("hub.enterprise.question");
     fireEvent.change(question, { target: { value: " Read OPS-7 " } });

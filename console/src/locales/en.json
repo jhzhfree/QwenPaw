@@ -5144,6 +5144,7 @@
       "chatToolsEnabled": "Use Agent live query to look up configured enterprise services.",
       "queryTab": "Agent live query",
       "queryRetention": "Each query uses your current access. The question and answer are cleared when you leave this tab.",
+      "queryManagedModel": "Live queries use the organization model selected by your administrator. Choose a personal agent to run the query.",
       "queryAgent": "Personal agent",
       "noNativeAgent": "Enable at least one personal agent using the QwenPaw runtime.",
       "querySubmit": "Query enterprise data",

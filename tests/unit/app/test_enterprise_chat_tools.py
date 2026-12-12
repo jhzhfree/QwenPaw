@@ -12,7 +12,14 @@ from agentscope.model import ChatModelBase, ChatResponse
 from fastapi import FastAPI
 
 from qwenpaw.app.routers import enterprise_query
-from qwenpaw.enterprise_chat import QUERY_PATH, TOOL_PATH, TURN_HEADER
+from qwenpaw.enterprise_chat import (
+    MANAGED_QUERY_CONTRACT,
+    QUERY_CONTRACT_HEADER,
+    QUERY_CONTRACT_PATH,
+    QUERY_PATH,
+    TOOL_PATH,
+    TURN_HEADER,
+)
 from qwenpaw.runtime import enterprise_tools
 from qwenpaw.runtime.builder import AgentBuilder
 
@@ -52,11 +59,18 @@ class QueryModel(ChatModelBase):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("managed_model", [None, "a" * 32])
 async def test_query_requires_fresh_results_and_never_reuses_previous_context(
     monkeypatch,
+    managed_model,
 ):
     grant = (
-        base64.urlsafe_b64encode(b'{"services":["jira"]}').decode() + ".test"
+        base64.urlsafe_b64encode(
+            json.dumps(
+                {"services": ["jira"], "model_id": managed_model}
+            ).encode(),
+        ).decode()
+        + ".test"
     )
     monkeypatch.setenv("QWENPAW_RUNTIME_INTERNAL_TOKEN", "runtime-boundary")
     monkeypatch.setenv("QWENPAW_HUB_MODEL_TOKEN", "listener-credential")
@@ -102,8 +116,13 @@ async def test_query_requires_fresh_results_and_never_reuses_previous_context(
         ),
     )
 
-    def build_model(_builder, profile):
+    def build_model(_builder, profile, slot):
         assert not profile.fallback_policy.enabled
+        if managed_model is None:
+            assert slot is None
+        else:
+            assert slot.provider_id == "hub-managed"
+            assert slot.model == managed_model
         return model, None
 
     monkeypatch.setattr(AgentBuilder, "build_model", build_model)
@@ -116,6 +135,16 @@ async def test_query_requires_fresh_results_and_never_reuses_previous_context(
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://runtime"
     ) as client:
+        contract_path = f"/api/{QUERY_CONTRACT_PATH}"
+        assert (await client.get(contract_path)).status_code == 401
+        contract = await client.get(
+            contract_path,
+            headers={"X-QwenPaw-Runtime-Token": "runtime-boundary"},
+        )
+        assert contract.status_code == 204
+        assert (
+            contract.headers[QUERY_CONTRACT_HEADER] == MANAGED_QUERY_CONTRACT
+        )
         assert (await client.post(endpoint, json=body)).status_code == 401
         assert (
             await client.post(

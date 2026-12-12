@@ -2602,6 +2602,194 @@ def test_ad_login_creates_identity_and_account_mutations_return_forbidden(
     ).status_code == 403
 
 
+def test_managed_enterprise_query_checks_model_and_runtime_before_delivery(
+    tmp_path, monkeypatch
+):
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    from qwenpaw.enterprise_chat import (
+        MANAGED_QUERY_CONTRACT,
+        QUERY_CONTRACT_HEADER,
+        QUERY_CONTRACT_PATH,
+        QUERY_PATH,
+        TOOL_PATH,
+        TURN_HEADER,
+    )
+    from qwenpaw.hub.model_service.api_models import ModelBody
+    from qwenpaw.hub.model_service.catalog import ModelCatalog
+
+    database = tmp_path / "control.db"
+    catalog = ModelCatalog(
+        GovernanceStore(database),
+        TenantCredentialVault(database, tmp_path / "secrets" / ".vault_key"),
+    )
+    connection = catalog.save_connection(
+        ConnectionBody(
+            name="Organization",
+            base_url="https://model.example.test",
+            api_key="fixture",
+            quota_scope="enterprise",
+        )
+    )
+    model = ModelBody(
+        connection_id=connection["id"],
+        name="Approved",
+        upstream_model="fixture-chat",
+        supports_tool_calling=True,
+    )
+    model_id = catalog.save_model(model)["id"]
+    key_file = tmp_path / "private.pem"
+    key_file.write_bytes(
+        rsa.generate_private_key(
+            public_exponent=65537,
+            key_size=2048,
+        ).private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    status_file = tmp_path / "status"
+    status_file.write_text("s" * 64)
+    config = tmp_path / "enterprise.json"
+    config.write_text(
+        json.dumps(
+            {
+                "issuer": "https://hub.example.test/identity",
+                "instance": "managed-test",
+                "signing_key_file": str(key_file),
+                "workload_status_secret_file": str(status_file),
+                "jira_endpoint": "https://gateway.example.test/mcp/acme/jira/modern",
+                "chat_tools_enabled": True,
+                "chat_model_id": model_id,
+            }
+        )
+    )
+    monkeypatch.setenv("QWENPAW_HUB_ENTERPRISE_CONFIG_FILE", str(config))
+
+    current_runtime = False
+    revoke_on_forward = False
+    forwarded = []
+
+    def revoke_model():
+        _, current, _ = catalog.resolve("fixture", model_id)
+        catalog.save_model(
+            model.model_copy(
+                update={"revision": current["revision"], "enabled": False}
+            ),
+            model_id,
+        )
+
+    async def runtime(request):
+        if request.url.path == f"/api/{QUERY_CONTRACT_PATH}":
+            assert request.method == "GET"
+            assert await request.aread() == b""
+            assert request.headers.get("X-QwenPaw-Runtime-Token")
+            assert TURN_HEADER not in request.headers
+            if current_runtime:
+                return httpx.Response(
+                    204,
+                    headers={QUERY_CONTRACT_HEADER: MANAGED_QUERY_CONTRACT},
+                )
+            return httpx.Response(404)
+        assert request.url.path == f"/api/{QUERY_PATH}"
+        forwarded.append(request.headers[TURN_HEADER])
+        assert json.loads(await request.aread())["question"] == "Read OPS-7"
+        if revoke_on_forward:
+            revoke_model()
+        return httpx.Response(200, stream=_ProxyStream())
+
+    def jira(request):
+        call = json.loads(request.content)
+        assert call["params"]["name"] == "get_jira_issue"
+        return httpx.Response(
+            200,
+            json={
+                "jsonrpc": "2.0",
+                "id": call["id"],
+                "result": {
+                    "structuredContent": {
+                        "issue_key": "OPS-7",
+                        "summary": "Authorized fixture",
+                    },
+                },
+            },
+        )
+
+    with _client(
+        tmp_path,
+        httpx.MockTransport(runtime),
+        enterprise_transport=httpx.MockTransport(jira),
+    ) as client:
+        token, _ = _ad_session_with_reader(client, monkeypatch)
+        employee = _headers(token)
+        assert client.get("/api/hub/enterprise", headers=employee).json()[
+            "chat_model_managed"
+        ]
+        assert (
+            client.get(
+                f"/api/{QUERY_CONTRACT_PATH}", headers=employee
+            ).status_code
+            == 404
+        )
+        path = f"/api/{QUERY_PATH}"
+        body = {"agent_id": "fixture", "question": "Read OPS-7"}
+        assert (
+            client.post(path, headers=employee, json=body).status_code == 503
+        )
+        assert not forwarded
+
+        current_runtime = True
+        assert (
+            client.post(path, headers=employee, json=body).json()["product"]
+            == "QwenPaw"
+        )
+        grant = forwarded[0]
+        state = client.app.state
+        claims = state.auth_service.read_token_payload(grant)
+        assert claims["model_id"] == model_id
+        (record,) = state.runtime_service.registry.list()
+        runtime_token = state.model_catalog.issue_token(record)
+        headers = {**_headers(runtime_token), TURN_HEADER: grant}
+        data = {"project": "OPS", "issue": "OPS-7"}
+        with TestClient(state.model_listener.app) as listener:
+            tool = TOOL_PATH + "/jira"
+            assert (
+                listener.post(tool, headers=headers, json=data).json()[
+                    "summary"
+                ]
+                == "Authorized fixture"
+            )
+            mismatched_grant = state.auth_service.sign_token_payload(
+                {**claims, "model_id": None}
+            )
+            assert (
+                listener.post(
+                    tool,
+                    headers={
+                        **headers,
+                        TURN_HEADER: mismatched_grant,
+                    },
+                    json=data,
+                ).status_code
+                == 401
+            )
+            revoke_on_forward = True
+            denied = client.post(path, headers=employee, json=body)
+            assert denied.status_code == 403
+            assert "QwenPaw" not in denied.text
+            assert (
+                listener.post(tool, headers=headers, json=data).status_code
+                == 403
+            )
+            assert (
+                client.post(path, headers=employee, json=body).status_code
+                == 403
+            )
+            assert len(forwarded) == 2
+
+
 def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, monkeypatch):
     import jwt
     from cryptography.hazmat.primitives import serialization

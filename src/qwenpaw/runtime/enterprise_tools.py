@@ -5,10 +5,18 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 
 import httpx
 
-from ..enterprise_chat import MAX_TOOL_RESULT_BYTES, TOOL_PATH, TURN_HEADER
+from ..config.config import ModelSlotConfig
+from ..enterprise_chat import (
+    MAX_TOOL_RESULT_BYTES,
+    QUERY_ID_PATTERN,
+    TOOL_PATH,
+    TURN_HEADER,
+)
+from ..providers.hub_managed import PROVIDER_ID
 from ..utils.io_utils import run_sync_io
 
 _MAX_READS = 6
@@ -29,13 +37,33 @@ class EnterpriseQueryUnavailable(Exception):
         self.status = status
 
 
+def _turn_permissions(grant: str) -> tuple[list[str], ModelSlotConfig | None]:
+    # The runtime boundary admits Hub requests. Hub verifies grants on tool reads.
+    try:
+        encoded, _signature = grant.split(".", 1)
+        claims = json.loads(base64.urlsafe_b64decode(encoded))
+        services = claims["services"]
+        model_id = claims.get("model_id")
+    except (ValueError, KeyError, TypeError) as error:
+        raise EnterpriseQueryUnavailable(403) from error
+    if not isinstance(services, list):
+        raise EnterpriseQueryUnavailable(403)
+    if model_id is None:
+        return services, None
+    if not isinstance(model_id, str) or not re.fullmatch(
+        QUERY_ID_PATTERN,
+        model_id,
+    ):
+        raise EnterpriseQueryUnavailable(403)
+    return services, ModelSlotConfig(provider_id=PROVIDER_ID, model=model_id)
+
+
 class EnterpriseReads:
     """Per-query credentials and read budget, never part of model state."""
 
-    def __init__(self, client: httpx.AsyncClient, origin: str, grant: str):
+    def __init__(self, client: httpx.AsyncClient, origin: str):
         self.client = client
         self.origin = origin
-        self.grant = grant
         self.reads = 0
         self.has_result = False
         self.failure_status = 422
@@ -171,19 +199,9 @@ class EnterpriseReads:
         """
         return await self._query("gitlab/pipelines", {"project": project, "status": status, "ref": ref, "page": page})
 
-    def toolkit(self):
-        # The claim selects tool schemas. Hub verifies it on every read.
+    def toolkit(self, services: list[str]):
         from agentscope.tool import FunctionTool, Toolkit
 
-        try:
-            encoded, _signature = self.grant.split(".", 1)
-            services = json.loads(base64.urlsafe_b64decode(encoded))[
-                "services"
-            ]
-        except (ValueError, KeyError, TypeError) as error:
-            raise EnterpriseQueryUnavailable(403) from error
-        if not isinstance(services, list):
-            raise EnterpriseQueryUnavailable(403)
         tools = [
             FunctionTool(function, is_read_only=True)
             for service, function in (
@@ -205,7 +223,7 @@ class EnterpriseReads:
 async def answer_enterprise_question(
     agent_config, question: str, grant: str
 ) -> str:
-    """Use the native agent's model with isolated, in-memory execution."""
+    """Run an isolated query with the organization or native agent model."""
     from agentscope.agent import (
         Agent,
         ContextConfig,
@@ -220,18 +238,22 @@ async def answer_enterprise_question(
     credential = os.environ.get("QWENPAW_HUB_MODEL_TOKEN", "")
     if not origin or not credential:
         raise EnterpriseQueryUnavailable(503)
+    services, model_slot = _turn_permissions(grant)
     async with httpx.AsyncClient(
         trust_env=False,
         follow_redirects=False,
         timeout=httpx.Timeout(25, connect=3),
         headers={"Authorization": f"Bearer {credential}", TURN_HEADER: grant},
     ) as client:
-        reads = EnterpriseReads(client, origin, grant)
-        toolkit = reads.toolkit()
-        # This load returns a detached config. The query keeps its selected
-        # model without sending enterprise data to configured fallback models.
+        reads = EnterpriseReads(client, origin)
+        toolkit = reads.toolkit(services)
+        # The detached config applies only to this query.
         agent_config.fallback_policy.enabled = False
-        model, _ = await run_sync_io(AgentBuilder().build_model, agent_config)
+        model, _ = await run_sync_io(
+            AgentBuilder().build_model,
+            agent_config,
+            model_slot,
+        )
         query_agent = Agent(
             name="Enterprise query",
             system_prompt=_SYSTEM_PROMPT,

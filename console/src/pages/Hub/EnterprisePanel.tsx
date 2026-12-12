@@ -2393,7 +2393,7 @@ function WorkOrders({
   );
 }
 
-function EnterpriseQuery() {
+function EnterpriseQuery({ managed }: { managed: boolean }) {
   const { t } = useTranslation();
   const { busy, error, run } = useAction();
   const [options, setOptions] = useState<{ value: string; label: string }[]>();
@@ -2432,6 +2432,11 @@ function EnterpriseQuery() {
   return (
     <Space direction="vertical" style={{ width: "100%" }}>
       <Typography.Text>{t("hub.enterprise.queryRetention")}</Typography.Text>
+      {managed && (
+        <Typography.Text type="secondary">
+          {t("hub.enterprise.queryManagedModel")}
+        </Typography.Text>
+      )}
       {loadError && <Alert type="error" message={loadError} />}
       {options?.length === 0 && (
         <Alert type="warning" message={t("hub.enterprise.noNativeAgent")} />
@@ -3071,7 +3076,11 @@ export default function EnterprisePanel({
                 {
                   key: "query",
                   label: t("hub.enterprise.queryTab"),
-                  children: <EnterpriseQuery />,
+                  children: (
+                    <EnterpriseQuery
+                      managed={settings.chat_model_managed === true}
+                    />
+                  ),
                   destroyOnHidden: true,
                 },
               ]

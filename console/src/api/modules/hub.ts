@@ -797,6 +797,7 @@ export const hubApi = {
       oa_timeline_enabled?: boolean;
       oa_reconciliation_request_enabled?: boolean;
       chat_tools_enabled?: boolean;
+      chat_model_managed?: boolean;
       client_id: string;
       issuer: string;
     }>("/hub/enterprise"),

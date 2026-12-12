@@ -3,4 +3,5 @@ include scripts/pack/validate_channel_contracts.py
 include scripts/pack/channel-contract-requirements.txt
 include HUB_AD_zh.md
 include HUB_ENTERPRISE_zh.md
+include HUB_ENTERPRISE_RELEASE_zh.md
 global-exclude __pycache__ *.py[cod] .DS_Store

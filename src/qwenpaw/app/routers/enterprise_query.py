@@ -12,7 +12,13 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from ...config.config import load_agent_config
 from ...config.utils import load_config
-from ...enterprise_chat import QUERY_PATH, TURN_HEADER
+from ...enterprise_chat import (
+    MANAGED_QUERY_CONTRACT,
+    QUERY_CONTRACT_HEADER,
+    QUERY_CONTRACT_PATH,
+    QUERY_PATH,
+    TURN_HEADER,
+)
 from ...exceptions import ConfigurationException
 from ...runtime.enterprise_tools import (
     EnterpriseQueryUnavailable,
@@ -58,6 +64,26 @@ def _enterprise_agent(agent_id: str):
     return profile
 
 
+def _require_hub(request: Request) -> None:
+    if not runtime_token_matches(
+        os.environ.get("QWENPAW_RUNTIME_INTERNAL_TOKEN", ""),
+        request.headers.get("X-QwenPaw-Runtime-Token", ""),
+    ):
+        raise HTTPException(401, "Enterprise query requires a Hub session")
+
+
+@router.get(f"/{QUERY_CONTRACT_PATH}", include_in_schema=False)
+def enterprise_query_contract(request: Request) -> Response:
+    _require_hub(request)
+    return Response(
+        status_code=204,
+        headers={
+            QUERY_CONTRACT_HEADER: MANAGED_QUERY_CONTRACT,
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
 @router.post(f"/{QUERY_PATH}")
 async def post_enterprise_query(
     body: EnterpriseQuestion,
@@ -65,13 +91,13 @@ async def post_enterprise_query(
     response: Response,
 ) -> dict[str, str]:
     grant = request.headers.get(TURN_HEADER, "")
-    if not grant or not runtime_token_matches(
-        os.environ.get("QWENPAW_RUNTIME_INTERNAL_TOKEN", ""),
-        request.headers.get("X-QwenPaw-Runtime-Token", ""),
-    ):
+    if not grant:
         raise HTTPException(401, "Enterprise query requires a Hub session")
+    _require_hub(request)
     if _query_slots.locked():
-        raise HTTPException(429, "The personal runtime is busy. Try again soon.")
+        raise HTTPException(
+            429, "The personal runtime is busy. Try again soon."
+        )
     try:
         async with _query_slots, asyncio.timeout(60):
             agent = await run_sync_io(_enterprise_agent, body.agent_id)

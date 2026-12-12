@@ -10,6 +10,8 @@ from cryptography.fernet import Fernet, InvalidToken
 
 from .database import connect_hub_database, utc_now
 
+OA_REQUEST_CIPHER = "OA_REQUEST_CIPHER"
+
 _SUMMARY = """
     SELECT request_key, order_id, action, expected_version, created_at, retry_of,
       (SELECT successor.request_key FROM hub_oa_requests AS successor
