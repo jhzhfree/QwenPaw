@@ -2764,7 +2764,11 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         alice_identity = lookup.return_value
         alice = client.get("/api/hub/me", headers=_headers(alice_token)).json()
         bob_identity = DirectoryIdentity(uuid.uuid4(), "bob@example.test", False)
-        lookup.return_value = bob_identity
+        identities = {
+            alice_identity.object_guid: alice_identity,
+            bob_identity.object_guid: bob_identity,
+        }
+        lookup.side_effect = identities.get
         bob_token = _ad_session(client, monkeypatch, bob_identity)
         bob = client.get("/api/hub/me", headers=_headers(bob_token)).json()
         grants = {}
@@ -2794,7 +2798,6 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         assert client.post(path + "/knowledge/search", headers=bob_headers, json={
             "question": "Purchase",
         }).json()["results"][0]["chunks"][0]["content"] == "bob policy"
-        lookup.return_value = alice_identity
         extra_libraries.append("KB_SHARED")
         presets = path + "/knowledge/presets"
         preset = client.post(presets, headers=alice_headers, json={
@@ -3085,7 +3088,7 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         policy = f"/identity/v1/workloads/{grants['alice']}/policy"
         assert client.get(policy, headers=alice_headers).status_code == 401
         assert client.get(policy, headers=_headers(secret)).json()["active"] is True
-        lookup.return_value = None
+        del identities[alice_identity.object_guid]
         time.sleep(0.3)
         assert client.get(policy, headers=_headers(secret)).json() == {"active": False}
         assert client.get(path + "/knowledge/bases", headers=alice_headers).status_code == 401
@@ -3097,10 +3100,9 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
             assert internal.post(TOOL_PATH + "/jira", headers=authorized, json=jira_query).status_code == 401
 
         check_path = "/api/hub/admin/enterprise/check"
-        lookup.return_value = bob_identity
         assert client.post(check_path, headers=bob_headers).status_code == 403
         admin_identity = DirectoryIdentity(uuid.uuid4(), "admin@example.test", True)
-        lookup.return_value = admin_identity
+        identities[admin_identity.object_guid] = admin_identity
         admin = _headers(_ad_session(client, monkeypatch, admin_identity))
         administrator = client.get("/api/hub/me", headers=admin).json()
         admin_config = client.get(path, headers=admin).json()
@@ -3148,9 +3150,7 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         ]
 
         diagnostic_path = "/api/hub/admin/enterprise/queries/"
-        lookup.return_value = bob_identity
         assert client.get(diagnostic_path + query_id, headers=bob_headers).status_code == 403
-        lookup.return_value = admin_identity
         report = client.get(diagnostic_path + query_id, headers=admin)
         assert report.status_code == 200 and "no-store" in report.headers["cache-control"]
         diagnostic = report.json()
