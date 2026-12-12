@@ -4984,3 +4984,180 @@ def test_support_upgrade_preserves_legacy_cases(tmp_path):
             == 200
         )
         assert client.get(inbox, headers=employee).json()["unread"] == 1
+
+
+def test_support_pending_reply_queue_ages_and_paginates_within_owner(
+    tmp_path, monkeypatch
+):
+    from qwenpaw.hub import support_cases
+
+    cases = "/api/hub/enterprise/me/support-cases"
+    queue = "/api/hub/admin/enterprise/support-cases"
+    observed = datetime.now(timezone.utc).replace(microsecond=0)
+    monkeypatch.setattr(support_cases, "utc_now", lambda: observed.isoformat())
+    with _client(tmp_path) as client:
+        admin = _headers(_register(client, "queue-operator"))
+        _, requester = _create_user(client, "requester")
+        _, colleague = _create_user(client, "colleague")
+        owner, other = _headers(requester), _headers(colleague)
+        entries = [
+            (str(uuid.uuid4()), owner, timedelta(hours=24)),
+            (str(uuid.uuid4()), owner, timedelta(hours=72)),
+            (str(uuid.uuid4()), owner, timedelta(hours=72)),
+            (str(uuid.uuid4()), owner, timedelta(hours=23, minutes=30)),
+            (str(uuid.uuid4()), other, timedelta(hours=80)),
+            (str(uuid.uuid4()), owner, None),
+        ]
+        for key, headers, wait in entries:
+            assert (
+                client.post(
+                    cases,
+                    headers=headers,
+                    json={
+                        "case_id": key,
+                        "service": "jira",
+                        "reason": "access",
+                    },
+                ).status_code
+                == 201
+            )
+            if wait is not None:
+                assert (
+                    client.post(
+                        f"{queue}/{key}/transition",
+                        headers=admin,
+                        json={"action": "claim", "revision": 1},
+                    ).status_code
+                    == 200
+                )
+                assert (
+                    client.post(
+                        f"{queue}/{key}/transition",
+                        headers=admin,
+                        json={
+                            "action": "request_followup",
+                            "revision": 2,
+                            "prompt": "check_access",
+                        },
+                    ).status_code
+                    == 200
+                )
+        with closing(sqlite3.connect(tmp_path / "control.db")) as db, db:
+            for index, (key, _, wait) in enumerate(entries):
+                db.execute(
+                    "UPDATE hub_support_cases SET created_at = ? WHERE case_id = ?",
+                    (
+                        (
+                            observed - timedelta(days=5, minutes=index)
+                        ).isoformat(),
+                        key,
+                    ),
+                )
+                if wait is not None:
+                    db.execute(
+                        "UPDATE hub_support_followups SET requested_at = ? WHERE case_id = ?",
+                        ((observed - wait).isoformat(), key),
+                    )
+
+        exact_day, first_long, second_long, recent, foreign, open_case = [
+            entry[0] for entry in entries
+        ]
+        assert (
+            client.get(f"{cases}/{open_case}", headers=owner).json()[
+                "reply_requested_at"
+            ]
+            is None
+        )
+        selection = {
+            "order": "oldest_reply",
+            "min_reply_hours": 24,
+            "limit": 1,
+        }
+        oldest, tied = sorted((first_long, second_long))
+        cursor = None
+        for key in [oldest, tied, exact_day]:
+            params = {**selection, "before": cursor} if cursor else selection
+            page = client.get(cases, headers=owner, params=params).json()
+            assert [row["case_id"] for row in page["items"]] == [key]
+            cursor = page["next_before"]
+        assert cursor is None
+        assert (
+            client.get(
+                cases, headers=owner, params={**selection, "before": foreign}
+            ).status_code
+            == 404
+        )
+        admin_rows = client.get(
+            queue,
+            headers=admin,
+            params={
+                "order": "oldest_reply",
+                "min_reply_hours": 72,
+                "assignment": "mine",
+            },
+        ).json()["items"]
+        assert [row["case_id"] for row in admin_rows] == [
+            foreign,
+            oldest,
+            tied,
+        ]
+        assert (
+            admin_rows[0]["reply_requested_at"]
+            == (observed - timedelta(hours=80)).isoformat()
+        )
+        assert (
+            client.get(queue, headers=owner, params=selection).status_code
+            == 403
+        )
+        for invalid in (
+            {"order": "unknown"},
+            {"min_reply_hours": 721},
+            {"min_reply_hours": 0},
+            {**selection, "needs_reply": False},
+        ):
+            assert (
+                client.get(cases, headers=owner, params=invalid).status_code
+                == 422
+            )
+        owner_rows = client.get(cases, headers=owner).json()["items"]
+        assert [row["case_id"] for row in owner_rows] == [
+            exact_day,
+            first_long,
+            second_long,
+            recent,
+            open_case,
+        ]
+
+        report = client.get(queue + "/summary/download", headers=admin).json()
+        assert report["reply_backlog"] == {
+            "at_least_24h": 4,
+            "at_least_72h": 3,
+        }
+        assert client.get(queue + "/summary?days=1", headers=admin).json()[
+            "reply_backlog"
+        ] == {
+            "at_least_24h": 0,
+            "at_least_72h": 0,
+        }
+        answered = client.post(
+            f"{cases}/{oldest}/transition",
+            headers=owner,
+            json={
+                "action": "answer_followup",
+                "revision": 3,
+                "answer": "confirmed",
+            },
+        ).json()
+        assert answered["reply_requested_at"] is None
+        assert (
+            client.get(
+                cases, headers=owner, params={**selection, "before": oldest}
+            ).status_code
+            == 404
+        )
+        assert client.get(queue + "/summary", headers=admin).json()[
+            "reply_backlog"
+        ] == {
+            "at_least_24h": 3,
+            "at_least_72h": 2,
+        }

@@ -402,6 +402,7 @@ export interface HubSupportCase {
   assignee_username?: string | null;
   assigned_to_me?: boolean;
   needs_reply?: boolean;
+  reply_requested_at?: string | null;
 }
 
 export interface HubSupportCaseDetail extends HubSupportCase {
@@ -431,6 +432,8 @@ export interface HubSupportFilters {
   since?: string;
   until?: string;
   needs_reply?: boolean;
+  order?: "newest" | "oldest_reply";
+  min_reply_hours?: number;
 }
 
 export interface HubSupportNotice {
@@ -468,6 +471,10 @@ export interface HubSupportSummary {
     closed: number;
     handoffs: number;
     mean_reply_minutes: number | null;
+  };
+  reply_backlog?: {
+    at_least_24h: number;
+    at_least_72h: number;
   };
   days: { date: string; total: number }[];
 }

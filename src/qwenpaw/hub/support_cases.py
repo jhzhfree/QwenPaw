@@ -25,13 +25,15 @@ CaseReason = Literal["access", "unavailable", "incorrect_result", "other"]
 CaseState = Literal["open", "assigned", "resolved", "withdrawn"]
 CaseResolution = Literal["restored", "policy_explained", "duplicate", "closed"]
 CaseAssignment = Literal["mine", "unassigned"]
+CaseOrder = Literal["newest", "oldest_reply"]
 FollowupPrompt = Literal["confirm_restored", "retry_query", "check_access"]
 FollowupAnswer = Literal["confirmed", "still_affected", "unable_to_check"]
 _CASE_LIMIT = 20
 
 _CASE_SELECT = """
     SELECT c.*, owner.username AS owner_username, assignee.username AS assignee_username,
-           pending.request_revision IS NOT NULL AS needs_reply
+           pending.request_revision IS NOT NULL AS needs_reply,
+           pending.requested_at AS reply_requested_at
     FROM hub_support_cases AS c
     JOIN hub_users AS owner ON owner.user_id = c.owner_user_id
     LEFT JOIN hub_users AS assignee
@@ -128,6 +130,7 @@ class SupportCaseStore:
                 "revision",
                 "created_at",
                 "updated_at",
+                "reply_requested_at",
             )
         }
         result["needs_reply"] = bool(row["needs_reply"])
@@ -252,6 +255,8 @@ class SupportCaseStore:
         since: str | None = None,
         until: str | None = None,
         needs_reply: bool | None = None,
+        order: CaseOrder = "newest",
+        min_reply_hours: int | None = None,
     ) -> dict:
         clauses, params = [], []
         if not admin:
@@ -262,6 +267,14 @@ class SupportCaseStore:
             params.append(actor)
         elif assignment == "unassigned":
             clauses.append("assignee.user_id IS NULL")
+        if order == "oldest_reply" or min_reply_hours is not None:
+            clauses.append("pending.requested_at IS NOT NULL")
+        if min_reply_hours is not None:
+            clauses.append("pending.requested_at <= ?")
+            cutoff = datetime.fromisoformat(utc_now()) - timedelta(
+                hours=min_reply_hours
+            )
+            params.append(cutoff.isoformat())
         for value, clause in (
             (state, "c.state = ?"),
             (service, "c.service = ?"),
@@ -276,6 +289,15 @@ class SupportCaseStore:
         scope = (
             " WHERE " + " AND ".join(clauses) if clauses else " WHERE 1 = 1"
         )
+        if order == "oldest_reply":
+            timestamp_column, timestamp_key = (
+                "pending.requested_at",
+                "reply_requested_at",
+            )
+            direction, comparison = "ASC", ">"
+        else:
+            timestamp_column, timestamp_key = "c.created_at", "created_at"
+            direction, comparison = "DESC", "<"
         with connect_hub_database(self.database) as db:
             db.execute("BEGIN")
             if before is not None:
@@ -285,12 +307,14 @@ class SupportCaseStore:
                 ).fetchone()
                 if cursor is None:
                     raise _not_found()
-                scope += " AND (c.created_at, c.case_id) < (?, ?)"
-                params.extend((cursor["created_at"], cursor["case_id"]))
+                scope += (
+                    f" AND ({timestamp_column}, c.case_id) {comparison} (?, ?)"
+                )
+                params.extend((cursor[timestamp_key], cursor["case_id"]))
             rows = db.execute(
                 _CASE_SELECT
                 + scope
-                + " ORDER BY c.created_at DESC, c.case_id DESC LIMIT ?",
+                + f" ORDER BY {timestamp_column} {direction}, c.case_id {direction} LIMIT ?",
                 (*params, limit + 1),
             ).fetchall()
         items = [
@@ -563,6 +587,10 @@ class SupportCaseStore:
         }
         elapsed_minutes = 0.0
         period = (first.isoformat(), observed.isoformat())
+        cutoffs = tuple(
+            (observed - timedelta(hours=hours)).isoformat()
+            for hours in (24, 72)
+        )
         with connect_hub_database(self.database) as db:
             db.execute("BEGIN")
             rows = db.execute(
@@ -583,11 +611,7 @@ class SupportCaseStore:
                 WHERE c.created_at >= ? AND c.created_at <= ?
                 GROUP BY day, c.state, c.service, c.reason
                 """,
-                (
-                    (observed - timedelta(hours=24)).isoformat(),
-                    (observed - timedelta(hours=72)).isoformat(),
-                    *period,
-                ),
+                (*cutoffs, *period),
             ).fetchall()
             workflow = dict(
                 db.execute(
@@ -598,6 +622,10 @@ class SupportCaseStore:
                 SELECT COUNT(*) AS requested, COUNT(f.reply_revision) AS answered,
                     COUNT(f.closed_revision) AS closed,
                     COUNT(*) - COUNT(f.reply_revision) - COUNT(f.closed_revision) AS pending,
+                    COUNT(CASE WHEN f.reply_revision IS NULL AND f.closed_revision IS NULL
+                        AND f.requested_at <= ? THEN 1 END) AS at_least_24h,
+                    COUNT(CASE WHEN f.reply_revision IS NULL AND f.closed_revision IS NULL
+                        AND f.requested_at <= ? THEN 1 END) AS at_least_72h,
                     ROUND(AVG((julianday(reply.occurred_at) - julianday(f.requested_at)) * 1440)) AS mean_reply_minutes,
                     (SELECT COUNT(*) FROM cohort JOIN hub_support_case_events USING(case_id)
                      WHERE action = 'handoff') AS handoffs
@@ -605,9 +633,13 @@ class SupportCaseStore:
                 LEFT JOIN hub_support_case_events AS reply
                     ON reply.case_id = f.case_id AND reply.revision = f.reply_revision
                 """,
-                    period,
+                    (*period, *cutoffs),
                 ).fetchone()
             )
+        reply_backlog = {
+            name: workflow.pop(name)
+            for name in ("at_least_24h", "at_least_72h")
+        }
         for row in rows:
             total = row["total"]
             daily[row["day"]] += total
@@ -627,6 +659,7 @@ class SupportCaseStore:
             "by_reason": by_reason,
             "attention": attention,
             "workflow": workflow,
+            "reply_backlog": reply_backlog,
             "mean_resolution_minutes": round(
                 elapsed_minutes / by_state["resolved"]
             )

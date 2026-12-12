@@ -14,6 +14,7 @@ from .operations import HubOperationsStore
 from .support_cases import (
     AdminCaseUpdate,
     CaseAssignment,
+    CaseOrder,
     CaseReason,
     CaseService,
     CaseState,
@@ -35,11 +36,19 @@ class CaseFilters(BaseModel):
     since: date | None = None
     until: date | None = None
     needs_reply: bool | None = None
+    order: CaseOrder = "newest"
+    min_reply_hours: int | None = Field(default=None, ge=1, le=720)
 
     @model_validator(mode="after")
-    def validate_period(self) -> CaseFilters:
+    def validate_filters(self) -> CaseFilters:
         if self.since and self.until and self.since > self.until:
             raise ValueError("Start date must not follow end date")
+        if self.needs_reply is False and (
+            self.order == "oldest_reply" or self.min_reply_hours is not None
+        ):
+            raise ValueError(
+                "Reply aging requires cases with a pending follow-up"
+            )
         return self
 
     def parameters(self) -> dict:

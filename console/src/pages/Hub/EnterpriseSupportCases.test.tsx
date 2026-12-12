@@ -7,7 +7,10 @@ import EnterpriseSupportCases, {
 } from "./EnterpriseSupportCases";
 
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({
+    t: (key: string, params?: { hours?: number }) =>
+      params?.hours ? `${key}.${params.hours}` : key,
+  }),
 }));
 vi.mock("../../api/modules/hub", () => ({
   hubApi: {
@@ -45,6 +48,47 @@ const openCase: HubSupportCaseDetail = {
     },
   ],
 };
+
+it("filters cases by minimum reply wait and sends the selected queue order", async () => {
+  vi.mocked(hubApi.supportCases).mockResolvedValue({
+    items: [
+      {
+        ...openCase,
+        state: "assigned",
+        needs_reply: true,
+        reply_requested_at: time,
+      },
+    ],
+    next_before: "3c311111-2222-4333-8444-555555555554",
+  });
+  render(<EnterpriseSupportCases />);
+  fireEvent.mouseDown(
+    screen.getByRole("combobox", { name: "hub.support.queue.orderLabel" }),
+  );
+  fireEvent.click(await screen.findByText("hub.support.queue.oldest_reply"));
+  fireEvent.mouseDown(
+    screen.getByRole("combobox", { name: "hub.support.queue.waitLabel" }),
+  );
+  fireEvent.click(await screen.findByText("hub.support.queue.waitHours.24"));
+  expect(
+    screen.getByRole("checkbox", { name: "hub.support.followup.filter" }),
+  ).toBeChecked();
+  fireEvent.click(screen.getByRole("button", { name: "hub.support.load" }));
+  await screen.findByText(/hub\.support\.queue\.waitSince/);
+  expect(hubApi.supportCases).toHaveBeenCalledWith(
+    false,
+    { order: "oldest_reply", min_reply_hours: 24 },
+    undefined,
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.support.queue.next" }),
+  );
+  expect(hubApi.supportCases).toHaveBeenLastCalledWith(
+    false,
+    { order: "oldest_reply", min_reply_hours: 24 },
+    "3c311111-2222-4333-8444-555555555554",
+  );
+});
 
 beforeEach(() => {
   vi.clearAllMocks();

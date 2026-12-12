@@ -5051,6 +5051,16 @@
         "handoffs": "Handoffs",
         "mean_reply_minutes": "Mean reply time (minutes)"
       },
+      "queue": {
+        "waitLabel": "Minimum reply wait",
+        "waitHours": "At least {{hours}} hours",
+        "orderLabel": "Case order",
+        "newest": "Newest cases",
+        "oldest_reply": "Longest reply wait",
+        "waitSince": "Awaiting reply since",
+        "backlog": "Pending reply backlog",
+        "next": "Next page of cases"
+      },
       "followup": {
         "title": "Employee follow-up",
         "filter": "Waiting for an employee reply",

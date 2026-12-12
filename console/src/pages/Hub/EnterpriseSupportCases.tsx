@@ -88,6 +88,8 @@ export default function EnterpriseSupportCases({
   const invalidDates = Boolean(
     filters.since && filters.until && filters.since > filters.until,
   );
+  const replyRequired =
+    filters.min_reply_hours !== undefined || filters.order === "oldest_reply";
 
   useEffect(() => {
     if (suggestedReceipt) {
@@ -282,8 +284,8 @@ export default function EnterpriseSupportCases({
             </label>
           ))}
           <Checkbox
-            checked={filters.needs_reply === true}
-            disabled={busy}
+            checked={filters.needs_reply === true || replyRequired}
+            disabled={busy || replyRequired}
             onChange={(event) =>
               setFilters({
                 ...filters,
@@ -293,6 +295,27 @@ export default function EnterpriseSupportCases({
           >
             {t("hub.support.followup.filter")}
           </Checkbox>
+          <Select<number>
+            allowClear
+            aria-label={t("hub.support.queue.waitLabel")}
+            placeholder={t("hub.support.queue.waitLabel")}
+            value={filters.min_reply_hours}
+            disabled={busy}
+            options={[24, 72].map((hours) => ({
+              value: hours,
+              label: t("hub.support.queue.waitHours", { hours }),
+            }))}
+            onChange={(value) =>
+              setFilters({ ...filters, min_reply_hours: value })
+            }
+          />
+          <Select<NonNullable<HubSupportFilters["order"]>>
+            aria-label={t("hub.support.queue.orderLabel")}
+            value={filters.order ?? "newest"}
+            disabled={busy}
+            options={options("queue", ["newest", "oldest_reply"] as const)}
+            onChange={(value) => setFilters({ ...filters, order: value })}
+          />
           <Button disabled={busy || invalidDates} onClick={() => loadCases()}>
             {t("hub.support.load")}
           </Button>
@@ -301,7 +324,7 @@ export default function EnterpriseSupportCases({
               disabled={busy || applied !== filters}
               onClick={() => loadCases(page.next_before ?? undefined)}
             >
-              {t("hub.support.older")}
+              {t("hub.support.queue.next")}
             </Button>
           )}
         </Space>
@@ -354,6 +377,12 @@ export default function EnterpriseSupportCases({
                   {stateTag(item.state)}{" "}
                   {item.needs_reply && (
                     <Tag>{t("hub.support.followup.status.pending")}</Tag>
+                  )}
+                  {item.reply_requested_at && (
+                    <Typography.Text>
+                      {t("hub.support.queue.waitSince")}{" "}
+                      {displayTime(item.reply_requested_at)}
+                    </Typography.Text>
                   )}
                   {t(`hub.support.service.${item.service}`)}
                   {t(`hub.support.reason.${item.reason}`)}{" "}
@@ -764,6 +793,21 @@ export function EnterpriseSupportSummary() {
                     {t(`hub.support.summary.${key}`)} · {value ?? "—"}
                   </Tag>
                 ))}
+              </Space>
+            )}
+            {report.reply_backlog && (
+              <Space wrap>
+                <Typography.Text strong>
+                  {t("hub.support.queue.backlog")}
+                </Typography.Text>
+                <Tag>
+                  {t("hub.support.queue.waitHours", { hours: 24 })} ·{" "}
+                  {report.reply_backlog.at_least_24h}
+                </Tag>
+                <Tag>
+                  {t("hub.support.queue.waitHours", { hours: 72 })} ·{" "}
+                  {report.reply_backlog.at_least_72h}
+                </Tag>
               </Space>
             )}
             <details>

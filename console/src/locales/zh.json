@@ -4876,6 +4876,16 @@
         "handoffs": "已交接",
         "mean_reply_minutes": "平均回复时间（分钟）"
       },
+      "queue": {
+        "waitLabel": "最短待回复时长",
+        "waitHours": "满 {{hours}} 小时",
+        "orderLabel": "工单排序",
+        "newest": "最新创建",
+        "oldest_reply": "等待回复最久",
+        "waitSince": "开始等待回复于",
+        "backlog": "待回复积压",
+        "next": "下一页工单"
+      },
       "followup": {
         "title": "员工追问",
         "filter": "仅显示待员工回复的工单",
