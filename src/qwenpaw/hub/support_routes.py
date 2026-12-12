@@ -21,6 +21,7 @@ from .support_cases import (
     NewSupportCase,
     SupportCaseStore,
 )
+from .support_inbox import AcknowledgeNotices, Number, SupportInbox
 
 
 class CaseFilters(BaseModel):
@@ -33,6 +34,7 @@ class CaseFilters(BaseModel):
     reason: CaseReason | None = None
     since: date | None = None
     until: date | None = None
+    needs_reply: bool | None = None
 
     @model_validator(mode="after")
     def validate_period(self) -> CaseFilters:
@@ -55,6 +57,7 @@ def support_case_router(
     operations: HubOperationsStore, require_user, require_admin
 ) -> APIRouter:
     cases = SupportCaseStore(operations.database_path)
+    inbox = SupportInbox(operations.database_path)
 
     def private_response(response: Response) -> None:
         response.headers["Cache-Control"] = "private, no-store"
@@ -64,6 +67,8 @@ def support_case_router(
     )
     employee_path = "/enterprise/me/support-cases"
     admin_path = "/admin/enterprise/support-cases"
+    employee_inbox = "/enterprise/me/support-inbox"
+    admin_inbox = "/admin/enterprise/support-inbox"
 
     def linked_receipt(key: UUID4, user: HubUser, *, admin: bool) -> dict:
         pointer = cases.receipt_pointer(user.user_id, str(key), admin=admin)
@@ -142,6 +147,13 @@ def support_case_router(
     ) -> dict:
         return cases.report(days, datetime.now(timezone.utc))
 
+    @router.get(admin_path + "/assignees")
+    def administrator_assignees(
+        q: Annotated[str, Query(max_length=80)] = "",
+        user: HubUser = Depends(require_admin),
+    ) -> dict:
+        return {"items": cases.assignees(user.user_id, q)}
+
     @router.get(admin_path + "/summary/download")
     def administrator_export(
         response: Response,
@@ -173,5 +185,49 @@ def support_case_router(
         user: HubUser = Depends(require_admin),
     ) -> dict:
         return cases.update(user.user_id, str(key), body)
+
+    @router.get(employee_inbox)
+    def employee_notifications(
+        before: Number | None = None,
+        limit: Annotated[int, Query(ge=1, le=50)] = 20,
+        unread_only: bool = False,
+        user: HubUser = Depends(require_user),
+    ) -> dict:
+        return inbox.listing(
+            user.user_id,
+            "employee",
+            unread_only=unread_only,
+            before=before,
+            limit=limit,
+        )
+
+    @router.get(admin_inbox)
+    def administrator_notifications(
+        before: Number | None = None,
+        limit: Annotated[int, Query(ge=1, le=50)] = 20,
+        unread_only: bool = False,
+        user: HubUser = Depends(require_admin),
+    ) -> dict:
+        return inbox.listing(
+            user.user_id,
+            "admin",
+            unread_only=unread_only,
+            before=before,
+            limit=limit,
+        )
+
+    @router.post(employee_inbox + "/read")
+    def employee_acknowledge(
+        body: AcknowledgeNotices,
+        user: HubUser = Depends(require_user),
+    ) -> dict:
+        return inbox.acknowledge(user.user_id, "employee", body.ids)
+
+    @router.post(admin_inbox + "/read")
+    def administrator_acknowledge(
+        body: AcknowledgeNotices,
+        user: HubUser = Depends(require_admin),
+    ) -> dict:
+        return inbox.acknowledge(user.user_id, "admin", body.ids)
 
     return router

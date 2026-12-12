@@ -18,21 +18,29 @@ from pydantic import (
 
 from ..enterprise_chat import QUERY_ID_PATTERN
 from .database import connect_hub_database, utc_now
+from .support_inbox import notify
 
 CaseService = Literal["general", "knowledge", "jira", "oa", "gitlab"]
 CaseReason = Literal["access", "unavailable", "incorrect_result", "other"]
 CaseState = Literal["open", "assigned", "resolved", "withdrawn"]
 CaseResolution = Literal["restored", "policy_explained", "duplicate", "closed"]
 CaseAssignment = Literal["mine", "unassigned"]
+FollowupPrompt = Literal["confirm_restored", "retry_query", "check_access"]
+FollowupAnswer = Literal["confirmed", "still_affected", "unable_to_check"]
 _CASE_LIMIT = 20
 
 _CASE_SELECT = """
-    SELECT c.*, owner.username AS owner_username, assignee.username AS assignee_username
+    SELECT c.*, owner.username AS owner_username, assignee.username AS assignee_username,
+           pending.request_revision IS NOT NULL AS needs_reply
     FROM hub_support_cases AS c
     JOIN hub_users AS owner ON owner.user_id = c.owner_user_id
     LEFT JOIN hub_users AS assignee
       ON assignee.user_id = c.assignee_user_id AND assignee.role = 'admin' AND assignee.disabled = 0
+         AND assignee.deleted_at IS NULL
+    LEFT JOIN hub_support_followups AS pending
+      ON pending.case_id = c.case_id AND pending.reply_revision IS NULL AND pending.closed_revision IS NULL
 """
+_ACTIVE_ADMIN = "role = 'admin' AND disabled = 0 AND deleted_at IS NULL"
 
 
 class NewSupportCase(BaseModel):
@@ -49,23 +57,46 @@ class NewSupportCase(BaseModel):
 class EmployeeCaseUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    action: Literal["withdraw", "reopen"]
+    action: Literal["withdraw", "reopen", "answer_followup"]
     revision: int = Field(ge=1, strict=True)
+    answer: FollowupAnswer | None = None
+
+    @model_validator(mode="after")
+    def validate_answer(self) -> EmployeeCaseUpdate:
+        if (self.action == "answer_followup") != (self.answer is not None):
+            raise ValueError(
+                "An answer is required only when replying to a follow-up"
+            )
+        return self
 
 
 class AdminCaseUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    action: Literal["claim", "release", "resolve"]
+    action: Literal[
+        "claim",
+        "release",
+        "resolve",
+        "handoff",
+        "request_followup",
+        "cancel_followup",
+    ]
     revision: int = Field(ge=1, strict=True)
     resolution: CaseResolution | None = None
+    assignee_id: Annotated[
+        str, StringConstraints(pattern=QUERY_ID_PATTERN)
+    ] | None = None
+    prompt: FollowupPrompt | None = None
 
     @model_validator(mode="after")
-    def require_resolution(self) -> AdminCaseUpdate:
-        if (self.action == "resolve") != (self.resolution is not None):
-            raise ValueError(
-                "Resolution is required only when resolving a support case"
-            )
+    def validate_action_fields(self) -> AdminCaseUpdate:
+        for action, field in (
+            ("resolve", "resolution"),
+            ("handoff", "assignee_id"),
+            ("request_followup", "prompt"),
+        ):
+            if (self.action == action) != (getattr(self, field) is not None):
+                raise ValueError(f"{field} is required only for {action}")
         return self
 
 
@@ -99,6 +130,7 @@ class SupportCaseStore:
                 "updated_at",
             )
         }
+        result["needs_reply"] = bool(row["needs_reply"])
         if admin_id is not None:
             result["owner_username"] = row["owner_username"]
             result["assignee_username"] = row["assignee_username"]
@@ -219,6 +251,7 @@ class SupportCaseStore:
         assignment: str | None = None,
         since: str | None = None,
         until: str | None = None,
+        needs_reply: bool | None = None,
     ) -> dict:
         clauses, params = [], []
         if not admin:
@@ -235,6 +268,7 @@ class SupportCaseStore:
             (reason, "c.reason = ?"),
             (since, "c.created_at >= ?"),
             (until, "c.created_at < ?"),
+            (needs_reply, "(pending.request_revision IS NOT NULL) = ?"),
         ):
             if value is not None:
                 clauses.append(clause)
@@ -276,15 +310,50 @@ class SupportCaseStore:
                 raise _not_found()
             events = db.execute(
                 """
-                SELECT revision, action, actor_role, resolution, occurred_at
-                FROM hub_support_case_events WHERE case_id = ? ORDER BY revision
+                SELECT e.revision, e.action, e.actor_role, e.resolution, e.occurred_at,
+                    asked.prompt, replied.answer
+                FROM hub_support_case_events AS e
+                LEFT JOIN hub_support_followups AS asked
+                    ON asked.case_id = e.case_id AND asked.request_revision = e.revision
+                LEFT JOIN hub_support_followups AS replied
+                    ON replied.case_id = e.case_id AND replied.reply_revision = e.revision
+                WHERE e.case_id = ? ORDER BY e.revision
                 """,
                 (key,),
             ).fetchall()
+            followup = db.execute(
+                """
+                SELECT request_revision, prompt, requested_at, answer,
+                    CASE WHEN reply_revision IS NOT NULL THEN 'answered'
+                         WHEN closed_revision IS NOT NULL THEN 'closed' ELSE 'pending' END AS status
+                FROM hub_support_followups WHERE case_id = ? ORDER BY request_revision DESC LIMIT 1
+                """,
+                (key,),
+            ).fetchone()
         return {
             **self._project(row, admin_id=actor if admin else None),
-            "events": [dict(event) for event in events],
+            "events": [
+                {
+                    name: value
+                    for name, value in dict(event).items()
+                    if name not in ("prompt", "answer") or value is not None
+                }
+                for event in events
+            ],
+            "followup": dict(followup) if followup else None,
         }
+
+    def assignees(self, actor: str, query: str) -> list[dict]:
+        with connect_hub_database(self.database) as db:
+            rows = db.execute(
+                f"""
+                SELECT user_id, username FROM hub_users
+                WHERE {_ACTIVE_ADMIN} AND user_id != ? AND instr(lower(username), lower(?)) > 0
+                ORDER BY username, user_id LIMIT 20
+                """,
+                (actor, query.strip()),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def receipt_pointer(
         self, actor: str, key: str, *, admin: bool
@@ -310,6 +379,15 @@ class SupportCaseStore:
                 not admin and current["owner_user_id"] != actor
             ):
                 raise _not_found()
+            if (
+                admin
+                and db.execute(
+                    f"SELECT 1 FROM hub_users WHERE user_id = ? AND {_ACTIVE_ADMIN}",
+                    (actor,),
+                ).fetchone()
+                is None
+            ):
+                raise HTTPException(403, "Administrator permission required")
             if current["revision"] != body.revision:
                 raise HTTPException(
                     409, "Support case changed. Reload the current details."
@@ -317,6 +395,10 @@ class SupportCaseStore:
             state, action = current["state"], body.action
             handler = current["assignee_user_id"]
             active_handler = current["assignee_username"] is not None
+            handled_by_actor = (
+                state == "assigned" and active_handler and handler == actor
+            )
+            pending = current["needs_reply"]
             assignee, resolution = None, None
             if (
                 not admin
@@ -336,24 +418,57 @@ class SupportCaseStore:
                 )
             ):
                 target, assignee = "assigned", actor
-            elif (
-                admin
-                and action == "release"
-                and state == "assigned"
-                and handler == actor
-            ):
+            elif admin and action == "release" and handled_by_actor:
                 target = "open"
             elif (
-                admin
+                isinstance(body, AdminCaseUpdate)
                 and action == "resolve"
-                and state == "assigned"
-                and handler == actor
+                and handled_by_actor
             ):
                 target, assignee, resolution = (
                     "resolved",
                     actor,
                     body.resolution,
                 )
+            elif (
+                isinstance(body, AdminCaseUpdate)
+                and action == "handoff"
+                and handled_by_actor
+            ):
+                assignee = body.assignee_id
+                if (
+                    assignee == actor
+                    or db.execute(
+                        f"SELECT 1 FROM hub_users WHERE user_id = ? AND {_ACTIVE_ADMIN}",
+                        (assignee,),
+                    ).fetchone()
+                    is None
+                ):
+                    raise HTTPException(
+                        422, "Choose another active administrator"
+                    )
+                target = "assigned"
+            elif (
+                admin
+                and action == "request_followup"
+                and handled_by_actor
+                and not pending
+            ):
+                target, assignee = "assigned", actor
+            elif (
+                admin
+                and action == "cancel_followup"
+                and handled_by_actor
+                and pending
+            ):
+                target, assignee = "assigned", actor
+            elif (
+                not admin
+                and action == "answer_followup"
+                and state == "assigned"
+                and pending
+            ):
+                target, assignee = "assigned", handler
             else:
                 raise HTTPException(
                     409, "Support case action unavailable in the current state"
@@ -377,6 +492,52 @@ class SupportCaseStore:
                 resolution,
                 now,
             )
+            if (
+                isinstance(body, AdminCaseUpdate)
+                and action == "request_followup"
+            ):
+                db.execute(
+                    """
+                    INSERT INTO hub_support_followups(case_id, request_revision, prompt, requested_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (key, revision, body.prompt, now),
+                )
+            elif (
+                isinstance(body, EmployeeCaseUpdate)
+                and action == "answer_followup"
+            ):
+                db.execute(
+                    """
+                    UPDATE hub_support_followups SET reply_revision = ?, answer = ?
+                    WHERE case_id = ? AND reply_revision IS NULL AND closed_revision IS NULL
+                    """,
+                    (revision, body.answer, key),
+                )
+            elif pending and action in (
+                "release",
+                "resolve",
+                "withdraw",
+                "cancel_followup",
+            ):
+                db.execute(
+                    """
+                    UPDATE hub_support_followups SET closed_revision = ?
+                    WHERE case_id = ? AND reply_revision IS NULL AND closed_revision IS NULL
+                    """,
+                    (revision, key),
+                )
+            owner = current["owner_user_id"]
+            if admin and owner != actor:
+                notify(db, owner, "employee", key, revision)
+            if action == "handoff":
+                notify(db, assignee, "admin", key, revision)
+            elif (
+                action in ("answer_followup", "withdraw")
+                and active_handler
+                and handler != actor
+            ):
+                notify(db, handler, "admin", key, revision)
             return self._project(
                 self._row(db, key), admin_id=actor if admin else None
             )
@@ -401,7 +562,9 @@ class SupportCaseStore:
             "active_at_least_72h": 0,
         }
         elapsed_minutes = 0.0
+        period = (first.isoformat(), observed.isoformat())
         with connect_hub_database(self.database) as db:
+            db.execute("BEGIN")
             rows = db.execute(
                 """
                 SELECT substr(c.created_at, 1, 10) AS day, c.state, c.service, c.reason, COUNT(*) AS total,
@@ -416,17 +579,35 @@ class SupportCaseStore:
                         ELSE 0 END) AS elapsed_minutes
                 FROM hub_support_cases AS c
                 LEFT JOIN hub_users AS active ON active.user_id = c.assignee_user_id
-                    AND active.role = 'admin' AND active.disabled = 0
+                    AND active.role = 'admin' AND active.disabled = 0 AND active.deleted_at IS NULL
                 WHERE c.created_at >= ? AND c.created_at <= ?
                 GROUP BY day, c.state, c.service, c.reason
                 """,
                 (
                     (observed - timedelta(hours=24)).isoformat(),
                     (observed - timedelta(hours=72)).isoformat(),
-                    first.isoformat(),
-                    observed.isoformat(),
+                    *period,
                 ),
             ).fetchall()
+            workflow = dict(
+                db.execute(
+                    """
+                WITH cohort AS (
+                    SELECT case_id FROM hub_support_cases WHERE created_at >= ? AND created_at <= ?
+                )
+                SELECT COUNT(*) AS requested, COUNT(f.reply_revision) AS answered,
+                    COUNT(f.closed_revision) AS closed,
+                    COUNT(*) - COUNT(f.reply_revision) - COUNT(f.closed_revision) AS pending,
+                    ROUND(AVG((julianday(reply.occurred_at) - julianday(f.requested_at)) * 1440)) AS mean_reply_minutes,
+                    (SELECT COUNT(*) FROM cohort JOIN hub_support_case_events USING(case_id)
+                     WHERE action = 'handoff') AS handoffs
+                FROM cohort JOIN hub_support_followups AS f USING(case_id)
+                LEFT JOIN hub_support_case_events AS reply
+                    ON reply.case_id = f.case_id AND reply.revision = f.reply_revision
+                """,
+                    period,
+                ).fetchone()
+            )
         for row in rows:
             total = row["total"]
             daily[row["day"]] += total
@@ -445,6 +626,7 @@ class SupportCaseStore:
             "by_service": by_service,
             "by_reason": by_reason,
             "attention": attention,
+            "workflow": workflow,
             "mean_resolution_minutes": round(
                 elapsed_minutes / by_state["resolved"]
             )

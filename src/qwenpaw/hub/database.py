@@ -510,6 +510,41 @@ CREATE TABLE IF NOT EXISTS hub_support_case_events (
     PRIMARY KEY (case_id, revision)
 );
 
+CREATE TABLE IF NOT EXISTS hub_support_followups (
+    case_id TEXT NOT NULL,
+    request_revision INTEGER NOT NULL,
+    prompt TEXT NOT NULL CHECK(prompt IN ('confirm_restored', 'retry_query', 'check_access')),
+    requested_at TEXT NOT NULL,
+    reply_revision INTEGER,
+    answer TEXT CHECK(answer IN ('confirmed', 'still_affected', 'unable_to_check')),
+    closed_revision INTEGER,
+    PRIMARY KEY (case_id, request_revision),
+    FOREIGN KEY (case_id, request_revision)
+        REFERENCES hub_support_case_events(case_id, revision) ON DELETE CASCADE,
+    CHECK((reply_revision IS NULL) = (answer IS NULL)),
+    CHECK(reply_revision IS NULL OR closed_revision IS NULL)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_support_followup_pending
+    ON hub_support_followups(case_id) WHERE reply_revision IS NULL AND closed_revision IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_support_followup_reply
+    ON hub_support_followups(case_id, reply_revision) WHERE reply_revision IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS hub_support_notifications (
+    notification_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    recipient_user_id TEXT NOT NULL REFERENCES hub_users(user_id) ON DELETE CASCADE,
+    audience TEXT NOT NULL CHECK(audience IN ('employee', 'admin')),
+    case_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    read_at TEXT,
+    FOREIGN KEY (case_id, revision)
+        REFERENCES hub_support_case_events(case_id, revision) ON DELETE CASCADE,
+    UNIQUE (case_id, revision, recipient_user_id, audience)
+);
+CREATE INDEX IF NOT EXISTS idx_support_notice_recipient
+    ON hub_support_notifications(recipient_user_id, audience, notification_id DESC);
+CREATE INDEX IF NOT EXISTS idx_support_notice_unread
+    ON hub_support_notifications(recipient_user_id, audience, notification_id DESC) WHERE read_at IS NULL;
+
 CREATE TABLE IF NOT EXISTS hub_enterprise_check_snapshots (
     sequence INTEGER PRIMARY KEY AUTOINCREMENT,
     owner_user_id TEXT NOT NULL REFERENCES hub_users(user_id) ON DELETE CASCADE,
