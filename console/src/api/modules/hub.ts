@@ -257,18 +257,44 @@ export interface HubEnterpriseCheck<
   >;
 }
 
+export type HubConsoleQuerySource =
+  | "knowledge_console"
+  | "jira_console"
+  | "oa_console";
+
 export interface HubEnterpriseQuerySummary {
   query_id: string;
   created_at: string;
   status: number | null;
-  source?: "knowledge_console";
+  source?: HubConsoleQuerySource;
+  failed_reads?: number;
 }
 
 export interface HubEnterpriseHistoryFilters {
-  source?: "knowledge_console";
+  source?: HubConsoleQuerySource | "assistant";
   outcome?: "success" | "error";
   since?: string;
   until?: string;
+  service?: HubEmployeeEnterpriseService;
+  read_errors?: boolean;
+}
+
+interface HubTrafficCounts {
+  total: number;
+  failed: number;
+}
+
+export interface HubEnterpriseTraffic {
+  since: string;
+  until: string;
+  observed_at: string;
+  queries: HubTrafficCounts;
+  sources: Record<
+    HubConsoleQuerySource | "assistant" | "other",
+    HubTrafficCounts
+  >;
+  services: Record<HubEmployeeEnterpriseService, HubTrafficCounts>;
+  days: ({ date: string } & HubTrafficCounts)[];
 }
 
 export interface HubEnterpriseQueryReceipt extends HubEnterpriseQuerySummary {
@@ -426,6 +452,14 @@ export interface HubSettings {
   available_provisioners: string[];
 }
 
+function queryIdHeader(onQueryId?: (id: string) => void) {
+  if (!onQueryId) return undefined;
+  return (headers: Headers) => {
+    const id = headers.get("X-QwenPaw-Enterprise-Query-Id");
+    if (id) onQueryId(id);
+  };
+}
+
 async function request<T>(
   path: string,
   init?: RequestInit,
@@ -499,6 +533,8 @@ export const hubApi = {
     request<HubEnterpriseQueryDiagnostics>(
       `/hub/admin/enterprise/queries/${encodeURIComponent(id)}`,
     ),
+  enterpriseTraffic: (days: number) =>
+    request<HubEnterpriseTraffic>(`/hub/admin/enterprise/traffic?days=${days}`),
   myEnterpriseCheck: () =>
     request<HubEnterpriseCheck<HubEmployeeEnterpriseService>>(
       "/hub/enterprise/me/check",
@@ -514,7 +550,7 @@ export const hubApi = {
   ) => {
     const query = new URLSearchParams();
     for (const [key, value] of Object.entries(filters)) {
-      if (value) query.set(key, value);
+      if (value) query.set(key, String(value));
     }
     if (before) query.set("before", before);
     return request<{
@@ -543,10 +579,7 @@ export const hubApi = {
         body: JSON.stringify({ agent_id: agentId, question }),
         signal,
       },
-      (headers) => {
-        const id = headers.get("X-QwenPaw-Enterprise-Query-Id");
-        if (id) onQueryId(id);
-      },
+      queryIdHeader(onQueryId),
     ),
   enterpriseKnowledgeBases: () =>
     request<HubKnowledgeBase[]>("/hub/enterprise/knowledge/bases"),
@@ -669,27 +702,42 @@ export const hubApi = {
     request<void>(`/hub/enterprise/jira/bookmarks/${encodeURIComponent(key)}`, {
       method: "DELETE",
     }),
-  enterpriseJiraQuery: (project: string, issue?: string) =>
-    request<Record<string, unknown>>("/hub/enterprise/jira/query", {
-      method: "POST",
-      body: JSON.stringify({ project, issue: issue || undefined }),
-    }),
+  enterpriseJiraQuery: (
+    project: string,
+    issue?: string,
+    onQueryId?: (id: string) => void,
+  ) =>
+    request<Record<string, unknown>>(
+      "/hub/enterprise/jira/query",
+      {
+        method: "POST",
+        body: JSON.stringify({ project, issue: issue || undefined }),
+      },
+      queryIdHeader(onQueryId),
+    ),
   enterpriseJiraSearch: (
     project: string,
     startAt: number,
     days?: HubJiraWindow,
+    onQueryId?: (id: string) => void,
   ) =>
-    request<HubJiraPage>("/hub/enterprise/jira/search", {
-      method: "POST",
-      body: JSON.stringify({
-        project,
-        start_at: startAt,
-        updated_within_days: days,
-      }),
-    }),
-  enterpriseWorkOrder: (id: string) =>
+    request<HubJiraPage>(
+      "/hub/enterprise/jira/search",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          project,
+          start_at: startAt,
+          updated_within_days: days,
+        }),
+      },
+      queryIdHeader(onQueryId),
+    ),
+  enterpriseWorkOrder: (id: string, onQueryId?: (id: string) => void) =>
     request<Record<string, unknown>>(
       `/hub/enterprise/oa/work-orders/${encodeURIComponent(id)}`,
+      undefined,
+      queryIdHeader(onQueryId),
     ),
   enterpriseDecision: (
     id: string,

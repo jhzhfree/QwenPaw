@@ -83,6 +83,11 @@ export default function EnterpriseQueryDiagnostics() {
               <Descriptions.Item label={t("hub.table.time")}>
                 {formatDate(report.created_at, i18n.language)}
               </Descriptions.Item>
+              <Descriptions.Item label={t("hub.enterprise.querySource")}>
+                {t(
+                  `hub.enterprise.querySources.${report.source ?? "assistant"}`,
+                )}
+              </Descriptions.Item>
               <Descriptions.Item label={t("hub.table.result")}>
                 {report.status === null ? (
                   t("hub.enterprise.diagnostics.unrecorded")

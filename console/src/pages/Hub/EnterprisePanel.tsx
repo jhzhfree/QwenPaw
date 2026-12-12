@@ -49,6 +49,7 @@ import {
   type HubEnterpriseQueryReceipt,
   type HubEnterpriseHistoryFilters,
 } from "../../api/modules/hub";
+import { downloadReceipt } from "./pageUtils";
 
 function useAction() {
   const [busy, setBusy] = useState(false);
@@ -67,15 +68,14 @@ function useAction() {
   return { busy, error, run };
 }
 
-function downloadReceipt(filename: string, data: unknown) {
-  const url = URL.createObjectURL(
-    new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }),
+function EnterpriseReceiptId({ id }: { id: string }) {
+  const { t } = useTranslation();
+  if (!id) return null;
+  return (
+    <Typography.Text copyable={{ text: id }}>
+      {t("hub.enterprise.queryId")} {id}
+    </Typography.Text>
   );
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  link.click();
-  URL.revokeObjectURL(url);
 }
 
 function Result({ data }: { data?: Record<string, unknown> }) {
@@ -824,6 +824,7 @@ function Jira({ browseUrl }: { browseUrl?: string }) {
   const [project, setProject] = useState("");
   const [issue, setIssue] = useState("");
   const [result, setResult] = useState<Record<string, unknown>>();
+  const [receiptId, setReceiptId] = useState("");
   const [page, setPage] = useState<HubJiraPage>();
   const [preview, setPreview] = useState<HubJiraIssue>();
   const [bookmarks, setBookmarks] = useState<HubJiraBookmark[]>();
@@ -858,6 +859,7 @@ function Jira({ browseUrl }: { browseUrl?: string }) {
 
   function clearResults() {
     setResult(undefined);
+    setReceiptId("");
     setPage(undefined);
     setPreview(undefined);
     setPageOffsets([0]);
@@ -865,6 +867,7 @@ function Jira({ browseUrl }: { browseUrl?: string }) {
 
   function changePage(offsets: number[]) {
     void run(async () => {
+      setReceiptId("");
       setPage(undefined);
       setPreview(undefined);
       setPage(
@@ -872,6 +875,7 @@ function Jira({ browseUrl }: { browseUrl?: string }) {
           project,
           offsets[offsets.length - 1],
           days || undefined,
+          setReceiptId,
         ),
       );
       setPageOffsets(offsets);
@@ -881,7 +885,8 @@ function Jira({ browseUrl }: { browseUrl?: string }) {
   function inspectIssue(key: string) {
     void run(async () => {
       setPreview(undefined);
-      const data = await hubApi.enterpriseJiraQuery(project, key);
+      setReceiptId("");
+      const data = await hubApi.enterpriseJiraQuery(project, key, setReceiptId);
       if (
         data.code ||
         data.asset_id !== project ||
@@ -910,7 +915,9 @@ function Jira({ browseUrl }: { browseUrl?: string }) {
       return;
     }
     void run(async () => {
-      setResult(await hubApi.enterpriseJiraQuery(project, issueKey));
+      setResult(
+        await hubApi.enterpriseJiraQuery(project, issueKey, setReceiptId),
+      );
     });
   }
   return (
@@ -1186,6 +1193,7 @@ function Jira({ browseUrl }: { browseUrl?: string }) {
         </Form>
       </form>
       {error && <Alert type="error" message={error} />}
+      <EnterpriseReceiptId id={receiptId} />
       <Result data={result} />
       {issueKey && result?.issue_key === issueKey && !result.code && (
         <Space wrap>
@@ -2142,6 +2150,7 @@ function WorkOrders({
   const [orderId, setOrderId] = useState("");
   const [retryOf, setRetryOf] = useState<string>();
   const [result, setResult] = useState<Record<string, unknown>>();
+  const [receiptId, setReceiptId] = useState("");
   const [submission, setSubmission] = useState<Record<string, unknown>>();
   const [status, setStatus] = useState<Record<string, unknown>>();
   const [revision, setRevision] = useState(0);
@@ -2153,7 +2162,11 @@ function WorkOrders({
   async function prepareNewRequest(request: HubOARequest, linked = false) {
     setPreparing(true);
     try {
-      const order = await hubApi.enterpriseWorkOrder(request.order_id);
+      setReceiptId("");
+      const order = await hubApi.enterpriseWorkOrder(
+        request.order_id,
+        setReceiptId,
+      );
       const version = order.version;
       if (
         order.asset_id !== request.order_id ||
@@ -2228,7 +2241,11 @@ function WorkOrders({
         onFinish={() =>
           void run(async () => {
             setResult(undefined);
-            const order = await hubApi.enterpriseWorkOrder(orderId.trim());
+            setReceiptId("");
+            const order = await hubApi.enterpriseWorkOrder(
+              orderId.trim(),
+              setReceiptId,
+            );
             setResult(order);
             if (typeof order.version === "number" && !key)
               form.setFieldValue("expected_version", order.version);
@@ -2247,6 +2264,7 @@ function WorkOrders({
             onChange={(event) => {
               setOrderId(event.target.value);
               setResult(undefined);
+              setReceiptId("");
             }}
             maxLength={64}
           />
@@ -2259,6 +2277,7 @@ function WorkOrders({
           {t("hub.enterprise.search")}
         </Button>
       </Form>
+      <EnterpriseReceiptId id={receiptId} />
       <Result data={result} />
       {retryOf && (
         <Space wrap>
@@ -2271,6 +2290,7 @@ function WorkOrders({
               setRetryOf(undefined);
               setOrderId("");
               setResult(undefined);
+              setReceiptId("");
               form.resetFields();
             }}
           >
@@ -2486,11 +2506,7 @@ function EnterpriseQuery() {
         </Space>
       </Form>
       {error && <Alert type="error" message={error} />}
-      {queryId && (
-        <Typography.Text copyable={{ text: queryId }}>
-          {t("hub.enterprise.queryId")} {queryId}
-        </Typography.Text>
-      )}
+      <EnterpriseReceiptId id={queryId} />
       {answer && (
         <Card size="small" title={t("hub.enterprise.queryAnswer")}>
           <Typography.Paragraph style={{ whiteSpace: "pre-wrap" }}>
@@ -2656,16 +2672,23 @@ function MyEnterpriseQueries() {
         {t("hub.enterprise.myQueries")}
       </Typography.Title>
       <Space wrap>
-        <Select<"all" | "knowledge_console">
+        <Select<"all" | NonNullable<HubEnterpriseHistoryFilters["source"]>>
           aria-label={t("hub.enterprise.querySource")}
           disabled={busy}
           value={filters.source ?? "all"}
           options={[
             { value: "all", label: t("hub.enterprise.allQuerySources") },
-            {
-              value: "knowledge_console",
-              label: t("hub.enterprise.knowledgeConsole"),
-            },
+            ...(
+              [
+                "assistant",
+                "knowledge_console",
+                "jira_console",
+                "oa_console",
+              ] as const
+            ).map((value) => ({
+              value,
+              label: t(`hub.enterprise.querySources.${value}`),
+            })),
           ]}
           onChange={(value) =>
             setFilters({
@@ -2674,6 +2697,36 @@ function MyEnterpriseQueries() {
             })
           }
         />
+        <Select<"all" | HubEmployeeEnterpriseService>
+          aria-label={t("hub.enterprise.readService")}
+          disabled={busy}
+          value={filters.service ?? "all"}
+          options={[
+            { value: "all", label: t("hub.enterprise.allReadServices") },
+            ...(["knowledge", "jira", "oa"] as const).map((value) => ({
+              value,
+              label: t(`hub.enterprise.${value}`),
+            })),
+          ]}
+          onChange={(value) =>
+            setFilters({
+              ...filters,
+              service: value === "all" ? undefined : value,
+            })
+          }
+        />
+        <Checkbox
+          checked={filters.read_errors ?? false}
+          disabled={busy}
+          onChange={(event) =>
+            setFilters({
+              ...filters,
+              read_errors: event.target.checked || undefined,
+            })
+          }
+        >
+          {t("hub.enterprise.onlyReadErrors")}
+        </Checkbox>
         <Select<"all" | "success" | "error">
           aria-label={t("hub.enterprise.historyOutcome")}
           disabled={busy}
@@ -2760,8 +2813,17 @@ function MyEnterpriseQueries() {
                   {new Date(item.created_at).toLocaleString()}
                 </time>
                 <QueryStatus status={item.status} />
-                {item.source === "knowledge_console" && (
-                  <Tag>{t("hub.enterprise.knowledgeConsole")}</Tag>
+                <Tag>
+                  {t(
+                    `hub.enterprise.querySources.${item.source ?? "assistant"}`,
+                  )}
+                </Tag>
+                {!!item.failed_reads && (
+                  <Tag color="warning">
+                    {t("hub.enterprise.failedReads", {
+                      count: item.failed_reads,
+                    })}
+                  </Tag>
                 )}
                 <Typography.Text copyable>{item.query_id}</Typography.Text>
               </Space>
