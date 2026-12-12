@@ -18,9 +18,9 @@ if TYPE_CHECKING:
     from .auth import HubUser
     from .operations import HubOperationsStore
 
-CONSOLE_QUERY_SOURCES = ("knowledge_console", "jira_console", "oa_console")
-QuerySource = Literal["assistant", "knowledge_console", "jira_console", "oa_console"]
-ReadService = Literal["knowledge", "jira", "oa"]
+CONSOLE_QUERY_SOURCES = ("knowledge_console", "jira_console", "oa_console", "gitlab_console")
+QuerySource = Literal["assistant", "knowledge_console", "jira_console", "oa_console", "gitlab_console"]
+ReadService = Literal["knowledge", "jira", "oa", "gitlab"]
 _Result = TypeVar("_Result")
 _logger = logging.getLogger(__name__)
 

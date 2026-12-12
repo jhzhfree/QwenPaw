@@ -4961,10 +4961,36 @@
       "myQueries": "My query history",
       "querySource": "Query source",
       "allQuerySources": "All sources",
+      "gitlab": "GitLab",
+      "gitlabUi": {
+        "loadProjects": "Load authorized projects",
+        "project": "GitLab project ID",
+        "noProjects": "No GitLab projects were granted",
+        "readProject": "Read project summary",
+        "state": "Merge request state",
+        "loadMergeRequests": "Load merge requests",
+        "defaultBranch": "Default branch {{name}}",
+        "archived": "Archived",
+        "openProject": "Open in GitLab",
+        "mergeRequests": "Merge requests",
+        "empty": "No merge requests match this state",
+        "previous": "Previous page",
+        "next": "Next page",
+        "page": "Page {{count}}",
+        "projectCount": "Authorized projects {{count}}",
+        "states": {
+          "opened": "Open",
+          "closed": "Closed",
+          "merged": "Merged",
+          "locked": "Locked",
+          "all": "All states"
+        }
+      },
       "querySources": {
         "assistant": "Agent query",
         "knowledge_console": "Knowledge workspace",
         "jira_console": "Jira workspace",
+        "gitlab_console": "GitLab workspace",
         "oa_console": "OA workspace",
         "other": "Other"
       },
@@ -5051,6 +5077,8 @@
         "unavailable": "Unavailable"
       },
       "checkTools": {
+        "get_gitlab_project": "Read GitLab project",
+        "list_gitlab_merge_requests": "Read GitLab merge requests",
         "get_jira_issue": "View Jira issues",
         "list_jira_issues": "List recent Jira issues",
         "get_oa_work_order": "View OA work orders",

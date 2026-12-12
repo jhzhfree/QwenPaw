@@ -8,7 +8,6 @@ import re
 import time
 from dataclasses import dataclass
 from functools import partial
-from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, ConfigDict
@@ -24,7 +23,8 @@ from ..enterprise_chat import (
 from .ad_auth import DirectoryUnavailable
 from .auth import HubAuthService, HubDatabaseBusyError, HubSession
 from .enterprise import EnterpriseAccess, JiraQuery, KnowledgeQuery, OrderId
-from .query_telemetry import audit_enterprise_query
+from .gitlab import GitLabMergeRequestQuery, GitLabProjectQuery
+from .query_telemetry import ReadService, audit_enterprise_query
 from .model_service.catalog import ModelCatalog
 from .models import RuntimeRecord
 from .operations import HubOperationsStore
@@ -86,7 +86,7 @@ def enterprise_chat_router(
     router = APIRouter(prefix=TOOL_PATH)
 
     def require_turn(
-        service: Literal["knowledge", "jira", "oa"],
+        service: ReadService,
         authorization: str = Header(default=""),
         turn: str = Header(default="", alias=TURN_HEADER),
     ) -> _AuthorizedRead:
@@ -191,5 +191,25 @@ def enterprise_chat_router(
                 {"asset_id": body.order_id},
             ),
         )
+
+    @router.post("/gitlab/project")
+    async def gitlab_project(
+        body: GitLabProjectQuery,
+        authority: _AuthorizedRead = Depends(partial(require_turn, "gitlab")),
+    ):
+        async def project():
+            return (await access.gitlab_project(authority.session, body.project)).model_dump(mode="json")
+
+        return await read(authority, "gitlab", project())
+
+    @router.post("/gitlab/merge-requests")
+    async def gitlab_merge_requests(
+        body: GitLabMergeRequestQuery,
+        authority: _AuthorizedRead = Depends(partial(require_turn, "gitlab")),
+    ):
+        async def page():
+            return (await access.gitlab_merge_requests(authority.session, body)).model_dump(mode="json")
+
+        return await read(authority, "gitlab", page())
 
     return router

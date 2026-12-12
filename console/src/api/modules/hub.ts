@@ -226,7 +226,12 @@ export interface HubAuditEvent {
   created_at: string;
 }
 
-export type HubEnterpriseService = "directory" | "knowledge" | "jira" | "oa";
+export type HubEnterpriseService =
+  | "directory"
+  | "knowledge"
+  | "jira"
+  | "oa"
+  | "gitlab";
 
 export type HubEmployeeEnterpriseService = Exclude<
   HubEnterpriseService,
@@ -239,28 +244,60 @@ export interface HubEnterpriseCheck<
   checked_at: string;
   auth_source: "ad" | "local";
   query_enabled: boolean;
-  checks: Record<
-    Service,
-    {
-      status:
-        | "ready"
-        | "partial"
-        | "not_configured"
-        | "not_granted"
-        | "access_denied"
-        | "rate_limited"
-        | "timeout"
-        | "unavailable";
-      base_count?: number;
-      visible_tools?: string[];
-    }
+  checks: Partial<
+    Record<
+      Service,
+      {
+        status:
+          | "ready"
+          | "partial"
+          | "not_configured"
+          | "not_granted"
+          | "access_denied"
+          | "rate_limited"
+          | "timeout"
+          | "unavailable";
+        base_count?: number;
+        project_count?: number;
+        visible_tools?: string[];
+      }
+    >
   >;
 }
 
 export type HubConsoleQuerySource =
   | "knowledge_console"
   | "jira_console"
-  | "oa_console";
+  | "oa_console"
+  | "gitlab_console";
+
+export interface HubGitLabGrant {
+  project_id: string;
+  summary: boolean;
+  merge_requests: boolean;
+}
+
+export interface HubGitLabProject {
+  asset_id: string;
+  name: string;
+  path: string;
+  default_branch: string;
+  archived: boolean;
+}
+
+export type HubGitLabState = "opened" | "closed" | "merged" | "all";
+
+export interface HubGitLabPage {
+  asset_id: string;
+  page: number;
+  has_more: boolean;
+  merge_requests: {
+    iid: string;
+    title: string;
+    state: Exclude<HubGitLabState, "all"> | "locked";
+    updated_at: string;
+  }[];
+}
 
 export interface HubEnterpriseQuerySummary {
   query_id: string;
@@ -289,11 +326,10 @@ export interface HubEnterpriseTraffic {
   until: string;
   observed_at: string;
   queries: HubTrafficCounts;
-  sources: Record<
-    HubConsoleQuerySource | "assistant" | "other",
-    HubTrafficCounts
+  sources: Partial<
+    Record<HubConsoleQuerySource | "assistant" | "other", HubTrafficCounts>
   >;
-  services: Record<HubEmployeeEnterpriseService, HubTrafficCounts>;
+  services: Partial<Record<HubEmployeeEnterpriseService, HubTrafficCounts>>;
   days: ({ date: string } & HubTrafficCounts)[];
 }
 
@@ -516,6 +552,8 @@ export const hubApi = {
       knowledge: boolean;
       jira: boolean;
       jira_browse_url?: string;
+      gitlab?: boolean;
+      gitlab_browse_url?: string | null;
       oa: boolean;
       oa_submit_only_enabled?: boolean;
       oa_withdrawal_enabled?: boolean;
@@ -683,6 +721,25 @@ export const hubApi = {
     request<
       { key: string; query: boolean; recent: boolean; search?: boolean }[]
     >("/hub/enterprise/jira/projects"),
+  enterpriseGitLabGrants: () =>
+    request<HubGitLabGrant[]>("/hub/enterprise/gitlab/projects"),
+  enterpriseGitLabProject: (id: string, onQueryId: (id: string) => void) =>
+    request<HubGitLabProject>(
+      `/hub/enterprise/gitlab/projects/${encodeURIComponent(id)}`,
+      undefined,
+      queryIdHeader(onQueryId),
+    ),
+  enterpriseGitLabMergeRequests: (
+    project: string,
+    page: number,
+    state: HubGitLabState,
+    onQueryId: (id: string) => void,
+  ) =>
+    request<HubGitLabPage>(
+      "/hub/enterprise/gitlab/merge-requests",
+      { method: "POST", body: JSON.stringify({ project, page, state }) },
+      queryIdHeader(onQueryId),
+    ),
   jiraBookmarks: (project?: string) =>
     request<{ items: HubJiraBookmark[] }>(
       `/hub/enterprise/jira/bookmarks${

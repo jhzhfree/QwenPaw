@@ -18,6 +18,7 @@ from .ad_auth import ActiveDirectory, DirectoryUnavailable
 from .auth import HubSession
 from .database import utc_now
 from .enterprise import EnterpriseAccess, KnowledgeExcerptQuery
+from .gitlab import MERGE_REQUEST_TOOL, PROJECT_TOOL
 from .operations import HubOperationsStore
 from .query_telemetry import QuerySource, ReadService, audit_enterprise_query
 
@@ -57,6 +58,12 @@ async def _service_check(
                     "status": "ready" if count else "not_granted",
                     "base_count": count,
                 }
+            if service == "gitlab":
+                projects = await access.gitlab_projects(session)
+                flags = {"summary": PROJECT_TOOL, "merge_requests": MERGE_REQUEST_TOOL}
+                visible = [tool for flag, tool in flags.items() if any(row[flag] for row in projects)]
+                return {"status": "ready" if len(visible) == 2 else "partial" if visible else "not_granted",
+                        "visible_tools": visible, "project_count": len(projects)}
             expected = _EXPECTED_TOOLS[service]
             found = set()
             async with aclosing(
@@ -92,6 +99,8 @@ async def check_employee_access(
     session: HubSession,
 ) -> dict:
     services = ("knowledge", "jira", "oa")
+    if access is not None and "gitlab" in access.endpoints:
+        services = (*services, "gitlab")
     results = await asyncio.gather(
         *(_service_check(access, session, service) for service in services),
     )

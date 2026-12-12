@@ -26,7 +26,7 @@ _QUERY_STATUS = "json_extract(q.detail_json, '$.status')"
 _READ_MATCH = """
     r.actor_user_id = q.actor_user_id AND r.resource_id = q.resource_id
     AND r.resource_type = 'enterprise_query' AND r.action = 'enterprise.read'
-    AND json_extract(r.detail_json, '$.service') IN ('knowledge', 'jira', 'oa')
+    AND json_extract(r.detail_json, '$.service') IN ('knowledge', 'jira', 'oa', 'gitlab')
     AND json_type(r.detail_json, '$.status') = 'integer'
 """
 _READ_FAILURE = "json_extract(r.detail_json, '$.status') BETWEEN 400 AND 599"
@@ -251,7 +251,7 @@ class HubOperationsStore:
             for offset in range(days)
         }
         sources = {name: {"total": 0, "failed": 0} for name in ("assistant", *CONSOLE_QUERY_SOURCES, "other")}
-        services = {name: {"total": 0, "failed": 0} for name in ("knowledge", "jira", "oa")}
+        services = {name: {"total": 0, "failed": 0} for name in ("knowledge", "jira", "oa", "gitlab")}
         with self._connect() as db:
             rows = db.execute(
                 f"""
@@ -363,7 +363,7 @@ class HubOperationsStore:
             service = detail.get("service")
             status = detail.get("status")
             if (
-                service in ("knowledge", "jira", "oa")
+                service in ("knowledge", "jira", "oa", "gitlab")
                 and type(status) is int
                 and 100 <= status <= 599
             ):

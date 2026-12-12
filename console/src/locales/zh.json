@@ -4786,10 +4786,36 @@
       "myQueries": "我的查询记录",
       "querySource": "查询来源",
       "allQuerySources": "所有来源",
+      "gitlab": "GitLab",
+      "gitlabUi": {
+        "loadProjects": "加载授权项目",
+        "project": "GitLab 项目 ID",
+        "noProjects": "当前账号没有获授权的 GitLab 项目",
+        "readProject": "读取项目摘要",
+        "state": "合并请求状态",
+        "loadMergeRequests": "加载合并请求",
+        "defaultBranch": "默认分支 {{name}}",
+        "archived": "已归档",
+        "openProject": "在 GitLab 打开项目",
+        "mergeRequests": "合并请求",
+        "empty": "当前状态下没有合并请求",
+        "previous": "上一页",
+        "next": "下一页",
+        "page": "第 {{count}} 页",
+        "projectCount": "已授权项目 {{count}} 个",
+        "states": {
+          "opened": "进行中",
+          "closed": "已关闭",
+          "merged": "已合并",
+          "locked": "已锁定",
+          "all": "全部状态"
+        }
+      },
       "querySources": {
         "assistant": "智能体查询",
         "knowledge_console": "知识库页面",
         "jira_console": "Jira 页面",
+        "gitlab_console": "GitLab 页面",
         "oa_console": "OA 页面",
         "other": "其他"
       },
@@ -4872,6 +4898,8 @@
         "unavailable": "服务不可用"
       },
       "checkTools": {
+        "get_gitlab_project": "读取 GitLab 项目",
+        "list_gitlab_merge_requests": "读取 GitLab 合并请求",
         "get_jira_issue": "查看 Jira 工单",
         "list_jira_issues": "列出近期 Jira 工单",
         "get_oa_work_order": "查看 OA 工单",

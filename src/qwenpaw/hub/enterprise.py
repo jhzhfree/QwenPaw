@@ -38,6 +38,10 @@ from starlette.concurrency import run_in_threadpool
 from .auth import HubAuthService, HubSession, HubUser
 from .credentials import TenantCredentialVault
 from .employee_preferences import JiraBookmarkStore, KnowledgePresetStore
+from .gitlab import (
+    GitLabMergeRequestPage, GitLabMergeRequestQuery, GitLabProjectId, GitLabProjectSummary,
+    MERGE_REQUEST_TOOL, PROJECT_ID_PATTERN, PROJECT_TOOL, parse_result,
+)
 from .oa_follow_up import follow_up_page
 from .oa_requests import OARequestConflict, OARequestDataError, OARequestStore
 from .operations import HubOperationsStore
@@ -104,6 +108,8 @@ class EnterpriseSettings(BaseModel):
     knowledge: KnowledgeSettings | None = None
     jira_endpoint: str | None = None
     jira_browse_url: str | None = None
+    gitlab_endpoint: str | None = None
+    gitlab_browse_url: str | None = None
     oa_endpoint: str | None = None
     oa_submit_only_enabled: bool = Field(default=False, strict=True)
     oa_withdrawal_enabled: bool = Field(default=False, strict=True)
@@ -396,6 +402,7 @@ class EnterpriseAccess:
             )
             for kind, endpoint in (
                 ("jira", settings.jira_endpoint),
+                ("gitlab", settings.gitlab_endpoint),
                 ("oa", settings.oa_endpoint),
             )
             if endpoint is not None
@@ -403,6 +410,10 @@ class EnterpriseAccess:
         self.jira_browse_url = (
             _https(settings.jira_browse_url, r"(?:/[A-Za-z0-9_-]+)*/?")
             if settings.jira_browse_url is not None else None
+        )
+        self.gitlab_browse_url = (
+            _https(settings.gitlab_browse_url, r"(?:/[A-Za-z0-9_-]+)*/?")
+            if settings.gitlab_browse_url is not None else None
         )
         if self.endpoints and not re.fullmatch(
             r"[A-Za-z0-9_-]{43,128}", self.status_secret
@@ -773,6 +784,42 @@ class EnterpriseAccess:
             )
         return await self.tool(session, "jira", "list_jira_issues", arguments)
 
+    async def gitlab_projects(self, session: HubSession) -> list[dict]:
+        found: dict[str, set[str]] = {}
+        async for tool in self.listed_tools(
+            session, "gitlab", metadata={"io.enterprisemcp/includeGitLabProjectGrants": True},
+        ):
+            name, meta = tool.get("name"), tool.get("_meta")
+            if (name not in (PROJECT_TOOL, MERGE_REQUEST_TOOL) or not isinstance(meta, dict)
+                    or meta.get("io.enterprisemcp/invocationGranted") is not True):
+                continue
+            projects = meta.get("io.enterprisemcp/gitlabProjectGrants")
+            if isinstance(projects, list):
+                for project in projects:
+                    if isinstance(project, str) and re.fullmatch(PROJECT_ID_PATTERN, project):
+                        found.setdefault(project, set()).add(name)
+        return [
+            {"project_id": project, "summary": PROJECT_TOOL in tools,
+             "merge_requests": MERGE_REQUEST_TOOL in tools}
+            for project, tools in sorted(found.items(), key=lambda item: int(item[0]))
+        ]
+
+    async def gitlab_project(self, session: HubSession, project: str) -> GitLabProjectSummary:
+        data = await self.tool(session, "gitlab", PROJECT_TOOL, {"asset_id": project})
+        return parse_result(GitLabProjectSummary, data, project)
+
+    async def gitlab_merge_requests(self, session: HubSession, query: GitLabMergeRequestQuery) -> GitLabMergeRequestPage:
+        data = await self.tool(session, "gitlab", MERGE_REQUEST_TOOL, {
+            "asset_id": query.project, "page": query.page, "state": query.state,
+        })
+        result = parse_result(GitLabMergeRequestPage, data, query.project)
+        keys = {item.iid for item in result.merge_requests}
+        if (result.page != query.page or len(keys) != len(result.merge_requests)
+                or (result.has_more and (not keys or result.page == 100))
+                or (query.state != "all" and any(item.state != query.state for item in result.merge_requests))):
+            raise HTTPException(502, "GitLab results do not match the requested page")
+        return result
+
 
 def enterprise_router(
     access: EnterpriseAccess,
@@ -1047,6 +1094,8 @@ def enterprise_router(
             "jira": "jira" in access.endpoints,
             **({"jira_browse_url": access.jira_browse_url}
                if "jira" in access.endpoints and access.jira_browse_url else {}),
+            **({"gitlab": True, "gitlab_browse_url": access.gitlab_browse_url}
+               if "gitlab" in access.endpoints else {}),
             "oa": "oa" in access.endpoints,
             "oa_submit_only_enabled": (
                 oa is not None and access.settings.oa_submit_only_enabled
@@ -1181,6 +1230,26 @@ def enterprise_router(
             }
             for key, grants in sorted(found.items())
         ]
+
+    @router.get("/api/hub/enterprise/gitlab/projects", dependencies=[Depends(private_response)])
+    async def gitlab_projects(session: HubSession = Depends(require_session)) -> list[dict]:
+        return await access.gitlab_projects(session)
+
+    @router.get("/api/hub/enterprise/gitlab/projects/{project}")
+    async def gitlab_project(
+        project: GitLabProjectId, response: Response, session: HubSession = Depends(require_session),
+    ) -> GitLabProjectSummary:
+        return await record_console_read(
+            operations, session.user, response, "gitlab", lambda: access.gitlab_project(session, project),
+        )
+
+    @router.post("/api/hub/enterprise/gitlab/merge-requests")
+    async def gitlab_merge_requests(
+        body: GitLabMergeRequestQuery, response: Response, session: HubSession = Depends(require_session),
+    ) -> GitLabMergeRequestPage:
+        return await record_console_read(
+            operations, session.user, response, "gitlab", lambda: access.gitlab_merge_requests(session, body),
+        )
 
     async def jira_search_page(body: JiraSearch, session: HubSession) -> JiraSearchPage:
         arguments = {

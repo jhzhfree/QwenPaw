@@ -50,6 +50,7 @@ import {
   type HubEnterpriseHistoryFilters,
 } from "../../api/modules/hub";
 import { downloadReceipt } from "./pageUtils";
+import EnterpriseGitLab from "./EnterpriseGitLab";
 
 function useAction() {
   const [busy, setBusy] = useState(false);
@@ -2588,6 +2589,10 @@ function EnterpriseChecks({ employee = false }: { employee?: boolean }) {
                       t("hub.enterprise.visibleBases", {
                         count: item.base_count,
                       })}
+                    {item.project_count !== undefined &&
+                      t("hub.enterprise.gitlabUi.projectCount", {
+                        count: item.project_count,
+                      })}
                     {item.visible_tools?.map((tool) => (
                       <Tag key={tool}>
                         {t(`hub.enterprise.checkTools.${tool}`)}
@@ -2684,6 +2689,7 @@ function MyEnterpriseQueries() {
                 "knowledge_console",
                 "jira_console",
                 "oa_console",
+                "gitlab_console",
               ] as const
             ).map((value) => ({
               value,
@@ -2703,10 +2709,12 @@ function MyEnterpriseQueries() {
           value={filters.service ?? "all"}
           options={[
             { value: "all", label: t("hub.enterprise.allReadServices") },
-            ...(["knowledge", "jira", "oa"] as const).map((value) => ({
-              value,
-              label: t(`hub.enterprise.${value}`),
-            })),
+            ...(["knowledge", "jira", "oa", "gitlab"] as const).map(
+              (value) => ({
+                value,
+                label: t(`hub.enterprise.${value}`),
+              }),
+            ),
           ]}
           onChange={(value) =>
             setFilters({
@@ -2928,9 +2936,16 @@ export default function EnterprisePanel({
     ) : null;
   if (error) return <Alert type="error" message={error} />;
   if (!settings) return <Skeleton active />;
-  const panels: { key: "knowledge" | "jira" | "oa"; children: ReactNode }[] = [
+  const panels: {
+    key: "knowledge" | "jira" | "oa" | "gitlab";
+    children: ReactNode;
+  }[] = [
     { key: "knowledge", children: <Knowledge /> },
     { key: "jira", children: <Jira browseUrl={settings.jira_browse_url} /> },
+    {
+      key: "gitlab",
+      children: <EnterpriseGitLab browseUrl={settings.gitlab_browse_url} />,
+    },
     {
       key: "oa",
       children: (
@@ -2962,6 +2977,7 @@ export default function EnterprisePanel({
             .map((panel) => ({
               ...panel,
               label: t(`hub.enterprise.${panel.key}`),
+              destroyOnHidden: panel.key === "gitlab",
             })),
           ...(settings.chat_tools_enabled
             ? [
