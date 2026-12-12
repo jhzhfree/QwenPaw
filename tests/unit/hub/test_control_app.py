@@ -3875,3 +3875,92 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
             "successor_key"
         ] == expired_link["request_key"]
         assert executed == [request_key, missed_key]
+
+
+def test_gitlab_read_grants_and_receipts_are_account_scoped(tmp_path, monkeypatch):
+    import jwt
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    from qwenpaw.enterprise_chat import QUERY_ID_HEADER
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    key_file = tmp_path / "gitlab.pem"
+    key_file.write_bytes(key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption(),
+    ))
+    secret = tmp_path / "gitlab.secret"
+    secret.write_text("z" * 48)
+    config = tmp_path / "gitlab-config.json"
+    endpoint = "https://gateway.example.test/mcp/company/gitlab/modern"
+    config.write_text(json.dumps({
+        "issuer": "https://hub.example.test/identity",
+        "instance": "gitlab-smoke",
+        "signing_key_file": str(key_file),
+        "workload_status_secret_file": str(secret),
+        "gitlab_endpoint": endpoint,
+        "gitlab_browse_url": "https://git.example.test/gitlab/",
+    }))
+    monkeypatch.setenv("QWENPAW_HUB_ENTERPRISE_CONFIG_FILE", str(config))
+    scopes = {}
+    wrong_asset = False
+
+    def gateway(request):
+        token = request.headers["Authorization"].removeprefix("Bearer ")
+        claims = jwt.decode(token, key.public_key(), algorithms=["RS256"], audience=endpoint)
+        own_project = scopes[claims["client_id"]]
+        call = json.loads(request.content)
+        if call["method"] == "tools/list":
+            assert call["params"]["_meta"]["io.enterprisemcp/includeGitLabProjectGrants"]
+            result = {"tools": [{
+                "name": "get_gitlab_project",
+                "_meta": {
+                    "io.enterprisemcp/invocationGranted": True,
+                    "io.enterprisemcp/gitlabProjectGrants": [own_project, "0001", ".."],
+                },
+            }]}
+        else:
+            arguments = call["params"]["arguments"]
+            if arguments["asset_id"] != own_project:
+                data = {"code": "ASSET_UNAVAILABLE"}
+            elif call["params"]["name"] == "get_gitlab_project":
+                data = {"asset_id": own_project if not wrong_asset else "999",
+                        "path": "department/project", "name": "Shared project", "default_branch": "main",
+                        "archived": False, "private": "do not expose"}
+            else:
+                assert call["params"]["name"] == "list_gitlab_merge_requests"
+                data = {"asset_id": own_project, "page": arguments["page"], "has_more": False,
+                        "merge_requests": [{"iid": "5", "state": arguments["state"], "title": "Review",
+                                            "updated_at": "2026-12-12T06:30:00Z"}]}
+            result = {"structuredContent": data}
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": call["id"], "result": result})
+
+    with _client(tmp_path, enterprise_transport=httpx.MockTransport(gateway)) as client:
+        alice = _headers(_register(client, "alice"))
+        _, bob_token = _create_user(client, "bob")
+        bob = _headers(bob_token)
+        root = "/api/hub/enterprise"
+        for headers, private_project in ((alice, "101"), (bob, "202")):
+            settings = client.get(root, headers=headers).json()
+            assert settings["gitlab"] and settings["gitlab_browse_url"].endswith("/gitlab")
+            scopes[settings["client_id"]] = private_project
+        grants = root + "/gitlab/projects"
+        assert client.get(grants, headers=alice).json() == [{"project_id": "101", "summary": True, "merge_requests": False}]
+        assert client.get(grants, headers=bob).json() == [{"project_id": "202", "summary": True, "merge_requests": False}]
+        result = client.get(grants + "/101", headers=alice)
+        assert "no-store" in result.headers["Cache-Control"] and "private" not in result.json()
+        receipt_route = root + "/me/queries/" + result.headers[QUERY_ID_HEADER]
+        assert client.get(receipt_route, headers=alice).json()["reads"] == [{"service": "gitlab", "status": 200}]
+        assert client.get(receipt_route, headers=bob).status_code == 404
+        assert client.get(grants + "/101", headers=bob).status_code == 403
+        assert client.get(grants + "/00101", headers=alice).status_code == 422
+        pages = root + "/gitlab/merge-requests"
+        query = {"project": "101", "page": 2, "state": "merged"}
+        assert client.post(pages, headers=alice, json=query).json()["merge_requests"][0]["state"] == "merged"
+        assert client.post(pages, headers=alice, json={**query, "page": 101}).status_code == 422
+        assert client.post(pages, headers=alice, json={**query, "token": "not accepted"}).status_code == 422
+        wrong_asset = True
+        assert client.get(grants + "/101", headers=alice).status_code == 502
+        filters = {"source": "gitlab_console", "service": "gitlab", "read_errors": True}
+        history = client.get(root + "/me/query-history", headers=alice, params=filters).json()
+        assert [(row["status"], row["failed_reads"]) for row in history["items"]] == [(502, 1)]
