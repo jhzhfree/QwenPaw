@@ -148,8 +148,9 @@ it("lets an administrator check commissioning before integrations are configured
   await screen.findByText("hub.enterprise.checkTools.get_jira_issue");
   view.rerender(<EnterprisePanel revision={0} configured={false} />);
   expect(
-    screen.queryByRole("button", { name: "hub.enterprise.runCheck" }),
+    screen.queryByRole("tab", { name: "hub.enterprise.connectionCheck" }),
   ).toBeNull();
+  expect(screen.getByText("hub.support.employeeTitle")).toBeVisible();
 });
 
 it("lets an employee check access and reopen a redacted query receipt", async () => {

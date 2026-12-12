@@ -349,6 +349,97 @@ export interface HubEnterpriseQuerySummary {
   failed_reads?: number;
 }
 
+export type HubSupportService = "general" | HubEmployeeEnterpriseService;
+export type HubSupportReason =
+  | "access"
+  | "unavailable"
+  | "incorrect_result"
+  | "other";
+export type HubSupportState = "open" | "assigned" | "resolved" | "withdrawn";
+export type HubSupportResolution =
+  | "restored"
+  | "policy_explained"
+  | "duplicate"
+  | "closed";
+
+export interface HubSupportCase {
+  case_id: string;
+  service: HubSupportService;
+  reason: HubSupportReason;
+  state: HubSupportState;
+  query_id: string | null;
+  resolution: HubSupportResolution | null;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+  owner_username?: string;
+  assignee_username?: string | null;
+  assigned_to_me?: boolean;
+}
+
+export interface HubSupportCaseDetail extends HubSupportCase {
+  events: {
+    revision: number;
+    action: "create" | "claim" | "release" | "resolve" | "withdraw" | "reopen";
+    actor_role: "admin" | "employee";
+    resolution: HubSupportResolution | null;
+    occurred_at: string;
+  }[];
+}
+
+export interface HubSupportFilters {
+  service?: HubSupportService;
+  reason?: HubSupportReason;
+  state?: HubSupportState;
+  assignment?: "mine" | "unassigned";
+  since?: string;
+  until?: string;
+}
+
+export interface HubSupportSummary {
+  from_date: string;
+  through_date: string;
+  observed_at: string;
+  total: number;
+  by_state: Record<HubSupportState, number>;
+  by_service: Record<HubSupportService, number>;
+  by_reason: Record<HubSupportReason, number>;
+  attention: Record<
+    "unassigned_active" | "active_at_least_24h" | "active_at_least_72h",
+    number
+  >;
+  mean_resolution_minutes: number | null;
+  days: { date: string; total: number }[];
+}
+
+export interface HubAccessCheckItem {
+  status:
+    | "ready"
+    | "partial"
+    | "not_configured"
+    | "not_granted"
+    | "access_denied"
+    | "rate_limited"
+    | "timeout"
+    | "unavailable";
+  count?: number;
+}
+
+interface HubAccessSnapshot {
+  checked_at: string;
+  checks: Partial<Record<HubEmployeeEnterpriseService, HubAccessCheckItem>>;
+}
+
+export interface HubAccessComparison {
+  current: HubAccessSnapshot | null;
+  previous: HubAccessSnapshot | null;
+  changes: {
+    service: HubEmployeeEnterpriseService;
+    before: HubAccessCheckItem | null;
+    after: HubAccessCheckItem | null;
+  }[];
+}
+
 export interface HubEnterpriseHistoryFilters {
   source?: HubConsoleQuerySource | "assistant";
   outcome?: "success" | "error";
@@ -587,6 +678,13 @@ function listPath<T extends HubListParams>(path: string, params: T): string {
   return suffix ? `${path}?${suffix}` : path;
 }
 
+function supportCasesPath(admin: boolean, id?: string) {
+  const base = admin
+    ? "/hub/admin/enterprise/support-cases"
+    : "/hub/enterprise/me/support-cases";
+  return id ? `${base}/${encodeURIComponent(id)}` : base;
+}
+
 export const hubApi = {
   getHealth: () => request<HubHealth>("/hub/healthz"),
   enterpriseSettings: () =>
@@ -615,6 +713,67 @@ export const hubApi = {
     ),
   enterpriseTraffic: (days: number) =>
     request<HubEnterpriseTraffic>(`/hub/admin/enterprise/traffic?days=${days}`),
+  supportCases: (
+    admin: boolean,
+    filters: HubSupportFilters,
+    before?: string,
+  ) => {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(filters)) {
+      if (value) params.set(key, value);
+    }
+    if (before) params.set("before", before);
+    return request<{ items: HubSupportCase[]; next_before: string | null }>(
+      `${supportCasesPath(admin)}?${params}`,
+    );
+  },
+  supportCase: (admin: boolean, id: string) =>
+    request<HubSupportCaseDetail>(supportCasesPath(admin, id)),
+  supportCaseReceipt: (admin: boolean, id: string) =>
+    request<HubEnterpriseQueryReceipt>(
+      `${supportCasesPath(admin, id)}/receipt`,
+    ),
+  createSupportCase: (input: {
+    case_id: string;
+    service: HubSupportService;
+    reason: HubSupportReason;
+    query_id?: string;
+  }) =>
+    request<HubSupportCase>(supportCasesPath(false), {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  updateSupportCase: (
+    admin: boolean,
+    id: string,
+    input: {
+      action: "claim" | "release" | "resolve" | "withdraw" | "reopen";
+      revision: number;
+      resolution?: HubSupportResolution;
+    },
+  ) =>
+    request<HubSupportCase>(`${supportCasesPath(admin, id)}/transition`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  downloadSupportCase: (id: string) =>
+    request<{
+      format: string;
+      exported_at: string;
+      case: HubSupportCaseDetail;
+    }>(`${supportCasesPath(false, id)}/download`),
+  supportSummary: (days: number) =>
+    request<HubSupportSummary>(
+      `${supportCasesPath(true)}/summary?days=${days}`,
+    ),
+  myAccessSnapshots: () =>
+    request<HubAccessComparison>("/hub/enterprise/me/check-snapshots"),
+  captureAccessSnapshot: () =>
+    request<HubAccessComparison>("/hub/enterprise/me/check-snapshots", {
+      method: "POST",
+    }),
+  clearAccessSnapshots: () =>
+    request<void>("/hub/enterprise/me/check-snapshots", { method: "DELETE" }),
   myEnterpriseCheck: () =>
     request<HubEnterpriseCheck<HubEmployeeEnterpriseService>>(
       "/hub/enterprise/me/check",

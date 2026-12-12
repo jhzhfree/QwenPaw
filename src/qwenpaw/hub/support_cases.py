@@ -361,7 +361,8 @@ class SupportCaseStore:
             revision, now = body.revision + 1, utc_now()
             db.execute(
                 """
-                UPDATE hub_support_cases SET state = ?, assignee_user_id = ?, resolution = ?, revision = ?, updated_at = ?
+                UPDATE hub_support_cases
+                SET state = ?, assignee_user_id = ?, resolution = ?, revision = ?, updated_at = ?
                 WHERE case_id = ?
                 """,
                 (target, assignee, resolution, revision, now, key),
@@ -404,14 +405,18 @@ class SupportCaseStore:
             rows = db.execute(
                 """
                 SELECT substr(c.created_at, 1, 10) AS day, c.state, c.service, c.reason, COUNT(*) AS total,
-                    SUM(CASE WHEN c.state IN ('open', 'assigned') AND active.user_id IS NULL THEN 1 ELSE 0 END) AS unassigned_active,
-                    SUM(CASE WHEN c.state IN ('open', 'assigned') AND c.created_at <= ? THEN 1 ELSE 0 END) AS active_at_least_24h,
-                    SUM(CASE WHEN c.state IN ('open', 'assigned') AND c.created_at <= ? THEN 1 ELSE 0 END) AS active_at_least_72h,
+                    SUM(CASE WHEN c.state IN ('open', 'assigned') AND active.user_id IS NULL
+                        THEN 1 ELSE 0 END) AS unassigned_active,
+                    SUM(CASE WHEN c.state IN ('open', 'assigned') AND c.created_at <= ?
+                        THEN 1 ELSE 0 END) AS active_at_least_24h,
+                    SUM(CASE WHEN c.state IN ('open', 'assigned') AND c.created_at <= ?
+                        THEN 1 ELSE 0 END) AS active_at_least_72h,
                     SUM(CASE WHEN c.state = 'resolved'
                         THEN MAX(0, (julianday(c.updated_at) - julianday(c.created_at)) * 1440.0)
                         ELSE 0 END) AS elapsed_minutes
                 FROM hub_support_cases AS c
-                LEFT JOIN hub_users AS active ON active.user_id = c.assignee_user_id AND active.role = 'admin' AND active.disabled = 0
+                LEFT JOIN hub_users AS active ON active.user_id = c.assignee_user_id
+                    AND active.role = 'admin' AND active.disabled = 0
                 WHERE c.created_at >= ? AND c.created_at <= ?
                 GROUP BY day, c.state, c.service, c.reason
                 """,

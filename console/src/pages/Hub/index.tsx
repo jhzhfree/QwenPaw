@@ -46,6 +46,9 @@ import HubShell from "./components/HubShell";
 import EnterprisePanel from "./EnterprisePanel";
 import EnterpriseQueryDiagnostics from "./EnterpriseQueryDiagnostics";
 import EnterpriseTrafficPanel from "./EnterpriseTrafficPanel";
+import EnterpriseSupportCases, {
+  EnterpriseSupportSummary,
+} from "./EnterpriseSupportCases";
 import OverviewPanel from "./components/OverviewPanel";
 import { useTheme } from "../../contexts/ThemeContext";
 import {
@@ -595,7 +598,7 @@ export default function HubPage() {
       label: t("hub.navigation.runtimes"),
       icon: Boxes,
     },
-    ...(health && (health.enterprise_integrations || me?.role === "admin")
+    ...(health && me
       ? [
           {
             id: "enterprise" as const,
@@ -679,15 +682,13 @@ export default function HubPage() {
             {section === "overview" && overview && (
               <OverviewPanel overview={overview} onNavigate={navigate} />
             )}
-            {section === "enterprise" &&
-              health &&
-              (health.enterprise_integrations || me?.role === "admin") && (
-                <EnterprisePanel
-                  revision={enterpriseRevision}
-                  admin={me?.role === "admin"}
-                  configured={health.enterprise_integrations === true}
-                />
-              )}
+            {section === "enterprise" && health && me && (
+              <EnterprisePanel
+                revision={enterpriseRevision}
+                admin={me?.role === "admin"}
+                configured={health.enterprise_integrations === true}
+              />
+            )}
             {section === "runtimes" && (
               <section>
                 <PageHeader
@@ -1125,6 +1126,8 @@ export default function HubPage() {
                   description={t("hub.audit.description")}
                 />
                 <EnterpriseTrafficPanel />
+                <EnterpriseSupportSummary />
+                <EnterpriseSupportCases admin />
                 <EnterpriseQueryDiagnostics />
                 <DataPanel
                   search={auditQuery}

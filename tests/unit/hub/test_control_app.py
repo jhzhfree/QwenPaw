@@ -4047,3 +4047,464 @@ def test_gitlab_favorite_limit_and_service_scope(tmp_path):
     assert len(store.list(owner)) == 50
     other.save(owner, "51")
     assert [row["project_id"] for row in other.list(owner)] == ["51"]
+
+
+def test_enterprise_support_case_lifecycle_linking_and_privacy(tmp_path):
+    root = "/api/hub/enterprise/me/support-cases"
+    inbox = "/api/hub/admin/enterprise/support-cases"
+    with _client(tmp_path) as client:
+        admin = _headers(_register(client, "support-owner"))
+        alice, token = _create_user(client, "alice")
+        employee = _headers(token)
+        bob, token = _create_user(client, "bob")
+        outsider = _headers(token)
+        operations = client.app.state.operations
+        own_query = uuid.uuid4().hex
+        other_query = uuid.uuid4().hex
+        for user, query in ((alice, own_query), (bob, other_query)):
+            for action, detail in (
+                (
+                    "enterprise.query",
+                    {
+                        "status": 200,
+                        "source": "gitlab_console",
+                        "private": "secret work order",
+                    },
+                ),
+                ("enterprise.read", {"service": "gitlab", "status": 403}),
+            ):
+                operations.record(
+                    actor_user_id=user.user_id,
+                    actor_username=user.username,
+                    action=action,
+                    resource_type="enterprise_query",
+                    resource_id=query,
+                    detail=detail,
+                )
+        key = str(uuid.uuid4())
+        body = {
+            "case_id": key,
+            "query_id": own_query,
+            "service": "gitlab",
+            "reason": "access",
+        }
+        assert client.post(root, json=body).status_code == 401
+        assert (
+            client.post(
+                root, headers=employee, json={**body, "query_id": other_query}
+            ).status_code
+            == 404
+        )
+        assert (
+            client.post(
+                root, headers=employee, json={**body, "service": "jira"}
+            ).status_code
+            == 422
+        )
+        assert (
+            client.post(
+                root, headers=employee, json={**body, "comment": "private"}
+            ).status_code
+            == 422
+        )
+        created = client.post(root, headers=employee, json=body)
+        assert created.status_code == 201 and created.headers[
+            "Location"
+        ].endswith(key)
+        assert "no-store" in created.headers["Cache-Control"]
+        assert (
+            created.json()["revision"] == 1
+            and created.json()["state"] == "open"
+        )
+        assert (
+            client.post(root, headers=employee, json=body).json()
+            == created.json()
+        )
+        assert (
+            client.post(
+                root, headers=employee, json={**body, "reason": "other"}
+            ).status_code
+            == 409
+        )
+        assert (
+            client.post(root, headers=outsider, json=body).status_code == 404
+        )
+        assert client.get(f"{root}/{key}", headers=outsider).status_code == 404
+        assert (
+            client.get(f"{root}/{key}/download", headers=outsider).status_code
+            == 404
+        )
+        assert client.get(inbox, headers=employee).status_code == 403
+        assert (
+            client.get(f"{inbox}/{key}/receipt", headers=employee).status_code
+            == 403
+        )
+        attached = client.get(f"{inbox}/{key}/receipt", headers=admin).json()
+        assert attached["query_id"] == own_query and attached["reads"] == [
+            {"service": "gitlab", "status": 403}
+        ]
+        assert "private" not in attached and "actor_username" not in attached
+
+        def action(base, headers, revision, name, **values):
+            return client.post(
+                f"{base}/{key}/transition",
+                headers=headers,
+                json={"action": name, "revision": revision, **values},
+            )
+
+        assert (
+            action(
+                root, employee, 1, "resolve", resolution="closed"
+            ).status_code
+            == 422
+        )
+        assert (
+            action(inbox, admin, 1, "resolve", resolution="closed").status_code
+            == 409
+        )
+        assert action(inbox, admin, 1, "claim").json()["assigned_to_me"]
+        assert action(inbox, admin, 1, "claim").status_code == 409
+        assert (
+            client.get(
+                inbox, headers=admin, params={"assignment": "mine"}
+            ).json()["items"][0]["case_id"]
+            == key
+        )
+        assert action(inbox, admin, 2, "release").json()["state"] == "open"
+        assert action(inbox, admin, 3, "claim").status_code == 200
+        assert action(inbox, admin, 4, "resolve").status_code == 422
+        assert (
+            action(inbox, admin, 4, "resolve", resolution="restored").json()[
+                "resolution"
+            ]
+            == "restored"
+        )
+        assert action(root, employee, 5, "reopen").json()["state"] == "open"
+        assert (
+            action(root, employee, 6, "withdraw").json()["state"]
+            == "withdrawn"
+        )
+        assert action(root, employee, 7, "reopen").status_code == 409
+
+        bundle = client.get(f"{root}/{key}/download", headers=employee)
+        assert (
+            "attachment" in bundle.headers["Content-Disposition"]
+            and "no-store" in bundle.headers["Cache-Control"]
+        )
+        state = bundle.json()["case"]
+        assert [row["revision"] for row in state["events"]] == list(
+            range(1, 8)
+        )
+        assert [row["action"] for row in state["events"]] == [
+            "create",
+            "claim",
+            "release",
+            "claim",
+            "resolve",
+            "reopen",
+            "withdraw",
+        ]
+        assert state["resolution"] is None and state["revision"] == 7
+        assert (
+            "owner_username" not in bundle.text
+            and "assignee_user_id" not in bundle.text
+            and "secret work order" not in bundle.text
+        )
+
+        filters = {
+            "state": "open",
+            "reason": "other",
+            "service": "oa",
+            "limit": 1,
+        }
+        for _ in range(2):
+            assert (
+                client.post(
+                    root,
+                    headers=employee,
+                    json={
+                        "case_id": str(uuid.uuid4()),
+                        "service": "oa",
+                        "reason": "other",
+                    },
+                ).status_code
+                == 201
+            )
+        newer = client.get(root, headers=employee, params=filters).json()
+        assert len(newer["items"]) == 1 and newer["next_before"]
+        cursor = newer["next_before"]
+        assert (
+            len(
+                client.get(
+                    root,
+                    headers=employee,
+                    params={**filters, "before": cursor},
+                ).json()["items"]
+            )
+            == 1
+        )
+        assert (
+            client.get(
+                root, headers=outsider, params={**filters, "before": cursor}
+            ).status_code
+            == 404
+        )
+        assert (
+            client.get(
+                root,
+                headers=employee,
+                params={**filters, "before": cursor, "state": "resolved"},
+            ).status_code
+            == 404
+        )
+        assert (
+            client.get(
+                root,
+                headers=employee,
+                params={"since": "2026-12-12", "until": "2026-12-11"},
+            ).status_code
+            == 422
+        )
+        report = client.get(inbox + "/summary/download", headers=admin).json()
+        assert (
+            report["format"] == "qwenpaw.enterprise.support-summary.v1"
+            and report["total"] == 3
+        )
+        assert (
+            report["by_state"]["withdrawn"] == 1
+            and report["attention"]["unassigned_active"] == 2
+        )
+        assert report["mean_resolution_minutes"] is None
+        assert key not in json.dumps(report) and "alice" not in json.dumps(
+            report
+        )
+
+        utc_day = created.json()["created_at"][:10]
+        same_day = client.get(
+            root, headers=employee, params={"since": utc_day, "until": utc_day}
+        )
+        assert key in {row["case_id"] for row in same_day.json()["items"]}
+        assert (
+            client.get(
+                root, headers=employee, params={"limit": 51}
+            ).status_code
+            == 422
+        )
+        for _ in range(18):
+            assert (
+                client.post(
+                    root,
+                    headers=employee,
+                    json={
+                        "case_id": str(uuid.uuid4()),
+                        "service": "general",
+                        "reason": "other",
+                    },
+                ).status_code
+                == 201
+            )
+        new_case = {
+            "case_id": str(uuid.uuid4()),
+            "service": "general",
+            "reason": "other",
+        }
+        assert (
+            client.post(root, headers=employee, json=new_case).status_code
+            == 409
+        )
+        assert (
+            client.post(root, headers=outsider, json=new_case).status_code
+            == 201
+        )
+
+    with _client(tmp_path) as restarted:
+        assert (
+            restarted.get(f"{root}/{key}", headers=employee).json()["revision"]
+            == 7
+        )
+
+
+def test_enterprise_access_snapshots_keep_two_safe_employee_reports(
+    tmp_path, monkeypatch
+):
+    from qwenpaw.hub import enterprise_operations
+
+    reports = iter(
+        [
+            {
+                "checked_at": "2026-12-12T07:00:00+00:00",
+                "checks": {
+                    "jira": {
+                        "status": "ready",
+                        "visible_tools": ["private-tool"],
+                    },
+                    "knowledge": {"status": "ready", "base_count": 1},
+                },
+            },
+            {
+                "checked_at": "2026-12-12T08:00:00+00:00",
+                "checks": {
+                    "jira": {"status": "access_denied"},
+                    "knowledge": {"status": "ready", "base_count": 2},
+                },
+            },
+            {
+                "checked_at": "2026-12-12T09:00:00+00:00",
+                "checks": {
+                    "jira": {"status": "access_denied"},
+                    "gitlab": {"status": "partial", "project_count": 3},
+                },
+            },
+        ]
+    )
+
+    async def check(_, __):
+        return next(reports)
+
+    monkeypatch.setattr(enterprise_operations, "check_employee_access", check)
+    route = "/api/hub/enterprise/me/check-snapshots"
+    with _client(tmp_path) as client:
+        alice = _headers(_register(client, "alice"))
+        _, token = _create_user(client, "bob")
+        bob = _headers(token)
+        empty = {"current": None, "previous": None, "changes": []}
+        assert client.get(route, headers=alice).json() == empty
+        first = client.post(route, headers=alice)
+        assert (
+            "no-store" in first.headers["Cache-Control"]
+            and "private-tool" not in first.text
+        )
+        assert first.json()["previous"] is None
+        next_report = client.post(route, headers=alice).json()
+        assert next_report["changes"] == [
+            {
+                "service": "knowledge",
+                "before": {"status": "ready", "count": 1},
+                "after": {"status": "ready", "count": 2},
+            },
+            {
+                "service": "jira",
+                "before": {"status": "ready"},
+                "after": {"status": "access_denied"},
+            },
+        ]
+        third = client.post(route, headers=alice).json()
+        assert third["previous"] == next_report["current"]
+        assert [row["service"] for row in third["changes"]] == [
+            "knowledge",
+            "gitlab",
+        ]
+        assert client.get(route, headers=bob).json() == empty
+        assert client.delete(route, headers=bob).status_code == 204
+        assert client.get(route, headers=alice).json() == third
+        with closing(sqlite3.connect(tmp_path / "control.db")) as db:
+            assert (
+                db.execute(
+                    "SELECT COUNT(*) FROM hub_enterprise_check_snapshots"
+                ).fetchone()[0]
+                == 2
+            )
+        assert client.delete(route, headers=alice).status_code == 204
+        assert client.get(route, headers=alice).json() == empty
+
+
+def test_support_case_atomic_claim_and_disabled_handler_reassignment(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import datetime, timedelta, timezone
+
+    from fastapi import HTTPException
+
+    from qwenpaw.hub.support_cases import (
+        AdminCaseUpdate,
+        NewSupportCase,
+        SupportCaseStore,
+    )
+
+    with _client(tmp_path) as client:
+        auth = client.app.state.auth_service
+        owner = auth.create_user(
+            username="caller", password="support-test-pass"
+        )
+        admin_one = auth.create_user(
+            username="handler1",
+            password="support-test-pass",
+            role="admin",
+        )
+        admin_two = auth.create_user(
+            username="handler2",
+            password="support-test-pass",
+            role="admin",
+        )
+        store = SupportCaseStore(tmp_path / "control.db")
+        key = uuid.uuid4()
+        store.create(
+            owner.user_id,
+            NewSupportCase(case_id=key, service="jira", reason="access"),
+        )
+
+        def claim(admin):
+            try:
+                store.update(
+                    admin.user_id,
+                    str(key),
+                    AdminCaseUpdate(action="claim", revision=1),
+                )
+            except HTTPException as exc:
+                return exc.status_code
+            return 200
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            statuses = list(executor.map(claim, [admin_one, admin_two]))
+        assert sorted(statuses) == [200, 409]
+        winner, standby = (
+            (admin_one, admin_two)
+            if statuses[0] == 200
+            else (admin_two, admin_one)
+        )
+        with pytest.raises(HTTPException) as error:
+            store.update(
+                standby.user_id,
+                str(key),
+                AdminCaseUpdate(
+                    action="resolve", revision=2, resolution="restored"
+                ),
+            )
+        assert error.value.status_code == 409
+        auth.update_user(winner.user_id, disabled=True)
+        now = datetime.now(timezone.utc)
+        detail = store.detail(standby.user_id, str(key), admin=True)
+        assert detail["assignee_username"] is None
+        assert store.report(7, now)["attention"]["unassigned_active"] == 1
+        with closing(sqlite3.connect(tmp_path / "control.db")) as db, db:
+            db.execute(
+                "UPDATE hub_support_cases SET created_at = ? WHERE case_id = ?",
+                ((now - timedelta(hours=72)).isoformat(), str(key)),
+            )
+        assert store.report(7, now)["attention"] == {
+            "unassigned_active": 1,
+            "active_at_least_24h": 1,
+            "active_at_least_72h": 1,
+        }
+        assert store.report(1, now)["total"] == 0
+        assert store.update(
+            standby.user_id,
+            str(key),
+            AdminCaseUpdate(action="claim", revision=2),
+        )["assigned_to_me"]
+        store.update(
+            standby.user_id,
+            str(key),
+            AdminCaseUpdate(
+                action="resolve", revision=3, resolution="restored"
+            ),
+        )
+        report = store.report(7, datetime.now(timezone.utc))
+        assert report["mean_resolution_minutes"] == 72 * 60
+        assert (
+            report["by_service"]["jira"] == report["by_reason"]["access"] == 1
+        )
+        assert sum(report["attention"].values()) == 0
+        assert (
+            len(report["days"]) == 7
+            and sum(day["total"] for day in report["days"]) == 1
+        )

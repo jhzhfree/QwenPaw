@@ -51,6 +51,9 @@ import {
 } from "../../api/modules/hub";
 import { downloadReceipt } from "./pageUtils";
 import EnterpriseGitLab from "./EnterpriseGitLab";
+import EnterpriseSupportCases, {
+  EnterpriseAccessSnapshots,
+} from "./EnterpriseSupportCases";
 
 function useAction() {
   const [busy, setBusy] = useState(false);
@@ -2634,7 +2637,11 @@ function QueryStatus({ status }: { status: number | null }) {
   );
 }
 
-function MyEnterpriseQueries() {
+function MyEnterpriseQueries({
+  onSupport,
+}: {
+  onSupport: (id: string) => void;
+}) {
   const { t } = useTranslation();
   const { busy, error, run } = useAction();
   const [items, setItems] = useState<HubEnterpriseQuerySummary[]>();
@@ -2918,6 +2925,9 @@ function MyEnterpriseQueries() {
             </Button>
           }
         >
+          <Button disabled={busy} onClick={() => onSupport(receipt.query_id)}>
+            {t("hub.support.useReceipt")}
+          </Button>
           <Typography.Paragraph copyable>
             {receipt.query_id}
           </Typography.Paragraph>
@@ -2939,6 +2949,18 @@ function MyEnterpriseQueries() {
           )}
         </Card>
       )}
+    </Space>
+  );
+}
+
+function EmployeeSupport() {
+  const [suggestedReceipt, setSuggestedReceipt] = useState<{ id: string }>();
+  return (
+    <Space direction="vertical" style={{ width: "100%" }}>
+      <EnterpriseChecks employee />
+      <EnterpriseAccessSnapshots />
+      <MyEnterpriseQueries onSupport={(id) => setSuggestedReceipt({ id })} />
+      <EnterpriseSupportCases suggestedReceipt={suggestedReceipt} />
     </Space>
   );
 }
@@ -2973,16 +2995,33 @@ export default function EnterprisePanel({
     };
   }, [revision, configured]);
 
-  if (!configured)
-    return admin ? (
+  if (!configured || error)
+    return (
       <section>
         <Typography.Title level={3}>
-          {t("hub.enterprise.connectionCheck")}
+          {t("hub.enterprise.title")}
         </Typography.Title>
-        <EnterpriseChecks />
+        {error && <Alert type="error" message={error} />}
+        {admin ? (
+          <Tabs
+            items={[
+              {
+                key: "setup",
+                label: t("hub.enterprise.connectionCheck"),
+                children: <EnterpriseChecks />,
+              },
+              {
+                key: "support",
+                label: t("hub.enterprise.employeeSupport"),
+                children: <EmployeeSupport />,
+              },
+            ]}
+          />
+        ) : (
+          <EmployeeSupport />
+        )}
       </section>
-    ) : null;
-  if (error) return <Alert type="error" message={error} />;
+    );
   if (!settings) return <Skeleton active />;
   const panels: {
     key: "knowledge" | "jira" | "oa" | "gitlab";
@@ -3040,12 +3079,7 @@ export default function EnterprisePanel({
           {
             key: "employee-support",
             label: t("hub.enterprise.employeeSupport"),
-            children: (
-              <Space direction="vertical" style={{ width: "100%" }}>
-                <EnterpriseChecks employee />
-                <MyEnterpriseQueries />
-              </Space>
-            ),
+            children: <EmployeeSupport />,
             destroyOnHidden: true,
           },
           ...(admin

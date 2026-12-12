@@ -4767,6 +4767,105 @@
     }
   },
   "hub": {
+    "support": {
+      "caseId": "支持工单编号",
+      "findCase": "按编号查找工单",
+      "updated": "最近更新",
+      "adminTitle": "企业支持工单队列",
+      "employeeTitle": "我的支持工单",
+      "createService": "新工单服务",
+      "createReason": "新工单原因",
+      "receiptInput": "查询回执编号（选填）",
+      "create": "提交支持工单",
+      "stateFilter": "工单状态",
+      "serviceFilter": "服务",
+      "reasonFilter": "原因",
+      "assignmentFilter": "认领情况",
+      "since": "工单起始日期（UTC）",
+      "until": "工单结束日期（UTC）",
+      "load": "加载支持工单",
+      "older": "查看较早工单",
+      "empty": "没有符合条件的支持工单",
+      "inspect": "打开工单",
+      "handler": "处理人 {{name}}",
+      "details": "支持工单详情",
+      "resolutionLabel": "处理结论",
+      "reporter": "发起员工",
+      "refreshDetail": "重新加载工单",
+      "openReceipt": "查看关联回执",
+      "download": "下载我的工单",
+      "confirmWithdraw": "撤回这条支持工单？",
+      "receiptSummary": "关联查询回执",
+      "history": "工单处理历史",
+      "useReceipt": "用此回执提交支持工单",
+      "state": {
+        "open": "待处理",
+        "assigned": "处理中",
+        "resolved": "已解决",
+        "withdrawn": "已撤回"
+      },
+      "service": {
+        "general": "通用",
+        "knowledge": "知识库",
+        "jira": "Jira",
+        "oa": "OA",
+        "gitlab": "GitLab"
+      },
+      "reason": {
+        "access": "访问或授权问题",
+        "unavailable": "服务不可用",
+        "incorrect_result": "结果与预期不符",
+        "other": "其他"
+      },
+      "assignment": {
+        "mine": "由我处理",
+        "unassigned": "待认领"
+      },
+      "resolution": {
+        "restored": "服务已恢复",
+        "policy_explained": "已说明授权策略",
+        "duplicate": "重复工单",
+        "closed": "复核后关闭"
+      },
+      "action": {
+        "create": "发起工单",
+        "claim": "认领",
+        "release": "放回队列",
+        "resolve": "登记结论并解决",
+        "withdraw": "撤回工单",
+        "reopen": "重新打开"
+      },
+      "actor": {
+        "employee": "员工",
+        "admin": "管理员"
+      },
+      "snapshots": {
+        "title": "接入检查对比",
+        "load": "加载已保存检查",
+        "capture": "检查并保存",
+        "confirmClear": "清空本人已保存的接入检查？",
+        "clear": "清空检查记录",
+        "empty": "没有保存的检查",
+        "latest": "最近一次",
+        "previous": "上一次",
+        "unchanged": "状态和数量均无变化"
+      },
+      "summary": {
+        "title": "企业支持统计",
+        "attention": "待处理工单与解决时长",
+        "unassigned_active": "未认领的活跃工单",
+        "active_at_least_24h": "活跃至少 24 小时",
+        "active_at_least_72h": "活跃至少 72 小时",
+        "meanResolution": "平均解决时长（分钟）",
+        "load": "加载支持统计",
+        "download": "下载支持汇总 JSON",
+        "total": "共收到 {{count}} 条工单",
+        "state": "按当前状态",
+        "service": "按服务",
+        "reason": "按原因",
+        "byDay": "按 UTC 日期查看收件量"
+      }
+    },
     "enterprise": {
       "clientId": "员工工作负载 ID",
       "chatToolsEnabled": "使用「智能体即时查询」查询已配置的企业应用。",

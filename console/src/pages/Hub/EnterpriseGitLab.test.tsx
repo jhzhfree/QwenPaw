@@ -6,9 +6,10 @@ import EnterpriseGitLab from "./EnterpriseGitLab";
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
-vi.mock(import("../../api/modules/hub"), async (importOriginal) => ({
-  ...(await importOriginal()),
-  hubApi: {
+vi.mock(import("../../api/modules/hub"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return { ...actual,
+    hubApi: { ...actual.hubApi,
     enterpriseGitLabGrants: vi.fn(),
     enterpriseGitLabProject: vi.fn(),
     enterpriseGitLabMergeRequests: vi.fn(),
@@ -18,8 +19,9 @@ vi.mock(import("../../api/modules/hub"), async (importOriginal) => ({
     enterpriseGitLabSaveFavorite: vi.fn(),
     enterpriseGitLabOpenFavorite: vi.fn(),
     enterpriseGitLabDeleteFavorite: vi.fn(),
-  },
-}));
+    },
+  };
+});
 
 it("uses separate grants, follows the selected page and keeps browser links on the configured base", async () => {
   vi.mocked(hubApi.enterpriseGitLabGrants).mockResolvedValue([

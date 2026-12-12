@@ -4942,6 +4942,105 @@
     }
   },
   "hub": {
+    "support": {
+      "caseId": "Support case ID",
+      "findCase": "Find case by ID",
+      "updated": "Last updated",
+      "adminTitle": "Enterprise support queue",
+      "employeeTitle": "My support cases",
+      "createService": "Service for the new case",
+      "createReason": "Reason for the new case",
+      "receiptInput": "Optional query receipt ID",
+      "create": "Create support case",
+      "stateFilter": "Case state",
+      "serviceFilter": "Service",
+      "reasonFilter": "Reason",
+      "assignmentFilter": "Assignment",
+      "since": "Case start date (UTC)",
+      "until": "Case end date (UTC)",
+      "load": "Load support cases",
+      "older": "Older cases",
+      "empty": "No matching support cases",
+      "inspect": "Open case",
+      "handler": "Handler {{name}}",
+      "details": "Case details",
+      "resolutionLabel": "Resolution",
+      "reporter": "Employee",
+      "refreshDetail": "Reload case",
+      "openReceipt": "View linked receipt",
+      "download": "Download my case",
+      "confirmWithdraw": "Withdraw this support case?",
+      "receiptSummary": "Linked query receipt",
+      "history": "Case history",
+      "useReceipt": "Use receipt in a support case",
+      "state": {
+        "open": "Open",
+        "assigned": "Assigned",
+        "resolved": "Resolved",
+        "withdrawn": "Withdrawn"
+      },
+      "service": {
+        "general": "General",
+        "knowledge": "Knowledge",
+        "jira": "Jira",
+        "oa": "OA",
+        "gitlab": "GitLab"
+      },
+      "reason": {
+        "access": "Access or permissions",
+        "unavailable": "Service unavailable",
+        "incorrect_result": "Unexpected result",
+        "other": "Other"
+      },
+      "assignment": {
+        "mine": "Assigned to me",
+        "unassigned": "Unassigned"
+      },
+      "resolution": {
+        "restored": "Service restored",
+        "policy_explained": "Access policy explained",
+        "duplicate": "Duplicate case",
+        "closed": "Closed after review"
+      },
+      "action": {
+        "create": "Created",
+        "claim": "Claim",
+        "release": "Release",
+        "resolve": "Resolve",
+        "withdraw": "Withdraw",
+        "reopen": "Reopen"
+      },
+      "actor": {
+        "employee": "Employee",
+        "admin": "Administrator"
+      },
+      "snapshots": {
+        "title": "Access check comparison",
+        "load": "Load saved checks",
+        "capture": "Check and save",
+        "confirmClear": "Clear your saved access checks?",
+        "clear": "Clear saved checks",
+        "empty": "No saved checks",
+        "latest": "Latest check",
+        "previous": "Previous check",
+        "unchanged": "No change in status or counts"
+      },
+      "summary": {
+        "title": "Enterprise support volume",
+        "attention": "Active cases and time to resolution",
+        "unassigned_active": "Unassigned active cases",
+        "active_at_least_24h": "Active at least 24 hours",
+        "active_at_least_72h": "Active at least 72 hours",
+        "meanResolution": "Mean time to resolution (minutes)",
+        "load": "Load support summary",
+        "download": "Download support summary JSON",
+        "total": "{{count}} cases received",
+        "state": "Current state",
+        "service": "By service",
+        "reason": "By reason",
+        "byDay": "Cases received by UTC date"
+      }
+    },
     "enterprise": {
       "clientId": "Employee workload ID",
       "chatToolsEnabled": "Use Agent live query to look up configured enterprise services.",
