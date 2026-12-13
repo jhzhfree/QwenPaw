@@ -7,6 +7,7 @@ export interface LoginResponse {
   token: string;
   username: string;
   message?: string;
+  redirect?: string;
 }
 
 export interface AuthStatusResponse {
@@ -17,6 +18,7 @@ export interface AuthStatusResponse {
   registration_enabled?: boolean;
   registration_mode?: "open" | "invite" | "closed";
   auth_sources?: HubAuthSource[];
+  oidc?: { start_url: string; password_login_enabled: boolean };
 }
 
 export interface AuthUserResponse {
@@ -25,6 +27,32 @@ export interface AuthUserResponse {
 }
 
 export const authApi = {
+  async finishOidc(startUrl: string): Promise<LoginResponse> {
+    const res = await fetch(new URL("finish", startUrl).href, {
+      method: "POST",
+      credentials: "same-origin",
+      mode: "same-origin",
+      referrerPolicy: "origin",
+      cache: "no-store",
+    });
+    if (!res.ok) {
+      throw new Error(
+        await responseErrorMessage(res, "Enterprise sign-in failed"),
+      );
+    }
+    return res.json();
+  },
+
+  async revokeSessions(): Promise<void> {
+    const res = await fetch(getApiUrl("/auth/sessions/revoke"), {
+      method: "POST",
+      headers: { Authorization: `Bearer ${getApiToken()}` },
+    });
+    if (!res.ok) {
+      throw new Error(await responseErrorMessage(res, "Sign-out failed"));
+    }
+  },
+
   login: async (
     username: string,
     password: string,

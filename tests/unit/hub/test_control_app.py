@@ -113,6 +113,7 @@ def _client(
     runtime_provisioner: RuntimeProvisioner | None = None,
     client_address: tuple[str, int] = ("testclient", 50000),
     enterprise_transport: httpx.AsyncBaseTransport | None = None,
+    oidc_transport: httpx.AsyncBaseTransport | None = None,
 ) -> TestClient:
     database = tmp_path / "control.db"
     registry = RuntimeRegistry(database)
@@ -154,6 +155,7 @@ def _client(
             proxy_transport=proxy_transport,
             hub_config=hub_config,
             enterprise_transport=enterprise_transport,
+            oidc_transport=oidc_transport,
         ),
         client=client_address,
     )

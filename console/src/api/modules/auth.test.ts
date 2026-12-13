@@ -18,6 +18,40 @@ function mockFetch(status: number, body: unknown) {
   } as unknown as Response);
 }
 
+describe("enterprise sign-in and sign-out", () => {
+  afterEach(() => vi.clearAllMocks());
+
+  it("exchanges the browser ticket with a same-origin POST", async () => {
+    mockFetch(200, { token: "office-session", username: "alice" });
+    expect(
+      (
+        await authApi.finishOidc(
+          "https://office.example.test/hub/api/auth/oidc/start",
+        )
+      ).token,
+    ).toBe("office-session");
+    expect(fetch).toHaveBeenCalledWith(
+      "https://office.example.test/hub/api/auth/oidc/finish",
+      {
+        method: "POST",
+        credentials: "same-origin",
+        mode: "same-origin",
+        referrerPolicy: "origin",
+        cache: "no-store",
+      },
+    );
+  });
+
+  it("revokes the authenticated user's Hub sessions", async () => {
+    mockFetch(204, {});
+    await authApi.revokeSessions();
+    expect(fetch).toHaveBeenCalledWith("/api/auth/sessions/revoke", {
+      method: "POST",
+      headers: { Authorization: "Bearer current-token" },
+    });
+  });
+});
+
 describe("authApi.login", () => {
   afterEach(() => vi.clearAllMocks());
 

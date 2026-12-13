@@ -347,7 +347,7 @@ qwenpaw .                   # 在当前代码仓库中启动（Coding 模式）
 
 ## Hub 域账号登录
 
-QwenPaw Hub 支持以 Active Directory 作为账号和管理员权限来源。域用户首次登录时自动关联个人工作区，账号开通、停用和密码管理均在域控完成。[部署与登录说明](HUB_AD_zh.md)
+QwenPaw Hub 支持以 Active Directory 作为账号和管理员权限来源。域用户首次登录时自动关联个人工作区，企业单点登录沿用同一个员工身份。账号开通、停用和密码管理在企业目录完成。[AD 域登录](HUB_AD_zh.md) · [企业单点登录](HUB_OIDC_zh.md)
 
 ## Hub 企业应用
 

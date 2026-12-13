@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Button, Drawer, Grid } from "antd";
+import { Button, Drawer, Grid, Popconfirm } from "antd";
 import { useTranslation } from "react-i18next";
 import {
   Activity,
@@ -9,6 +9,7 @@ import {
   Menu,
   Moon,
   RefreshCw,
+  ShieldOff,
   Sun,
   X,
   type LucideIcon,
@@ -29,6 +30,7 @@ type Props = {
   isDark: boolean;
   onToggleTheme: () => void;
   onLogout: () => void;
+  onRevokeSessions?: () => Promise<void>;
   onRefresh: () => Promise<void>;
   refreshing: boolean;
   loading: boolean;
@@ -135,6 +137,23 @@ export default function HubShell(props: Props) {
           >
             {props.isDark ? <Sun size={18} /> : <Moon size={18} />}
           </button>
+          {props.onRevokeSessions && (
+            <Popconfirm
+              title={t("login.revokeSessionsTitle")}
+              description={t("login.revokeSessionsDescription")}
+              onConfirm={props.onRevokeSessions}
+              okText={t("login.revokeSessions")}
+              cancelText={t("common.cancel")}
+            >
+              <button
+                type="button"
+                aria-label={t("login.revokeSessions")}
+                title={t("login.revokeSessions")}
+              >
+                <ShieldOff size={18} />
+              </button>
+            </Popconfirm>
+          )}
           <button
             type="button"
             aria-label={t("login.logout")}

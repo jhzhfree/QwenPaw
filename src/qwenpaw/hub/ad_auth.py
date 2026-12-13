@@ -245,7 +245,7 @@ class ActiveDirectory:
             if not conn.bind():
                 raise DirectoryUnavailable("AD session reader bind failed.")
             entry = self._find_user(conn, settings, f"(objectGUID={filter_guid})")
-            if entry is None:
+            if entry is None or entry.upn.casefold() == upn.casefold():
                 return None
             if entry.object_guid != object_guid:
                 raise DirectoryUnavailable("AD session identity does not match.")

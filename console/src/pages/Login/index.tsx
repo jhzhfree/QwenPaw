@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { Button, Checkbox, Form, Input, Modal, Segmented } from "antd";
+import { Alert, Button, Checkbox, Form, Input, Modal, Segmented } from "antd";
 import { useAppMessage } from "../../hooks/useAppMessage";
 import {
   Github,
@@ -15,6 +15,7 @@ import {
   authApi,
   type AuthStatusResponse,
   type HubAuthSource,
+  type LoginResponse,
 } from "../../api/modules/auth";
 import { setAuthToken } from "../../api/config";
 import { useTheme } from "../../contexts/ThemeContext";
@@ -28,6 +29,14 @@ interface LoginFields {
 }
 
 type LoginSubmission = LoginFields & { authSource?: HubAuthSource };
+
+function loginDestination(value: string | null | undefined) {
+  return value?.startsWith("/") &&
+    !value.startsWith("//") &&
+    !value.includes("\\")
+    ? value
+    : "/chat";
+}
 
 function isDirectoryOnly(status?: AuthStatusResponse) {
   return (
@@ -53,8 +62,11 @@ export default function LoginPage() {
   const [disclaimerAccepted, setDisclaimerAccepted] = useState(false);
   const [termsOpen, setTermsOpen] = useState(false);
   const [termsRead, setTermsRead] = useState(false);
-  const [pendingCredentials, setPendingCredentials] =
-    useState<LoginSubmission | null>(null);
+  const [pendingLogin, setPendingLogin] = useState<
+    LoginSubmission | "oidc" | null
+  >(null);
+  const completion = useRef<Promise<LoginResponse> | null>(null);
+  const [ssoFailed, setSsoFailed] = useState(false);
   const { message } = useAppMessage();
   const isHub = authStatus?.mode === "hub";
   const directoryOnly = isDirectoryOnly(authStatus);
@@ -73,17 +85,18 @@ export default function LoginPage() {
     ? selectedSource
     : undefined;
   const domainLogin = authSource === "ad";
+  const sso = isHub ? authStatus.oidc : undefined;
+  const ssoStartUrl = sso?.start_url;
+  const ssoOnly = sso?.password_login_enabled === false;
+  const ssoResult = searchParams.get("sso");
+  const completingSso = !!sso && ssoResult === "complete" && !ssoFailed;
   const usernameLabel = t(
     domainLogin ? "login.domainUsername" : "login.usernamePlaceholder",
   );
   const passwordLabel = t(
     domainLogin ? "login.domainPassword" : "login.passwordPlaceholder",
   );
-  const rawRedirect = searchParams.get("redirect") || "/chat";
-  const redirect =
-    rawRedirect.startsWith("/") && !rawRedirect.startsWith("//")
-      ? rawRedirect
-      : "/chat";
+  const redirect = loginDestination(searchParams.get("redirect"));
 
   const finishNavigation = useCallback(
     (target: string) => {
@@ -113,6 +126,45 @@ export default function LoginPage() {
       .catch(() => {})
       .finally(() => setCheckingStatus(false));
   }, [finishNavigation, redirect]);
+
+  useEffect(() => {
+    if (!completingSso || !ssoStartUrl) return;
+    let active = true;
+    completion.current ??= authApi.finishOidc(ssoStartUrl);
+    void completion.current.then(
+      ({ token, redirect: destination }) => {
+        if (!active) return;
+        if (!token) {
+          setSsoFailed(true);
+          return;
+        }
+        setAuthToken(token);
+        finishNavigation(loginDestination(destination));
+      },
+      () => {
+        if (active) setSsoFailed(true);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [completingSso, finishNavigation, ssoStartUrl]);
+
+  const startSso = () => {
+    if (!ssoStartUrl) return;
+    const destination = new URL(ssoStartUrl, window.location.origin);
+    destination.searchParams.set("redirect", redirect);
+    window.location.assign(destination.href);
+  };
+
+  const onSso = () => {
+    if (disclaimerAccepted) {
+      startSso();
+    } else {
+      setPendingLogin("oidc");
+      openTerms();
+    }
+  };
 
   const submitCredentials = async (values: LoginSubmission) => {
     setLoading(true);
@@ -160,10 +212,10 @@ export default function LoginPage() {
   };
 
   const onFinish = async (values: LoginFields) => {
-    if (checkingStatus || loading) return;
+    if (checkingStatus || loading || ssoOnly || completingSso) return;
     const submission = { ...values, authSource };
     if (isHub && !disclaimerAccepted) {
-      setPendingCredentials(submission);
+      setPendingLogin(submission);
       openTerms();
       return;
     }
@@ -181,16 +233,15 @@ export default function LoginPage() {
     }
     setDisclaimerAccepted(true);
     setTermsOpen(false);
-    if (pendingCredentials) {
-      const credentials = pendingCredentials;
-      setPendingCredentials(null);
-      void submitCredentials(credentials);
-    }
+    const action = pendingLogin;
+    setPendingLogin(null);
+    if (action === "oidc") startSso();
+    else if (action) void submitCredentials(action);
   };
 
   const cancelTerms = () => {
     setTermsOpen(false);
-    setPendingCredentials(null);
+    setPendingLogin(null);
   };
 
   const isChinese = (i18n.resolvedLanguage || i18n.language || "en").startsWith(
@@ -246,6 +297,20 @@ export default function LoginPage() {
           )}
         </div>
 
+        {sso &&
+          (ssoFailed ||
+            ssoResult === "rejected" ||
+            ssoResult === "unavailable") && (
+            <Alert
+              showIcon
+              type="error"
+              message={t(
+                ssoResult === "unavailable"
+                  ? "login.oidcUnavailable"
+                  : "login.oidcFailed",
+              )}
+            />
+          )}
         <Form
           form={form}
           layout="vertical"
@@ -270,51 +335,59 @@ export default function LoginPage() {
               }}
             />
           )}
-          <Form.Item
-            name="username"
-            rules={[{ required: true, message: t("login.usernameRequired") }]}
-          >
-            <Input
-              prefix={
-                <UserRound
-                  size={16}
-                  style={{
-                    color: "var(--app-text-tertiary)",
-                  }}
+          {!ssoOnly && (
+            <>
+              <Form.Item
+                name="username"
+                rules={[
+                  { required: true, message: t("login.usernameRequired") },
+                ]}
+              >
+                <Input
+                  prefix={
+                    <UserRound
+                      size={16}
+                      style={{
+                        color: "var(--app-text-tertiary)",
+                      }}
+                    />
+                  }
+                  aria-label={usernameLabel}
+                  placeholder={usernameLabel}
+                  autoFocus
                 />
-              }
-              aria-label={usernameLabel}
-              placeholder={usernameLabel}
-              autoFocus
-            />
-          </Form.Item>
+              </Form.Item>
 
-          <Form.Item
-            name="password"
-            rules={[{ required: true, message: t("login.passwordRequired") }]}
-          >
-            <Input.Password
-              prefix={
-                <LockKeyhole
-                  size={16}
-                  style={{
-                    color: "var(--app-text-tertiary)",
-                  }}
+              <Form.Item
+                name="password"
+                rules={[
+                  { required: true, message: t("login.passwordRequired") },
+                ]}
+              >
+                <Input.Password
+                  prefix={
+                    <LockKeyhole
+                      size={16}
+                      style={{
+                        color: "var(--app-text-tertiary)",
+                      }}
+                    />
+                  }
+                  aria-label={passwordLabel}
+                  placeholder={passwordLabel}
                 />
-              }
-              aria-label={passwordLabel}
-              placeholder={passwordLabel}
-            />
-          </Form.Item>
+              </Form.Item>
 
-          {isRegister && hasUsers && invitationEnabled && (
-            <Form.Item name="invite_code" rules={[{ required: true }]}>
-              <Input
-                autoComplete="off"
-                maxLength={128}
-                placeholder={t("login.invitationCode")}
-              />
-            </Form.Item>
+              {isRegister && hasUsers && invitationEnabled && (
+                <Form.Item name="invite_code" rules={[{ required: true }]}>
+                  <Input
+                    autoComplete="off"
+                    maxLength={128}
+                    placeholder={t("login.invitationCode")}
+                  />
+                </Form.Item>
+              )}
+            </>
           )}
           {isHub && (
             <div className={styles.hubDisclaimer}>
@@ -347,18 +420,33 @@ export default function LoginPage() {
             </div>
           )}
 
-          <Form.Item style={{ marginBottom: 0, marginTop: 8 }}>
-            <Button
-              type="primary"
-              htmlType="submit"
-              loading={loading}
-              disabled={checkingStatus}
-              block
-              style={{ height: 44, borderRadius: 8, fontWeight: 500 }}
-            >
-              {t(isRegister ? "login.register" : "login.submit")}
-            </Button>
-          </Form.Item>
+          {!ssoOnly && (
+            <Form.Item style={{ marginBottom: 0, marginTop: 8 }}>
+              <Button
+                type="primary"
+                htmlType="submit"
+                loading={loading}
+                disabled={checkingStatus || completingSso}
+                block
+                style={{ height: 44, borderRadius: 8, fontWeight: 500 }}
+              >
+                {t(isRegister ? "login.register" : "login.submit")}
+              </Button>
+            </Form.Item>
+          )}
+          {sso && (
+            <Form.Item style={{ marginTop: 12, marginBottom: 0 }}>
+              <Button
+                block
+                type={ssoOnly ? "primary" : "default"}
+                onClick={onSso}
+                disabled={checkingStatus || loading}
+                loading={completingSso}
+              >
+                {t("login.oidcSignIn")}
+              </Button>
+            </Form.Item>
+          )}
         </Form>
         {hasUsers && registrationEnabled && !domainLogin && (
           <Button

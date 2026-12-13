@@ -392,15 +392,12 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
             if identity is None:
                 raise PermissionError("Invalid username or password.")
             if directory.session_checks_enabled():
-                with self._directory_lock(identity.object_guid):
-                    verified = directory.lookup_identity(identity.object_guid)
-                    if (
-                        verified is None
-                        or verified.upn.casefold() != identity.upn.casefold()
-                    ):
-                        raise PermissionError("Invalid username or password.")
-                    user = self._record_directory_login(verified)
-                    self._remember_directory_check(user, available=True)
+                try:
+                    user = self._verify_directory_login(
+                        identity.object_guid, expected_upn=identity.upn,
+                    )
+                except PermissionError as error:
+                    raise PermissionError("Invalid username or password.") from error
             else:
                 user = self._record_directory_login(identity)
             return user, self.create_token(user)
@@ -430,6 +427,43 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
             raise PermissionError("Invalid username or password.")
         user = self._user_from_row(refreshed)
         return user, self.create_token(user)
+
+    def authenticate_directory_guid(
+        self, object_guid: uuid.UUID,
+    ) -> tuple[HubUser, str]:
+        """Create a session after an external provider verified the AD GUID."""
+        if not self.directory_managed or not ActiveDirectory.session_checks_enabled():
+            raise DirectoryUnavailable("Online directory verification is required.")
+        user = self._verify_directory_login(object_guid)
+        return user, self.create_token(user)
+
+    def _verify_directory_login(
+        self, object_guid: uuid.UUID, *, expected_upn: str | None = None,
+    ) -> HubUser:
+        with self._directory_lock(object_guid):
+            identity = ActiveDirectory().lookup_identity(object_guid)
+            if (
+                identity is None or identity.object_guid != object_guid
+                or (expected_upn is not None and identity.upn.casefold() != expected_upn.casefold())
+            ):
+                raise PermissionError("Directory account is unavailable.")
+            user = self._record_directory_login(identity)
+            self._remember_directory_check(user, available=True)
+            return user
+
+    def revoke_user_sessions(self, user: HubUser) -> None:
+        """Invalidate every Hub session issued at the authenticated version."""
+        try:
+            with self._connect() as connection:
+                connection.execute(
+                    "UPDATE hub_users SET token_version = token_version + 1, "
+                    "revision = revision + 1, updated_at = ? "
+                    "WHERE user_id = ? AND token_version = ? "
+                    "AND disabled = 0 AND deleted_at IS NULL",
+                    (utc_now(), user.user_id, user.token_version),
+                )
+        except sqlite3.OperationalError as exc:
+            self._raise_database_busy(exc)
 
     def _record_directory_login(self, identity: DirectoryIdentity) -> HubUser:
         """Bind the personal workspace to AD's immutable identity."""

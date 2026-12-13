@@ -136,6 +136,8 @@ from .static_files import (
 )
 from .invitations import InvitationError, InvitationService
 from .model_service.storage import GovernanceStore
+from .oidc_auth import START_PATH, OidcLogin
+from .oidc_routes import oidc_router
 from .model_service.catalog import ModelCatalog
 from .model_service.budget import TokenBudgetService
 from .model_service.gateway import ModelGateway
@@ -204,6 +206,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
     public_bind: bool = False,
     model_transport: httpx.AsyncBaseTransport | None = None,
     enterprise_transport: httpx.AsyncBaseTransport | None = None,
+    oidc_transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
     """Create a Hub control-plane app with an injectable runtime service."""
     runtime_service = service or build_runtime_service(
@@ -225,6 +228,9 @@ def create_hub_app(  # pylint: disable=too-many-statements
         credential_vault,
     )
     enterprise = EnterpriseAccess.from_environment(enterprise_transport)
+    oidc = OidcLogin.from_environment(
+        effective_config.control_plane.public_base_url, oidc_transport,
+    )
     platform_connections = HubPlatformConnections(
         runtime_service.root_dir,
         hub_auth,
@@ -590,6 +596,10 @@ def create_hub_app(  # pylint: disable=too-many-statements
                 action,
             )
 
+    app.include_router(
+        oidc_router(oidc, hub_auth, access_security, record_auth_event),
+    )
+
     async def personal_runtime(user: HubUser) -> RuntimeRecord:
         try:
             runtime_service.require_provisioner_available(
@@ -780,6 +790,11 @@ def create_hub_app(  # pylint: disable=too-many-statements
     @app.get("/api/auth/status")
     async def auth_status() -> dict[str, object]:
         result = await run_in_threadpool(hub_auth.status)
+        if oidc is not None:
+            result["oidc"] = {
+                "password_login_enabled": oidc.settings.password_login_enabled,
+                "start_url": f"{oidc.base_url}{START_PATH}",
+            }
         return result
 
     @app.post("/api/auth/register")
@@ -863,6 +878,8 @@ def create_hub_app(  # pylint: disable=too-many-statements
         request: Request,
     ) -> dict[str, object]:
         client_ip = require_auth_access(request, "login")
+        if oidc is not None and not oidc.settings.password_login_enabled:
+            raise HTTPException(403, "Use enterprise single sign-on.")
         try:
             user, token = await run_in_threadpool(
                 hub_auth.authenticate,
@@ -932,6 +949,18 @@ def create_hub_app(  # pylint: disable=too-many-statements
         user: HubUser = Depends(require_user),
     ) -> dict[str, object]:
         return user.to_dict()
+
+    @app.post("/api/auth/sessions/revoke", status_code=204)
+    async def revoke_sessions(
+        request: Request,
+        user: HubUser = Depends(require_user),
+    ) -> Response:
+        await run_in_threadpool(hub_auth.revoke_user_sessions, user)
+        await record_auth_event(
+            "auth.revoke_sessions", "", access_security.client_ip(request),
+            outcome="success", user=user,
+        )
+        return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
     @app.post("/api/hub/me/password")
     async def change_password(
@@ -1100,6 +1129,8 @@ def create_hub_app(  # pylint: disable=too-many-statements
                 status_code=422,
                 detail="Public Hub binding requires public_base_url",
             )
+        if oidc is not None and body.config.control_plane.public_base_url != oidc.base_url:
+            raise HTTPException(409, "Change the OIDC public URL in the startup configuration.")
         if hub_auth.directory_managed:
             current, _, _ = await run_in_threadpool(config_store.snapshot)
             requested = body.config.control_plane

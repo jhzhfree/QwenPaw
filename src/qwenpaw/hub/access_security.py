@@ -106,7 +106,7 @@ class HubAccessSecurity:
             self._blocked_until.pop(key, None)
 
     def _policy(self, action: str) -> RateLimitConfig:
-        if action == "login":
+        if action in {"login", "oidc"}:
             return self._config.login_rate_limit
         if action == "registration":
             return self._config.registration_rate_limit

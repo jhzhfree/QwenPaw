@@ -30,13 +30,24 @@ def hub_maintenance() -> None:
     is_flag=True,
     help="Bind to AD with the configured session reader.",
 )
+@click.option(
+    "--probe-oidc",
+    is_flag=True,
+    help="Check the configured OIDC signing keys over HTTPS.",
+)
 @click.pass_context
 def check_cmd(
-    context: click.Context, config: Path | None, probe_directory: bool
+    context: click.Context,
+    config: Path | None,
+    probe_directory: bool,
+    probe_oidc: bool,
 ) -> None:
     """Report enterprise configuration and optional directory connectivity."""
     result = check_deployment(
-        get_hub_root(), config, probe_directory=probe_directory
+        get_hub_root(),
+        config,
+        probe_directory=probe_directory,
+        probe_oidc=probe_oidc,
     )
     click.echo(json.dumps(result, indent=2))
     if not result["configuration_ready"]:

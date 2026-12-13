@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { StrictMode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { authApi } from "../../api/modules/auth";
 import LoginPage from ".";
 
@@ -28,6 +29,7 @@ vi.mock("../../api/modules/auth", () => ({
     getStatus: vi.fn(),
     login: vi.fn(),
     register: vi.fn(),
+    finishOidc: vi.fn(),
   },
 }));
 
@@ -62,10 +64,97 @@ async function acceptHubTerms() {
 }
 
 describe("LoginPage", () => {
+  const originalLocation = Object.getOwnPropertyDescriptor(window, "location")!;
+
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
     searchParams.delete("auth_source");
+    searchParams.delete("sso");
+    searchParams.delete("redirect");
+  });
+  afterEach(() => Object.defineProperty(window, "location", originalLocation));
+
+  const ssoStatus = {
+    enabled: true,
+    has_users: true,
+    mode: "hub" as const,
+    auth_sources: ["ad" as const],
+    oidc: {
+      start_url: "https://company.example.test/office/api/auth/oidc/start",
+      password_login_enabled: false,
+    },
+  };
+
+  it("offers enterprise sign-in after consent and hides the password form when required", async () => {
+    vi.mocked(authApi.getStatus).mockResolvedValue(ssoStatus);
+    const assign = vi.fn();
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: {
+        pathname: "/office/login",
+        origin: "https://company.example.test",
+        assign,
+      },
+    });
+    searchParams.set("redirect", "/hub?section=users#employee");
+    render(<LoginPage />);
+    const login = await screen.findByRole("button", {
+      name: "login.oidcSignIn",
+    });
+    expect(screen.queryByLabelText("login.domainPassword")).toBeNull();
+    fireEvent.click(login);
+    expect(assign).not.toHaveBeenCalled();
+    await acceptHubTerms();
+    expect(assign).toHaveBeenCalledWith(
+      "https://company.example.test/office/api/auth/oidc/start?redirect=%2Fhub%3Fsection%3Dusers%23employee",
+    );
+    expect(authApi.login).not.toHaveBeenCalled();
+  });
+
+  it("exchanges only once and navigates to the original destination", async () => {
+    vi.mocked(authApi.getStatus).mockResolvedValue(ssoStatus);
+    vi.mocked(authApi.finishOidc).mockResolvedValue({
+      token: "hub-sso-token",
+      username: "alice",
+      redirect: "/hub?section=enterprise",
+    });
+    searchParams.set("sso", "complete");
+    render(
+      <StrictMode>
+        <LoginPage />
+      </StrictMode>,
+    );
+    await waitFor(() =>
+      expect(navigate).toHaveBeenCalledWith("/hub?section=enterprise", {
+        replace: true,
+      }),
+    );
+    expect(authApi.finishOidc).toHaveBeenCalledOnce();
+    expect(localStorage.getItem("qwenpaw_auth_token")).toBe("hub-sso-token");
+  });
+
+  it("reports an expired handoff and leaves the AD password fallback available", async () => {
+    vi.mocked(authApi.getStatus).mockResolvedValue({
+      ...ssoStatus,
+      oidc: { ...ssoStatus.oidc, password_login_enabled: true },
+    });
+    vi.mocked(authApi.finishOidc).mockRejectedValue(new Error("Expired"));
+    searchParams.set("sso", "complete");
+    render(<LoginPage />);
+    expect(await screen.findByText("login.oidcFailed")).toBeInTheDocument();
+    expect(screen.getByLabelText("login.domainPassword")).toBeInTheDocument();
+    expect(localStorage.getItem("qwenpaw_auth_token")).toBeNull();
+  });
+
+  it("shows provider outages without trying to exchange a ticket", async () => {
+    vi.mocked(authApi.getStatus).mockResolvedValue(ssoStatus);
+    searchParams.set("sso", "unavailable");
+    render(<LoginPage />);
+    expect(
+      await screen.findByText("login.oidcUnavailable"),
+    ).toBeInTheDocument();
+    expect(authApi.finishOidc).not.toHaveBeenCalled();
   });
 
   it("resumes login after accepting terms in Hub mode", async () => {

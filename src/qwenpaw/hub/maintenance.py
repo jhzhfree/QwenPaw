@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -17,6 +18,7 @@ from .config import HubConfig, load_hub_config
 from .credentials import _SYSTEM_SCOPE, _SYSTEM_TENANT_ID
 from .database import _SCHEMA_GENERATION, _is_current_generation, utc_now
 from .oa_requests import OA_REQUEST_CIPHER, OARequestDataError, OARequestStore
+from .oidc_auth import OidcLogin, OidcUnavailable
 
 _DATABASE = "control.db"
 _KEY = "vault.key"
@@ -44,12 +46,14 @@ def check_deployment(
     config_path: Path | None,
     *,
     probe_directory: bool = False,
+    probe_oidc: bool = False,
 ) -> dict:
     """Check the enterprise profile without initializing the Hub or runtimes."""
     from .enterprise import EnterpriseAccess
 
     issues = []
     database = root / _DATABASE
+    public_url = None
 
     def issue(code: str, message: str) -> None:
         issues.append({"code": code, "message": message})
@@ -64,8 +68,8 @@ def check_deployment(
                 ).fetchone()
                 if row is not None:
                     config = HubConfig.model_validate_json(row[0])
-        https = config.control_plane.public_base_url
-        if not https or not https.startswith("https://"):
+        public_url = config.control_plane.public_base_url
+        if not public_url or not public_url.startswith("https://"):
             issue(
                 "PUBLIC_HTTPS_REQUIRED",
                 "Set control_plane.public_base_url to the external HTTPS URL.",
@@ -97,6 +101,37 @@ def check_deployment(
             "DIRECTORY_PROBE_FAILED",
             "The LDAPS session reader could not read the configured directory.",
         )
+
+    oidc_status = {}
+    try:
+        oidc = OidcLogin.from_environment(public_url)
+    except ValueError:
+        issue(
+            "OIDC_CONFIG_INVALID",
+            "Check the OIDC provider configuration, HTTPS URL and AD reader.",
+        )
+    else:
+        if oidc is not None:
+            result = "skipped"
+            if probe_oidc:
+                try:
+                    asyncio.run(oidc.probe())
+                    result = "passed"
+                except OidcUnavailable:
+                    issue(
+                        "OIDC_KEYS_UNAVAILABLE",
+                        "The configured OIDC key endpoint did not return a usable signing key.",
+                    )
+                    result = "failed"
+            oidc_status["oidc"] = {
+                "password_login_enabled": oidc.settings.password_login_enabled,
+                "key_probe": result,
+            }
+        elif probe_oidc:
+            issue(
+                "OIDC_CONFIG_REQUIRED",
+                "Set QWENPAW_HUB_OIDC_CONFIG_FILE to probe enterprise SSO.",
+            )
 
     services = []
     model_policy = "disabled"
@@ -142,6 +177,7 @@ def check_deployment(
         ),
         "services": services,
         "chat_model_policy": model_policy,
+        **oidc_status,
         "issues": issues,
     }
 

@@ -41,6 +41,7 @@ import {
   Users,
 } from "lucide-react";
 import { clearAuthToken } from "../../api/config";
+import { authApi } from "../../api/modules/auth";
 import { addRouterBasename } from "../../utils/navigationMode";
 import HubShell from "./components/HubShell";
 import EnterprisePanel from "./EnterprisePanel";
@@ -641,6 +642,14 @@ export default function HubPage() {
       addRouterBasename(window.location.pathname, "/login"),
     );
   };
+  const revokeSessions = async () => {
+    try {
+      await authApi.revokeSessions();
+      logout();
+    } catch {
+      message.error(t("login.revokeSessionsFailed"));
+    }
+  };
 
   return (
     <>
@@ -655,6 +664,7 @@ export default function HubPage() {
         isDark={isDark}
         onToggleTheme={toggleTheme}
         onLogout={logout}
+        onRevokeSessions={me ? revokeSessions : undefined}
         onRefresh={refreshSection}
         refreshing={refreshing}
         loading={loading}

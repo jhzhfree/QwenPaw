@@ -18,6 +18,7 @@ import {
 } from "vitest";
 
 import HubPage from ".";
+import { authApi } from "../../api/modules/auth";
 import { hubApi } from "../../api/modules/hub";
 import {
   dockerCatalog,
@@ -204,6 +205,35 @@ describe("HubPage", () => {
 
     afterEach(() => {
       Object.defineProperty(window, "location", originalLocation);
+    });
+
+    it("revokes sessions only after confirmation, then returns to login", async () => {
+      const assign = vi.fn();
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: { pathname: "/qwenpaw/hub", assign },
+      });
+      const revoke = vi.spyOn(authApi, "revokeSessions").mockResolvedValue();
+      try {
+        localStorage.setItem("qwenpaw_auth_token", "fixture");
+        renderHubPage();
+        await screen.findByText("hub.overview.title");
+        fireEvent.click(
+          screen.getByRole("button", { name: "login.revokeSessions" }),
+        );
+        expect(revoke).not.toHaveBeenCalled();
+        expect(
+          await screen.findByText("login.revokeSessionsTitle"),
+        ).toBeInTheDocument();
+        fireEvent.click(
+          screen.getAllByRole("button", { name: "login.revokeSessions" })[1],
+        );
+        await waitFor(() => expect(revoke).toHaveBeenCalledOnce());
+        expect(localStorage.getItem("qwenpaw_auth_token")).toBeNull();
+        expect(assign).toHaveBeenCalledWith("/qwenpaw/login");
+      } finally {
+        revoke.mockRestore();
+      }
     });
 
     it.each([

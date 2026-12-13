@@ -130,11 +130,13 @@ def hub_cmd(
         click.echo(f"Administrator {user.username!r} initialized.")
         return
 
+    from ..hub.oidc_auth import CALLBACK_PATH
+
     configure_server_process(
         host,
         port,
         log_level,
-        hide_access_paths,
+        (*hide_access_paths, CALLBACK_PATH),
     )
 
     os.environ["QWENPAW_RUNTIME_MODE"] = "hub"

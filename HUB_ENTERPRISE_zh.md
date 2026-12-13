@@ -2,6 +2,8 @@
 
 当前企业部署、组织模型、恢复与上线验收以 [企业智能体平台发布基线 RC1](HUB_ENTERPRISE_RELEASE_zh.md) 为准。
 
+RC2 增加企业单点登录、员工会话撤销和 OIDC 部署检查。[企业单点登录](HUB_OIDC_zh.md) · [M447–M546 开发与验收](HUB_ENTERPRISE_M447_M546_zh.md)
+
 员工登录 Hub 后，在 **企业应用** 中检索 AKB、查询 Jira、办理指定 OA 工单。Hub 使用当前登录员工的内部身份发起请求。域账号和账号生命周期继续由 AD 管理。enterprise-mcp 决定员工可调用的工具、资源范围和办理账号，OA 或 Jira 仍负责业务状态与权限。
 
 ## 部署与身份
