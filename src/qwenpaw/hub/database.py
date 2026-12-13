@@ -479,6 +479,61 @@ CREATE TABLE IF NOT EXISTS hub_gitlab_favorites (
     PRIMARY KEY (owner_user_id, service_scope, project_id)
 );
 
+CREATE TABLE IF NOT EXISTS hub_enterprise_projects (
+    project_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    active INTEGER NOT NULL CHECK(active IN (0, 1)),
+    revision INTEGER NOT NULL CHECK(revision > 0),
+    policy_epoch TEXT NOT NULL,
+    connection_scope TEXT NOT NULL,
+    resources_json TEXT NOT NULL CHECK(json_valid(resources_json)),
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS hub_enterprise_project_members (
+    project_id TEXT NOT NULL REFERENCES hub_enterprise_projects(project_id),
+    owner_user_id TEXT NOT NULL REFERENCES hub_users(user_id) ON DELETE CASCADE,
+    membership_epoch TEXT NOT NULL,
+    PRIMARY KEY (project_id, owner_user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_enterprise_project_members_owner
+    ON hub_enterprise_project_members(owner_user_id, project_id);
+
+CREATE TABLE IF NOT EXISTS hub_enterprise_project_sessions (
+    session_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES hub_enterprise_projects(project_id),
+    owner_user_id TEXT NOT NULL REFERENCES hub_users(user_id) ON DELETE CASCADE,
+    membership_epoch TEXT NOT NULL,
+    policy_epoch TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_enterprise_project_sessions_scope
+    ON hub_enterprise_project_sessions(project_id, owner_user_id, membership_epoch, policy_epoch, created_at);
+
+CREATE TABLE IF NOT EXISTS hub_enterprise_project_notes (
+    project_id TEXT NOT NULL REFERENCES hub_enterprise_projects(project_id),
+    owner_user_id TEXT NOT NULL REFERENCES hub_users(user_id) ON DELETE CASCADE,
+    membership_epoch TEXT NOT NULL,
+    policy_epoch TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    encrypted_note BLOB NOT NULL,
+    revision INTEGER NOT NULL CHECK(revision > 0),
+    PRIMARY KEY(project_id, owner_user_id, membership_epoch, policy_epoch, agent_id)
+);
+
+CREATE TABLE IF NOT EXISTS hub_enterprise_project_receipts (
+    sequence INTEGER PRIMARY KEY,
+    query_id TEXT NOT NULL UNIQUE,
+    session_id TEXT NOT NULL REFERENCES hub_enterprise_project_sessions(session_id) ON DELETE CASCADE,
+    status INTEGER NOT NULL,
+    duration_ms INTEGER NOT NULL CHECK(duration_ms >= 0),
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_enterprise_project_receipts_session
+    ON hub_enterprise_project_receipts(session_id, sequence DESC);
+
 CREATE TABLE IF NOT EXISTS hub_support_cases (
     case_id TEXT PRIMARY KEY,
     owner_user_id TEXT NOT NULL REFERENCES hub_users(user_id) ON DELETE CASCADE,
@@ -670,5 +725,24 @@ _REQUIRED_COLUMNS = {
     "hub_oa_requests": {
         "sequence", "owner_user_id", "service_scope", "request_key",
         "order_id", "action", "expected_version", "encrypted_payload", "created_at",
+    },
+    "hub_enterprise_projects": {
+        "project_id", "name", "active", "revision", "policy_epoch",
+        "connection_scope", "resources_json", "updated_at",
+    },
+    "hub_enterprise_project_members": {
+        "project_id", "owner_user_id", "membership_epoch",
+    },
+    "hub_enterprise_project_sessions": {
+        "session_id", "project_id", "owner_user_id", "membership_epoch",
+        "policy_epoch", "agent_id", "title", "created_at",
+    },
+    "hub_enterprise_project_notes": {
+        "project_id", "owner_user_id", "membership_epoch", "policy_epoch",
+        "agent_id", "encrypted_note", "revision",
+    },
+    "hub_enterprise_project_receipts": {
+        "sequence", "query_id", "session_id", "status", "duration_ms",
+        "created_at",
     },
 }

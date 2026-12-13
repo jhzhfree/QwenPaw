@@ -33,6 +33,7 @@ from fastapi.responses import (
     Response,
     StreamingResponse,
 )
+from cryptography.fernet import Fernet
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
@@ -44,6 +45,8 @@ from ..app.exception_handlers import (
 from ..constant import CORS_ORIGINS
 from ..enterprise_chat import (
     MANAGED_QUERY_CONTRACT,
+    PROJECT_CONTRACT_HEADER,
+    PROJECT_QUERY_CONTRACT,
     QUERY_CONTRACT_HEADER,
     QUERY_CONTRACT_PATH,
     QUERY_ID_HEADER,
@@ -99,6 +102,8 @@ from .enterprise_operations import (
     check_enterprise,
     employee_enterprise_router,
 )
+from .enterprise_projects import PROJECT_NOTE_CIPHER, ProjectStore, connection_scope
+from .project_routes import project_router
 from .query_telemetry import audit_enterprise_query
 from .support_routes import support_case_router
 from .provisioner import (
@@ -265,10 +270,20 @@ def create_hub_app(  # pylint: disable=too-many-statements
         runtime_service.registry.database_path,
         runtime_service.root_dir,
     )
+    projects = None
+    if enterprise is not None and enterprise.settings.project_workspaces_enabled:
+        project_key = credential_vault.get_or_create_system_secret(
+            PROJECT_NOTE_CIPHER,
+        )
+        projects = ProjectStore(
+            operations,
+            connection_scope(enterprise),
+            Fernet(project_key.encode()),
+        )
     if enterprise is not None and enterprise.settings.chat_tools_enabled:
         model_listener.app.include_router(
             enterprise_chat_router(
-                enterprise, hub_auth, model_catalog, operations,
+                enterprise, hub_auth, model_catalog, operations, projects,
             ),
         )
     access_security = HubAccessSecurity(
@@ -1841,22 +1856,38 @@ def create_hub_app(  # pylint: disable=too-many-statements
         require_user,
         ensure_personal_runtime,
     )
+    if projects is not None:
+        app.include_router(project_router(projects, require_user, require_admin))
 
     @app.post(f"/api/{QUERY_PATH}", include_in_schema=False)
     async def employee_enterprise_query(
         request: Request,
         session: HubSession = Depends(require_session),
+        project_id: str | None = Query(default=None, pattern=QUERY_ID_PATTERN),
+        project_session_id: str | None = Query(default=None, pattern=QUERY_ID_PATTERN),
     ) -> Response:
         started_at = time.monotonic()
         query_id = uuid4().hex
         request.state.enterprise_query_id = query_id
         request.state.enterprise_query_phase = "admission"
+        request.state.enterprise_query_started_at = started_at
+        project_requested = project_id is not None or project_session_id is not None
+        project_turn = None
         response_headers = {
             QUERY_ID_HEADER: query_id,
             "Cache-Control": "private, no-store",
         }
         status = 500
         try:
+            if project_requested:
+                if project_id is None or project_session_id is None:
+                    raise HTTPException(422, "Select a project and a project session")
+                if projects is None:
+                    raise HTTPException(404, "Project workspaces are unavailable")
+                project_turn = await run_in_threadpool(
+                    projects.turn, session.user.user_id, project_id, project_session_id,
+                )
+                request.state.enterprise_project_turn = project_turn
             response = await personal_runtime_proxy(
                 QUERY_PATH, request, session,
             )
@@ -1883,10 +1914,20 @@ def create_hub_app(  # pylint: disable=too-many-statements
                 500, "Enterprise query failed", headers=response_headers,
             ) from error
         finally:
+            duration_ms = round((time.monotonic() - started_at) * 1000)
+            if project_turn is not None and projects is not None and not 200 <= status < 300:
+                try:
+                    await run_in_threadpool(projects.record, project_turn, query_id, status, duration_ms)
+                except HTTPException:
+                    # A deleted or revoked session has no employee-visible receipt.
+                    pass
+                except Exception:  # pylint: disable=broad-except
+                    logging.getLogger(__name__).warning("Project query receipt could not be persisted")
             await audit_enterprise_query(
                 operations, session.user, query_id, status,
                 phase=request.state.enterprise_query_phase,
-                duration_ms=round((time.monotonic() - started_at) * 1000),
+                duration_ms=duration_ms,
+                project_scoped=project_requested,
             )
 
     @app.api_route(
@@ -1899,7 +1940,11 @@ def create_hub_app(  # pylint: disable=too-many-statements
         request: Request,
         session: HubSession = Depends(require_personal_runtime_session),
     ) -> Response:
-        if path == QUERY_CONTRACT_PATH or path.startswith("remote-access/") or (
+        reserved_project_route = any(
+            path == prefix or path.startswith(f"{prefix}/")
+            for prefix in ("hub/enterprise/projects", "hub/admin/enterprise/projects")
+        )
+        if reserved_project_route or path == QUERY_CONTRACT_PATH or path.startswith("remote-access/") or (
             f"/api/{path}" == TOOL_PATH
             or f"/api/{path}".startswith(f"{TOOL_PATH}/")
         ):
@@ -1910,6 +1955,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
         require_model_route(path, request.method)
         app_session = getattr(request.state, "pawapp_session", None)
         query_id = getattr(request.state, "enterprise_query_id", None)
+        project_turn = getattr(request.state, "enterprise_project_turn", None)
         if path == QUERY_PATH and (
             app_session is not None
             or query_id is None
@@ -1941,7 +1987,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
             record,
             scheme="http",
             path=f"/api/{path}",
-            query=request.url.query.encode("utf-8"),
+            query=b"" if project_turn is not None else request.url.query.encode("utf-8"),
         )
         proxy_config = app.state.hub_config.control_plane.proxy
         content_length = request.headers.get("content-length")
@@ -2003,6 +2049,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
                 session,
                 record,
                 query_id,
+                project_turn,
             )
         callback_route = oauth_callback_route(request.method, path)
         if callback_route:
@@ -2070,6 +2117,11 @@ def create_hub_app(  # pylint: disable=too-many-statements
                                 503,
                                 "Update the personal runtime for managed enterprise queries",
                             )
+                        if (
+                            project_turn is not None
+                            and contract.headers.get(PROJECT_CONTRACT_HEADER) != PROJECT_QUERY_CONTRACT
+                        ):
+                            raise HTTPException(503, "Update the personal runtime for project workspaces")
                 upstream = await send_with_response_header_timeout(
                     client,
                     upstream_request,
@@ -2135,6 +2187,14 @@ def create_hub_app(  # pylint: disable=too-many-statements
                         managed_access,
                         model_catalog,
                         current.user.user_id,
+                    )
+                if project_turn is not None and projects is not None:
+                    await run_in_threadpool(
+                        projects.record,
+                        project_turn,
+                        query_id,
+                        upstream.status_code,
+                        round((time.monotonic() - request.state.enterprise_query_started_at) * 1000),
                     )
             except BaseException:
                 try:

@@ -1,5 +1,7 @@
 # QwenPaw Hub 企业应用交付
 
+项目问答、项目笔记及按项目撤权从 [企业项目工作区](HUB_PROJECT_WORKSPACES_zh.md) 启用。
+
 当前企业部署、组织模型、恢复与上线验收以 [企业智能体平台发布基线 RC1](HUB_ENTERPRISE_RELEASE_zh.md) 为准。
 
 RC2 增加企业单点登录、员工会话撤销和 OIDC 部署检查。[企业单点登录](HUB_OIDC_zh.md) · [M447–M546 开发与验收](HUB_ENTERPRISE_M447_M546_zh.md)

@@ -18,6 +18,7 @@ from .config import HubConfig, load_hub_config
 from .credentials import _SYSTEM_SCOPE, _SYSTEM_TENANT_ID
 from .database import _SCHEMA_GENERATION, _is_current_generation, utc_now
 from .oa_requests import OA_REQUEST_CIPHER, OARequestDataError, OARequestStore
+from .enterprise_projects import PROJECT_NOTE_CIPHER, open_project_note
 from .oidc_auth import OidcLogin, OidcUnavailable
 
 _DATABASE = "control.db"
@@ -255,16 +256,16 @@ def _validate_control(database: Path, key_file: Path) -> None:
             )
         cipher = Fernet(key_file.read_bytes().strip())
         oa_cipher = None
+        project_cipher = None
         for row in db.execute(
             "SELECT tenant_id, scope, credential_name, encrypted_value FROM tenant_credentials",
         ):
             value = cipher.decrypt(row["encrypted_value"].encode("ascii"))
-            if (
-                row["tenant_id"] == _SYSTEM_TENANT_ID
-                and row["scope"] == _SYSTEM_SCOPE
-                and row["credential_name"] == OA_REQUEST_CIPHER
-            ):
-                oa_cipher = Fernet(value)
+            if row["tenant_id"] == _SYSTEM_TENANT_ID and row["scope"] == _SYSTEM_SCOPE:
+                if row["credential_name"] == OA_REQUEST_CIPHER:
+                    oa_cipher = Fernet(value)
+                elif row["credential_name"] == PROJECT_NOTE_CIPHER:
+                    project_cipher = Fernet(value)
         for row in db.execute(
             "SELECT owner_user_id, service_scope, request_key, encrypted_payload "
             "FROM hub_oa_requests",
@@ -282,6 +283,11 @@ def _validate_control(database: Path, key_file: Path) -> None:
                 ),
                 row["encrypted_payload"],
             )
+        if _has_table(db, "hub_enterprise_project_notes"):
+            for row in db.execute("SELECT * FROM hub_enterprise_project_notes"):
+                if project_cipher is None:
+                    raise MaintenanceError("The snapshot is missing its project note encryption key.")
+                open_project_note(project_cipher, row)
 
 
 def backup_control(root: Path, destination: Path) -> None:
@@ -385,6 +391,13 @@ def _reset_control(database: Path, old_root: Path, new_root: Path) -> None:
         if _has_table(db, "hub_model_runtime_tokens"):
             db.execute("DELETE FROM hub_model_runtime_tokens")
         now = utc_now()
+        if _has_table(db, "hub_enterprise_projects"):
+            # A snapshot may predate a policy change or employee revocation.
+            db.execute(
+                "UPDATE hub_enterprise_projects SET active = 0, revision = revision + 1, "
+                "policy_epoch = lower(hex(randomblob(16))), updated_at = ?",
+                (now,),
+            )
         if _has_table(db, "hub_invites"):
             db.execute(
                 "UPDATE hub_invites SET revoked_at = ? WHERE revoked_at IS NULL AND redeemed_by IS NULL",

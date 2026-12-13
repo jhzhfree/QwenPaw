@@ -32,6 +32,7 @@ from pydantic import (
     TypeAdapter,
     UUID4,
     ValidationError,
+    model_validator,
 )
 from starlette.concurrency import run_in_threadpool
 
@@ -124,6 +125,15 @@ class EnterpriseSettings(BaseModel):
     oa_reconciliation_request_enabled: bool = Field(default=False, strict=True)
     chat_tools_enabled: bool = Field(default=False, strict=True)
     chat_model_id: str | None = Field(default=None, pattern=QUERY_ID_PATTERN)
+    project_workspaces_enabled: bool = Field(default=False, strict=True)
+
+    @model_validator(mode="after")
+    def project_model_policy(self):
+        if self.project_workspaces_enabled and (
+            not self.chat_tools_enabled or self.chat_model_id is None
+        ):
+            raise ValueError("Project workspaces require enterprise queries and an organization model")
+        return self
 
 
 class KnowledgeQuery(BaseModel):
@@ -583,8 +593,11 @@ class EnterpriseAccess:
 
     async def _select_knowledge_bases(
         self, session: HubSession, question: str, requested: list[str] | None,
+        *, restricted_bases: frozenset[str] | None = None,
     ) -> tuple[list[dict], int]:
         entries = await self.bases(session)
+        if restricted_bases is not None:
+            entries = [entry for entry in entries if entry["id"] in restricted_bases]
         if requested is not None:
             index = {entry["id"]: entry for entry in entries}
             if any(base not in index for base in requested):
@@ -653,10 +666,16 @@ class EnterpriseAccess:
             response["failures"] = failures
         return response
 
-    async def search(self, session: HubSession, query: KnowledgeQuery):
+    async def search(
+        self, session: HubSession, query: KnowledgeQuery,
+        *, restricted_bases: frozenset[str] | None = None,
+    ):
         selected, _ = await self._select_knowledge_bases(
             session, query.question, [query.base] if query.base else None,
+            restricted_bases=restricted_bases,
         )
+        if restricted_bases is not None and not selected:
+            raise HTTPException(403, "No project knowledge bases are accessible")
         return await self._retrieve_knowledge(
             session, query.question, selected, excerpt=False,
         )
@@ -1148,6 +1167,7 @@ def enterprise_router(
             ),
             "chat_tools_enabled": access.settings.chat_tools_enabled,
             "chat_model_managed": access.settings.chat_model_id is not None,
+            "project_workspaces_enabled": access.settings.project_workspaces_enabled,
             "client_id": _client_id(session.user),
             "issuer": access.issuer,
         }

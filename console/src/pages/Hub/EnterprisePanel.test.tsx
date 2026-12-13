@@ -17,6 +17,11 @@ vi.mock("../../api/modules/hub", () => ({
   hubApi: {
     enterpriseSettings: vi.fn(),
     enterpriseQuery: vi.fn(),
+    enterpriseProjects: vi.fn(),
+    enterpriseProjectSessions: vi.fn(),
+    enterpriseProjectNote: vi.fn(),
+    saveEnterpriseProjectNote: vi.fn(),
+    enterpriseProjectReceipts: vi.fn(),
     enterpriseCheck: vi.fn(),
     myEnterpriseCheck: vi.fn(),
     enterpriseQueryHistory: vi.fn(),
@@ -56,6 +61,61 @@ vi.mock("../../api/modules/hub", () => ({
     enterpriseRequestOAReconciliation: vi.fn(),
   },
 }));
+
+it("opens a bound project session and hides its note when project access is revoked", async () => {
+  vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({
+    knowledge: false, jira: false, oa: false,
+    chat_tools_enabled: true, chat_model_managed: true, project_workspaces_enabled: true,
+    client_id: "qwenpaw-fixture", issuer: "https://hub.example.test/identity",
+  });
+  vi.mocked(hubApi.enterpriseProjects).mockResolvedValue({
+    items: [{ id: "procurement", name: "Procurement", resources: {
+      knowledge: ["KB_PURCHASE"], jira: [], gitlab: [], oa: [],
+    } }],
+  });
+  vi.mocked(hubApi.enterpriseProjectSessions).mockResolvedValue({
+    items: [{ id: "session-1", title: "Current request", agent_id: "buyer", created_at: "2026-12-13" }],
+  });
+  vi.mocked(agentsApi.listAgents).mockResolvedValue({ agents: [{
+    id: "buyer", name: "Buyer", description: "", workspace_dir: "/test",
+    enabled: true, backend: "qwenpaw",
+  }] });
+  vi.mocked(hubApi.enterpriseProjectNote).mockResolvedValue({ text: "Private draft", revision: 2 });
+  vi.mocked(hubApi.saveEnterpriseProjectNote).mockResolvedValue({ text: "Updated draft", revision: 3 });
+  let revoked = false;
+  vi.mocked(hubApi.enterpriseProjectReceipts).mockImplementation(async () => {
+    if (revoked) throw new Error("Project unavailable");
+    return { items: [] };
+  });
+  vi.mocked(hubApi.enterpriseQuery)
+    .mockResolvedValueOnce({ answer: "Current project answer" })
+    .mockImplementationOnce(async () => {
+      revoked = true;
+      throw new Error("Project unavailable");
+    });
+  render(<EnterprisePanel revision={0} />);
+  fireEvent.click(await screen.findByRole("tab", { name: "hub.projects.title" }));
+  const note = await screen.findByRole("textbox", { name: "hub.projects.note" });
+  expect(note).toHaveValue("Private draft");
+  expect(screen.queryByText("hub.projects.manage")).not.toBeInTheDocument();
+  fireEvent.change(note, { target: { value: "Updated draft" } });
+  fireEvent.click(screen.getByRole("button", { name: "hub.projects.saveNote" }));
+  const binding = { projectId: "procurement", sessionId: "session-1" };
+  await waitFor(() => expect(hubApi.saveEnterpriseProjectNote).toHaveBeenCalledWith(
+    binding, { revision: 2, text: "Updated draft" },
+  ));
+  const question = await screen.findByLabelText("hub.enterprise.question");
+  fireEvent.change(question, { target: { value: "Read purchase policy" } });
+  const submit = screen.getByRole("button", { name: "hub.enterprise.querySubmit" });
+  fireEvent.click(submit);
+  await screen.findByText("Current project answer");
+  expect(hubApi.enterpriseQuery).toHaveBeenCalledWith(
+    "buyer", "Read purchase policy", expect.any(AbortSignal), expect.any(Function), binding,
+  );
+  fireEvent.click(submit);
+  await waitFor(() => expect(note).toHaveValue(""));
+  expect(screen.queryByText("Current project answer")).not.toBeInTheDocument();
+});
 
 it("clears live queries when switching tabs and shows a fresh access denial", async () => {
   vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({

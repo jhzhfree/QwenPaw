@@ -14,6 +14,8 @@ from fastapi import FastAPI
 from qwenpaw.app.routers import enterprise_query
 from qwenpaw.enterprise_chat import (
     MANAGED_QUERY_CONTRACT,
+    PROJECT_CONTRACT_HEADER,
+    PROJECT_QUERY_CONTRACT,
     QUERY_CONTRACT_HEADER,
     QUERY_CONTRACT_PATH,
     QUERY_PATH,
@@ -59,16 +61,25 @@ class QueryModel(ChatModelBase):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("managed_model", [None, "a" * 32])
+@pytest.mark.parametrize(
+    "managed_model,project_workspace",
+    [
+        (None, False),
+        ("a" * 32, False),
+        ("a" * 32, True),
+    ],
+)
 async def test_query_requires_fresh_results_and_never_reuses_previous_context(
     monkeypatch,
     managed_model,
+    project_workspace,
 ):
+    claims = {"services": ["jira"], "model_id": managed_model}
+    if project_workspace:
+        claims["project"] = {"agent": "fixture"}
     grant = (
         base64.urlsafe_b64encode(
-            json.dumps(
-                {"services": ["jira"], "model_id": managed_model}
-            ).encode(),
+            json.dumps(claims).encode(),
         ).decode()
         + ".test"
     )
@@ -77,11 +88,21 @@ async def test_query_requires_fresh_results_and_never_reuses_previous_context(
     monkeypatch.setenv("QWENPAW_HUB_MODEL_URL", "http://hub.test")
     model = QueryModel()
     requests = []
+    note_reads = []
+    revoked = False
 
     def hub_listener(request):
-        assert request.url.path == TOOL_PATH + "/jira"
         assert request.headers[TURN_HEADER] == grant
         assert request.headers["Authorization"] == "Bearer listener-credential"
+        if request.url.path == TOOL_PATH + "/project-context":
+            assert project_workspace and request.method == "GET"
+            note_reads.append("context")
+            if revoked:
+                return httpx.Response(404)
+            return httpx.Response(
+                200, json={"note": f"Project note {len(note_reads)}"}
+            )
+        assert request.url.path == TOOL_PATH + "/jira"
         requests.append(json.loads(request.content))
         if len(requests) == 1:
             return httpx.Response(
@@ -102,14 +123,18 @@ async def test_query_requires_fresh_results_and_never_reuses_previous_context(
     )
     config = SimpleNamespace(
         agents=SimpleNamespace(
-            profiles={"fixture": SimpleNamespace(enabled=True)}
+            profiles={
+                "fixture": SimpleNamespace(enabled=True),
+                "alternate": SimpleNamespace(enabled=True),
+            }
         ),
     )
     monkeypatch.setattr(enterprise_query, "load_config", lambda: config)
     monkeypatch.setattr(
         enterprise_query,
         "load_agent_config",
-        lambda _: SimpleNamespace(
+        lambda agent_id: SimpleNamespace(
+            id=agent_id,
             backend="qwenpaw",
             template_id=None,
             fallback_policy=SimpleNamespace(enabled=True),
@@ -145,6 +170,9 @@ async def test_query_requires_fresh_results_and_never_reuses_previous_context(
         assert (
             contract.headers[QUERY_CONTRACT_HEADER] == MANAGED_QUERY_CONTRACT
         )
+        assert (
+            contract.headers[PROJECT_CONTRACT_HEADER] == PROJECT_QUERY_CONTRACT
+        )
         assert (await client.post(endpoint, json=body)).status_code == 401
         assert (
             await client.post(
@@ -161,6 +189,15 @@ async def test_query_requires_fresh_results_and_never_reuses_previous_context(
                 endpoint, json={**body, "agent_id": "other"}, headers=auth
             )
         ).status_code == 404
+        if project_workspace:
+            assert (
+                await client.post(
+                    endpoint,
+                    json={**body, "agent_id": "alternate"},
+                    headers=auth,
+                )
+            ).status_code == 403
+            assert not note_reads
         reply = await client.post(endpoint, json=body, headers=auth)
         assert reply.json() == {"answer": "Authorized fixture ticket"}
         assert reply.headers["Cache-Control"] == "private, no-store"
@@ -172,5 +209,18 @@ async def test_query_requires_fresh_results_and_never_reuses_previous_context(
         assert denied.status_code == 403
         assert "Authorized fixture ticket" not in denied.text
         assert "Fabricated answer" not in denied.text
+        if project_workspace:
+            revoked = True
+            assert (
+                await client.post(endpoint, json=body, headers=auth)
+            ).status_code == 403
     assert requests == [{"project": "OPS", "issue": "OPS-7"}] * 2
-    assert model.initial_inputs == ["Read OPS-7", "Read OPS-7 again"]
+    if project_workspace:
+        assert note_reads == ["context"] * 3
+        assert model.initial_inputs[0].startswith("Read OPS-7")
+        assert "Project note 1" in model.initial_inputs[0]
+        assert "Project note 2" in model.initial_inputs[1]
+        assert "Project note 1" not in model.initial_inputs[1]
+    else:
+        assert not note_reads
+        assert model.initial_inputs == ["Read OPS-7", "Read OPS-7 again"]

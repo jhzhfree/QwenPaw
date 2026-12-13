@@ -35,6 +35,7 @@ async def audit_enterprise_query(
     phase: str | None = None,
     duration_ms: int | None = None,
     source: str | None = None,
+    project_scoped: bool = False,
 ) -> None:
     """Correlate operations without recording input, output or exceptions."""
     detail: dict = {"status": status}
@@ -52,7 +53,7 @@ async def audit_enterprise_query(
             actor_user_id=user.user_id,
             actor_username=user.username,
             action="enterprise.read" if service else "enterprise.query",
-            resource_type="enterprise_query",
+            resource_type="enterprise_project_query" if project_scoped else "enterprise_query",
             resource_id=query_id,
             correlation_id=query_id,
             outcome="success" if 200 <= status < 300 else "failure",

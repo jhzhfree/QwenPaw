@@ -28,6 +28,49 @@ export interface HubKnowledgeBase {
   description: string;
 }
 
+export type HubProjectResources = Record<"knowledge" | "jira" | "gitlab" | "oa", string[]>;
+
+export interface HubEnterpriseProject {
+  id: string;
+  name: string;
+  resources: HubProjectResources;
+}
+
+export interface HubProjectUpdate {
+  name: string;
+  resources: HubProjectResources;
+  member_ids: string[];
+  active: boolean;
+  revision: number;
+}
+
+export type HubAdminProject = HubEnterpriseProject &
+  HubProjectUpdate & { connection_matches: boolean; updated_at: string };
+
+export interface HubProjectSession {
+  id: string;
+  title: string;
+  agent_id: string;
+  created_at: string;
+}
+
+export interface HubProjectReceipt {
+  query_id: string;
+  status: number;
+  duration_ms: number;
+  created_at: string;
+}
+
+export interface HubProjectNote {
+  text: string;
+  revision: number;
+}
+
+export interface HubProjectBinding {
+  projectId: string;
+  sessionId: string;
+}
+
 export interface HubKnowledgePreset {
   preset_id: string;
   name: string;
@@ -782,6 +825,17 @@ function supportViewsPath(admin: boolean) {
     : "/hub/enterprise/me/support-views";
 }
 
+const projectPath = "/hub/enterprise/projects";
+const adminProjectPath = "/hub/admin/enterprise/projects";
+
+function projectSessionsPath(projectId: string) {
+  return `${projectPath}/${encodeURIComponent(projectId)}/sessions`;
+}
+
+function projectSessionPath({ projectId, sessionId }: HubProjectBinding) {
+  return `${projectSessionsPath(projectId)}/${encodeURIComponent(sessionId)}`;
+}
+
 export const hubApi = {
   getHealth: () => request<HubHealth>("/hub/healthz"),
   enterpriseSettings: () =>
@@ -798,9 +852,36 @@ export const hubApi = {
       oa_reconciliation_request_enabled?: boolean;
       chat_tools_enabled?: boolean;
       chat_model_managed?: boolean;
+      project_workspaces_enabled?: boolean;
       client_id: string;
       issuer: string;
     }>("/hub/enterprise"),
+  enterpriseProjects: () =>
+    request<{ items: HubEnterpriseProject[] }>(projectPath),
+  adminEnterpriseProjects: () =>
+    request<{ items: HubAdminProject[] }>(adminProjectPath),
+  saveEnterpriseProject: (projectId: string | undefined, input: HubProjectUpdate) =>
+    request<HubAdminProject>(
+      projectId ? `${adminProjectPath}/${encodeURIComponent(projectId)}` : adminProjectPath,
+      { method: projectId ? "PUT" : "POST", body: JSON.stringify(input) },
+    ),
+  enterpriseProjectSessions: (projectId: string) =>
+    request<{ items: HubProjectSession[] }>(projectSessionsPath(projectId)),
+  createEnterpriseProjectSession: (
+    projectId: string, input: Pick<HubProjectSession, "title" | "agent_id">,
+  ) => request<HubProjectSession>(projectSessionsPath(projectId), {
+    method: "POST", body: JSON.stringify(input),
+  }),
+  deleteEnterpriseProjectSession: (binding: HubProjectBinding) =>
+    request<void>(projectSessionPath(binding), { method: "DELETE" }),
+  enterpriseProjectReceipts: (binding: HubProjectBinding) =>
+    request<{ items: HubProjectReceipt[] }>(`${projectSessionPath(binding)}/receipts`),
+  enterpriseProjectNote: (binding: HubProjectBinding) =>
+    request<HubProjectNote>(`${projectSessionPath(binding)}/note`),
+  saveEnterpriseProjectNote: (binding: HubProjectBinding, note: HubProjectNote) =>
+    request<HubProjectNote>(`${projectSessionPath(binding)}/note`, {
+      method: "PUT", body: JSON.stringify(note),
+    }),
   enterpriseCheck: () =>
     request<HubEnterpriseCheck>("/hub/admin/enterprise/check", {
       method: "POST",
@@ -962,9 +1043,12 @@ export const hubApi = {
     question: string,
     signal: AbortSignal,
     onQueryId: (id: string) => void,
+    binding?: HubProjectBinding,
   ) =>
     request<{ answer: string }>(
-      "/console/enterprise-query",
+      binding
+        ? `/console/enterprise-query?${new URLSearchParams({ project_id: binding.projectId, project_session_id: binding.sessionId })}`
+        : "/console/enterprise-query",
       {
         method: "POST",
         body: JSON.stringify({ agent_id: agentId, question }),

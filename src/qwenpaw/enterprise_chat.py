@@ -20,4 +20,6 @@ QUERY_PATH = "console/enterprise-query"
 QUERY_CONTRACT_PATH = f"{QUERY_PATH}/contract"
 QUERY_CONTRACT_HEADER = "X-QwenPaw-Enterprise-Query-Contract"
 MANAGED_QUERY_CONTRACT = "managed-model-v1"
+PROJECT_CONTRACT_HEADER = "X-QwenPaw-Enterprise-Project-Contract"
+PROJECT_QUERY_CONTRACT = "project-query-v1"
 MAX_TOOL_RESULT_BYTES = 24_000

@@ -45,12 +45,14 @@ import {
   type HubOATimelineEvent,
   type HubEnterpriseCheck,
   type HubEmployeeEnterpriseService,
+  type HubProjectBinding,
   type HubEnterpriseQuerySummary,
   type HubEnterpriseQueryReceipt,
   type HubEnterpriseHistoryFilters,
 } from "../../api/modules/hub";
 import { downloadReceipt } from "./pageUtils";
 import EnterpriseGitLab from "./EnterpriseGitLab";
+import EnterpriseProjects from "./EnterpriseProjects";
 import EnterpriseSupportCases, {
   EnterpriseAccessSnapshots,
 } from "./EnterpriseSupportCases";
@@ -2393,19 +2395,26 @@ function WorkOrders({
   );
 }
 
-function EnterpriseQuery({ managed }: { managed: boolean }) {
+function EnterpriseQuery({
+  managed, binding, fixedAgent, onSettled,
+}: {
+  managed: boolean;
+  binding?: HubProjectBinding;
+  fixedAgent?: string;
+  onSettled?: () => void;
+}) {
   const { t } = useTranslation();
   const { busy, error, run } = useAction();
   const [options, setOptions] = useState<{ value: string; label: string }[]>();
   const [loadError, setLoadError] = useState("");
-  const [agent, setAgent] = useState<string>();
+  const [agent, setAgent] = useState<string | undefined>(fixedAgent);
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState("");
   const [queryId, setQueryId] = useState("");
   const inFlight = useRef<AbortController | null>(null);
   useEffect(() => {
     let active = true;
-    void agentsApi.listAgents().then(
+    if (!fixedAgent) void agentsApi.listAgents().then(
       ({ agents }) => {
         if (!active) return;
         const personal = agents
@@ -2427,14 +2436,14 @@ function EnterpriseQuery({ managed }: { managed: boolean }) {
       active = false;
       inFlight.current?.abort();
     };
-  }, []);
+  }, [fixedAgent]);
 
   return (
     <Space direction="vertical" style={{ width: "100%" }}>
       <Typography.Text>{t("hub.enterprise.queryRetention")}</Typography.Text>
       {managed && (
         <Typography.Text type="secondary">
-          {t("hub.enterprise.queryManagedModel")}
+          {t(binding ? "hub.projects.queryScope" : "hub.enterprise.queryManagedModel")}
         </Typography.Text>
       )}
       {loadError && <Alert type="error" message={loadError} />}
@@ -2451,15 +2460,18 @@ function EnterpriseQuery({ managed }: { managed: boolean }) {
           inFlight.current?.abort();
           inFlight.current = controller;
           void run(async () => {
-            const result = await hubApi.enterpriseQuery(
-              agent,
-              question.trim(),
-              controller.signal,
-              (id) => {
-                if (!controller.signal.aborted) setQueryId(id);
-              },
-            );
-            if (!controller.signal.aborted) setAnswer(result.answer);
+            const onQueryId = (id: string) => {
+              if (!controller.signal.aborted) setQueryId(id);
+            };
+            try {
+              const args = [agent, question.trim(), controller.signal, onQueryId] as const;
+              const result = binding
+                ? await hubApi.enterpriseQuery(...args, binding)
+                : await hubApi.enterpriseQuery(...args);
+              if (!controller.signal.aborted) setAnswer(result.answer);
+            } finally {
+              if (!controller.signal.aborted) onSettled?.();
+            }
           });
         }}
       >
@@ -2467,7 +2479,9 @@ function EnterpriseQuery({ managed }: { managed: boolean }) {
           label={t("hub.enterprise.queryAgent")}
           htmlFor="enterprise-query-agent"
         >
-          <Select
+          {fixedAgent ? (
+            <Input id="enterprise-query-agent" value={fixedAgent} readOnly />
+          ) : <Select
             id="enterprise-query-agent"
             options={options}
             loading={!options && !loadError}
@@ -2478,7 +2492,7 @@ function EnterpriseQuery({ managed }: { managed: boolean }) {
               setQueryId("");
             }}
             disabled={busy}
-          />
+          />}
         </Form.Item>
         <Form.Item
           label={t("hub.enterprise.question")}
@@ -3084,6 +3098,26 @@ export default function EnterprisePanel({
                   destroyOnHidden: true,
                 },
               ]
+            : []),
+          ...(settings.project_workspaces_enabled
+            ? [{
+                key: "projects",
+                label: t("hub.projects.title"),
+                destroyOnHidden: true,
+                children: (
+                  <EnterpriseProjects
+                    admin={admin}
+                    renderQuery={(session, binding, onSettled) => (
+                      <EnterpriseQuery
+                        managed
+                        fixedAgent={session.agent_id}
+                        binding={binding}
+                        onSettled={onSettled}
+                      />
+                    )}
+                  />
+                ),
+              }]
             : []),
           {
             key: "employee-support",

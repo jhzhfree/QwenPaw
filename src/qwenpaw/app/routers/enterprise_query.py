@@ -14,6 +14,8 @@ from ...config.config import load_agent_config
 from ...config.utils import load_config
 from ...enterprise_chat import (
     MANAGED_QUERY_CONTRACT,
+    PROJECT_CONTRACT_HEADER,
+    PROJECT_QUERY_CONTRACT,
     QUERY_CONTRACT_HEADER,
     QUERY_CONTRACT_PATH,
     QUERY_PATH,
@@ -79,6 +81,7 @@ def enterprise_query_contract(request: Request) -> Response:
         status_code=204,
         headers={
             QUERY_CONTRACT_HEADER: MANAGED_QUERY_CONTRACT,
+            PROJECT_CONTRACT_HEADER: PROJECT_QUERY_CONTRACT,
             "Cache-Control": "private, no-store",
         },
     )
