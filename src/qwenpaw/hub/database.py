@@ -534,6 +534,41 @@ CREATE TABLE IF NOT EXISTS hub_enterprise_project_receipts (
 CREATE INDEX IF NOT EXISTS idx_enterprise_project_receipts_session
     ON hub_enterprise_project_receipts(session_id, sequence DESC);
 
+CREATE TABLE IF NOT EXISTS hub_enterprise_project_history (
+    sequence INTEGER PRIMARY KEY,
+    query_id TEXT NOT NULL UNIQUE,
+    session_id TEXT NOT NULL REFERENCES hub_enterprise_project_sessions(session_id) ON DELETE CASCADE,
+    ready INTEGER NOT NULL CHECK(ready IN (0, 1)),
+    encrypted_payload BLOB NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL CHECK(expires_at > created_at)
+);
+CREATE INDEX IF NOT EXISTS idx_enterprise_project_history_session
+    ON hub_enterprise_project_history(session_id, ready, created_at DESC, sequence DESC);
+CREATE INDEX IF NOT EXISTS idx_enterprise_project_history_expiry
+    ON hub_enterprise_project_history(expires_at);
+CREATE INDEX IF NOT EXISTS idx_enterprise_project_history_created
+    ON hub_enterprise_project_history(ready, created_at);
+
+CREATE TRIGGER IF NOT EXISTS delete_history_for_project_member
+AFTER DELETE ON hub_enterprise_project_members
+BEGIN
+    DELETE FROM hub_enterprise_project_history WHERE session_id IN (
+        SELECT session_id FROM hub_enterprise_project_sessions
+        WHERE project_id = OLD.project_id AND owner_user_id = OLD.owner_user_id
+    );
+END;
+
+CREATE TRIGGER IF NOT EXISTS delete_history_for_project_policy
+AFTER UPDATE OF policy_epoch ON hub_enterprise_projects
+WHEN OLD.policy_epoch <> NEW.policy_epoch
+BEGIN
+    DELETE FROM hub_enterprise_project_history WHERE session_id IN (
+        SELECT session_id FROM hub_enterprise_project_sessions
+        WHERE project_id = OLD.project_id
+    );
+END;
+
 CREATE TABLE IF NOT EXISTS hub_support_cases (
     case_id TEXT PRIMARY KEY,
     owner_user_id TEXT NOT NULL REFERENCES hub_users(user_id) ON DELETE CASCADE,
@@ -744,5 +779,9 @@ _REQUIRED_COLUMNS = {
     "hub_enterprise_project_receipts": {
         "sequence", "query_id", "session_id", "status", "duration_ms",
         "created_at",
+    },
+    "hub_enterprise_project_history": {
+        "sequence", "query_id", "session_id", "ready", "encrypted_payload",
+        "created_at", "expires_at",
     },
 }

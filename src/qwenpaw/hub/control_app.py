@@ -9,7 +9,7 @@ import time
 from contextlib import aclosing, asynccontextmanager
 from pathlib import Path
 from datetime import datetime, timezone
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Literal
 from urllib.parse import quote, unquote
 from uuid import uuid4
 
@@ -34,6 +34,7 @@ from fastapi.responses import (
     StreamingResponse,
 )
 from cryptography.fernet import Fernet
+from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
@@ -44,7 +45,11 @@ from ..app.exception_handlers import (
 )
 from ..constant import CORS_ORIGINS
 from ..enterprise_chat import (
+    EnterpriseAnswer,
+    EnterpriseQuestion,
     MANAGED_QUERY_CONTRACT,
+    MAX_HISTORY_REQUEST_BYTES,
+    MAX_HISTORY_RESPONSE_BYTES,
     PROJECT_CONTRACT_HEADER,
     PROJECT_QUERY_CONTRACT,
     QUERY_CONTRACT_HEADER,
@@ -103,6 +108,12 @@ from .enterprise_operations import (
     employee_enterprise_router,
 )
 from .enterprise_projects import PROJECT_NOTE_CIPHER, ProjectStore, connection_scope
+from .project_history import (
+    PROJECT_HISTORY_CIPHER,
+    ProjectHistoryStore,
+    watch_history_retention,
+)
+from .project_history_routes import history_router
 from .project_routes import project_router
 from .query_telemetry import audit_enterprise_query
 from .support_routes import support_case_router
@@ -150,6 +161,50 @@ from .model_service.routes import governance_router
 from .model_service.listener import ModelListener
 from .model_service.runtime_policy import require_model_route
 from . import websocket_proxy
+
+
+async def _archive_question(
+    request: Request, max_bytes: int, idle_seconds: float,
+) -> EnterpriseQuestion:
+    content = bytearray()
+    try:
+        async with asyncio.timeout(10):
+            async for chunk in limited_request_stream(
+                request.stream(),
+                max_bytes=min(max_bytes, MAX_HISTORY_REQUEST_BYTES),
+                idle_timeout_seconds=idle_seconds,
+                completion_event=asyncio.Event(),
+            ):
+                content.extend(chunk)
+        return EnterpriseQuestion.model_validate_json(content)
+    except ProxyRequestTooLargeError as error:
+        raise HTTPException(413, "Project question is too large") from error
+    except (TimeoutError, ProxyRequestIdleTimeoutError) as error:
+        raise HTTPException(408, "Project question upload timed out") from error
+    except ValidationError as error:
+        raise HTTPException(422, "Invalid project question") from error
+
+
+async def _archive_answer(upstream: httpx.Response) -> EnterpriseAnswer:
+    content = bytearray()
+    if (
+        upstream.status_code != 200
+        or upstream.headers.get("content-encoding", "identity") != "identity"
+        or upstream.headers.get("content-type", "").split(";", 1)[0] != "application/json"
+    ):
+        raise HTTPException(502, "Invalid project query response")
+    try:
+        async with asyncio.timeout(8):
+            async for chunk in upstream.aiter_bytes():
+                if len(content) + len(chunk) > MAX_HISTORY_RESPONSE_BYTES:
+                    raise HTTPException(502, "Project query response is too large")
+                content.extend(chunk)
+        return EnterpriseAnswer.model_validate_json(content)
+    except ValidationError as error:
+        raise HTTPException(502, "Invalid project query response") from error
+    except TimeoutError as error:
+        raise HTTPException(504, "Project answer timed out") from error
+
 
 # HTTP semantics for each structured invitation rejection reason. The
 # user-facing message lives next to the reason in invitations.py.
@@ -271,6 +326,8 @@ def create_hub_app(  # pylint: disable=too-many-statements
         runtime_service.root_dir,
     )
     projects = None
+    history = None
+    history_days = None
     if enterprise is not None and enterprise.settings.project_workspaces_enabled:
         project_key = credential_vault.get_or_create_system_secret(
             PROJECT_NOTE_CIPHER,
@@ -280,10 +337,18 @@ def create_hub_app(  # pylint: disable=too-many-statements
             connection_scope(enterprise),
             Fernet(project_key.encode()),
         )
+        if enterprise.settings.project_history_enabled:
+            history_days = enterprise.settings.project_history_retention_days
+            history_key = credential_vault.get_or_create_system_secret(
+                PROJECT_HISTORY_CIPHER,
+            )
+            history = ProjectHistoryStore(
+                projects, Fernet(history_key.encode()), history_days,
+            )
     if enterprise is not None and enterprise.settings.chat_tools_enabled:
         model_listener.app.include_router(
             enterprise_chat_router(
-                enterprise, hub_auth, model_catalog, operations, projects,
+                enterprise, hub_auth, model_catalog, operations, projects, history,
             ),
         )
     access_security = HubAccessSecurity(
@@ -323,7 +388,12 @@ def create_hub_app(  # pylint: disable=too-many-statements
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        platform_watch = asyncio.create_task(platform_connections.watch())
+        background = [
+            asyncio.create_task(platform_connections.watch()),
+            asyncio.create_task(
+                watch_history_retention(operations.database_path, history_days),
+            ),
+        ]
         try:
             await run_in_threadpool(model_gateway.recover)
             model_networks.clear()
@@ -336,8 +406,9 @@ def create_hub_app(  # pylint: disable=too-many-statements
             async with model_listener.serve(bind_hosts):
                 yield
         finally:
-            platform_watch.cancel()
-            await asyncio.gather(platform_watch, return_exceptions=True)
+            for task in background:
+                task.cancel()
+            await asyncio.gather(*background, return_exceptions=True)
             if docker_pulls is not None:
                 await run_in_threadpool(docker_pulls.close)
             await run_in_threadpool(runtime_service.close)
@@ -1858,6 +1929,10 @@ def create_hub_app(  # pylint: disable=too-many-statements
     )
     if projects is not None:
         app.include_router(project_router(projects, require_user, require_admin))
+    if history is not None and enterprise is not None:
+        app.include_router(history_router(
+            history, enterprise, hub_auth, model_catalog, require_session,
+        ))
 
     @app.post(f"/api/{QUERY_PATH}", include_in_schema=False)
     async def employee_enterprise_query(
@@ -1865,14 +1940,18 @@ def create_hub_app(  # pylint: disable=too-many-statements
         session: HubSession = Depends(require_session),
         project_id: str | None = Query(default=None, pattern=QUERY_ID_PATTERN),
         project_session_id: str | None = Query(default=None, pattern=QUERY_ID_PATTERN),
+        archive: Literal["true"] | None = None,
     ) -> Response:
         started_at = time.monotonic()
         query_id = uuid4().hex
         request.state.enterprise_query_id = query_id
         request.state.enterprise_query_phase = "admission"
         request.state.enterprise_query_started_at = started_at
-        project_requested = project_id is not None or project_session_id is not None
+        project_requested = any(
+            value is not None for value in (project_id, project_session_id, archive)
+        )
         project_turn = None
+        archive_started = False
         response_headers = {
             QUERY_ID_HEADER: query_id,
             "Cache-Control": "private, no-store",
@@ -1888,6 +1967,24 @@ def create_hub_app(  # pylint: disable=too-many-statements
                     projects.turn, session.user.user_id, project_id, project_session_id,
                 )
                 request.state.enterprise_project_turn = project_turn
+                if archive is not None:
+                    if history is None:
+                        raise HTTPException(404, "Project history is unavailable")
+                    config = app.state.hub_config.control_plane.proxy
+                    body = await _archive_question(
+                        request,
+                        config.max_request_size_bytes,
+                        config.request_idle_timeout_seconds,
+                    )
+                    if body.agent_id != project_turn.agent_id:
+                        raise HTTPException(
+                            403, "Personal agent does not match the project session",
+                        )
+                    await run_in_threadpool(
+                        history.begin, project_turn, query_id, body.question,
+                    )
+                    archive_started = True
+                    request.state.enterprise_archive_body = body.model_dump_json().encode()
             response = await personal_runtime_proxy(
                 QUERY_PATH, request, session,
             )
@@ -1903,6 +2000,9 @@ def create_hub_app(  # pylint: disable=too-many-statements
             raise HTTPException(
                 503, "Employee verification unavailable", headers=response_headers,
             ) from error
+        except ClientDisconnect:
+            status = 499
+            return Response(status_code=499, headers=response_headers)
         except asyncio.CancelledError:
             status = 499
             raise
@@ -1917,6 +2017,8 @@ def create_hub_app(  # pylint: disable=too-many-statements
             duration_ms = round((time.monotonic() - started_at) * 1000)
             if project_turn is not None and projects is not None and not 200 <= status < 300:
                 try:
+                    if archive_started and history is not None:
+                        await run_in_threadpool(history.abandon, query_id)
                     await run_in_threadpool(projects.record, project_turn, query_id, status, duration_ms)
                 except HTTPException:
                     # A deleted or revoked session has no employee-visible receipt.
@@ -1956,6 +2058,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
         app_session = getattr(request.state, "pawapp_session", None)
         query_id = getattr(request.state, "enterprise_query_id", None)
         project_turn = getattr(request.state, "enterprise_project_turn", None)
+        archive_body = getattr(request.state, "enterprise_archive_body", None)
         if path == QUERY_PATH and (
             app_session is not None
             or query_id is None
@@ -2034,6 +2137,10 @@ def create_hub_app(  # pylint: disable=too-many-statements
             if name.lower() not in excluded_request_headers
         }
         headers["X-QwenPaw-Runtime-Token"] = internal_token
+        if archive_body is not None:
+            headers.pop("content-encoding", None)
+            headers["accept-encoding"] = "identity"
+            headers["content-type"] = "application/json"
         if app_session is not None:
             headers[PAWAPP_SCOPE_HEADER] = quote(str(app_session["app"]), safe="")
         elif (
@@ -2050,6 +2157,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
                 record,
                 query_id,
                 project_turn,
+                archive=archive_body is not None,
             )
         callback_route = oauth_callback_route(request.method, path)
         if callback_route:
@@ -2081,19 +2189,23 @@ def create_hub_app(  # pylint: disable=too-many-statements
             transport=proxy_transport,
         )
         request_complete = asyncio.Event()
+        archived_answer = None
         try:
+            if archive_body is None:
+                request_body = limited_request_stream(
+                    request.stream(),
+                    max_bytes=proxy_config.max_request_size_bytes,
+                    idle_timeout_seconds=proxy_config.request_idle_timeout_seconds,
+                    completion_event=request_complete,
+                )
+            else:
+                request_body = archive_body
+                request_complete.set()
             upstream_request = client.build_request(
                 request.method,
                 target,
                 headers=headers,
-                content=limited_request_stream(
-                    request.stream(),
-                    max_bytes=proxy_config.max_request_size_bytes,
-                    idle_timeout_seconds=(
-                        proxy_config.request_idle_timeout_seconds
-                    ),
-                    completion_event=request_complete,
-                ),
+                content=request_body,
             )
             async with session_timeout:
                 if managed_access is not None:
@@ -2128,6 +2240,11 @@ def create_hub_app(  # pylint: disable=too-many-statements
                     request_complete=request_complete,
                     timeout_seconds=(proxy_config.response_header_timeout_seconds),
                 )
+                if archive_body is not None and upstream.is_success:
+                    try:
+                        archived_answer = await _archive_answer(upstream)
+                    finally:
+                        await upstream.aclose()
         except ClientDisconnect:
             await client.aclose()
             # The caller is gone; end the proxy without an ASGI error.
@@ -2189,13 +2306,25 @@ def create_hub_app(  # pylint: disable=too-many-statements
                         current.user.user_id,
                     )
                 if project_turn is not None and projects is not None:
-                    await run_in_threadpool(
-                        projects.record,
-                        project_turn,
-                        query_id,
-                        upstream.status_code,
-                        round((time.monotonic() - request.state.enterprise_query_started_at) * 1000),
+                    duration = round(
+                        (time.monotonic() - request.state.enterprise_query_started_at) * 1000,
                     )
+                    if archived_answer is not None and history is not None:
+                        await run_in_threadpool(
+                            history.finish,
+                            project_turn,
+                            query_id,
+                            archived_answer.answer,
+                            duration,
+                        )
+                    else:
+                        await run_in_threadpool(
+                            projects.record,
+                            project_turn,
+                            query_id,
+                            upstream.status_code,
+                            duration,
+                        )
             except BaseException:
                 try:
                     await upstream.aclose()
@@ -2203,6 +2332,9 @@ def create_hub_app(  # pylint: disable=too-many-statements
                     await client.aclose()
                 raise
             request.state.enterprise_query_phase = "completed"
+        if archived_answer is not None:
+            await client.aclose()
+            return JSONResponse(archived_answer.model_dump())
 
         excluded_response_headers = {
             "connection",

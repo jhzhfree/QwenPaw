@@ -26,6 +26,7 @@ import {
   type HubProjectSession,
   type HubProjectUpdate,
 } from "../../api/modules/hub";
+import ProjectHistory from "./ProjectHistory";
 
 const services = ["knowledge", "jira", "gitlab", "oa"] as const;
 const newProject: HubProjectUpdate = {
@@ -200,10 +201,12 @@ function SessionWorkspace({
   project,
   session,
   renderQuery,
+  historyDays,
 }: {
   project: string;
   session: HubProjectSession;
   renderQuery: QueryView;
+  historyDays?: number;
 }) {
   const { t } = useTranslation();
   const binding = { projectId: project, sessionId: session.id };
@@ -314,6 +317,14 @@ function SessionWorkspace({
         renderQuery(session, binding, () =>
           setReceiptRevision((value) => value + 1),
         )}
+      {note && !unavailable && historyDays !== undefined && (
+        <ProjectHistory
+          projectId={project}
+          sessionId={session.id}
+          revision={`${receiptRevision}:${note.revision}`}
+          days={historyDays}
+        />
+      )}
       {!unavailable && (
         <Card size="small" title={t("hub.projects.receipts")}>
           <List
@@ -345,9 +356,11 @@ function SessionWorkspace({
 function ProjectSessions({
   project,
   renderQuery,
+  historyDays,
 }: {
   project: HubEnterpriseProject;
   renderQuery: QueryView;
+  historyDays?: number;
 }) {
   const { t } = useTranslation();
   const [sessions, setSessions] = useState<HubProjectSession[]>();
@@ -484,6 +497,7 @@ function ProjectSessions({
           project={project.id}
           session={session}
           renderQuery={renderQuery}
+          historyDays={historyDays}
         />
       )}
     </Space>
@@ -493,9 +507,11 @@ function ProjectSessions({
 export default function EnterpriseProjects({
   admin,
   renderQuery,
+  historyDays,
 }: {
   admin: boolean;
   renderQuery: QueryView;
+  historyDays?: number;
 }) {
   const { t } = useTranslation();
   const [projects, setProjects] = useState<HubEnterpriseProject[]>();
@@ -565,6 +581,7 @@ export default function EnterpriseProjects({
           key={`${project.id}-${revision}`}
           project={project}
           renderQuery={renderQuery}
+          historyDays={historyDays}
         />
       )}
     </Space>

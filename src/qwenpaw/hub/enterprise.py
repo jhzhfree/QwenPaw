@@ -126,6 +126,8 @@ class EnterpriseSettings(BaseModel):
     chat_tools_enabled: bool = Field(default=False, strict=True)
     chat_model_id: str | None = Field(default=None, pattern=QUERY_ID_PATTERN)
     project_workspaces_enabled: bool = Field(default=False, strict=True)
+    project_history_enabled: bool = Field(default=False, strict=True)
+    project_history_retention_days: int = Field(default=30, ge=1, le=90, strict=True)
 
     @model_validator(mode="after")
     def project_model_policy(self):
@@ -133,6 +135,8 @@ class EnterpriseSettings(BaseModel):
             not self.chat_tools_enabled or self.chat_model_id is None
         ):
             raise ValueError("Project workspaces require enterprise queries and an organization model")
+        if self.project_history_enabled and not self.project_workspaces_enabled:
+            raise ValueError("Project history requires project workspaces")
         return self
 
 
@@ -1168,6 +1172,8 @@ def enterprise_router(
             "chat_tools_enabled": access.settings.chat_tools_enabled,
             "chat_model_managed": access.settings.chat_model_id is not None,
             "project_workspaces_enabled": access.settings.project_workspaces_enabled,
+            "project_history_enabled": access.settings.project_history_enabled,
+            "project_history_retention_days": access.settings.project_history_retention_days,
             "client_id": _client_id(session.user),
             "issuer": access.issuer,
         }

@@ -11,6 +11,7 @@ import httpx
 
 from ..config.config import ModelSlotConfig
 from ..enterprise_chat import (
+    MAX_ENTERPRISE_READS,
     MAX_TOOL_RESULT_BYTES,
     QUERY_ID_PATTERN,
     TOOL_PATH,
@@ -19,7 +20,6 @@ from ..enterprise_chat import (
 from ..providers.hub_managed import PROVIDER_ID
 from ..utils.io_utils import run_sync_io
 
-_MAX_READS = 6
 _SYSTEM_PROMPT = (
     "Answer the employee's enterprise question using the available tools. "
     "Use tools to obtain current data and cite the knowledge source, Jira "
@@ -110,7 +110,7 @@ class EnterpriseReads:
         return {"error": message}
 
     async def _query(self, service: str, arguments: dict) -> dict:
-        if self.reads >= _MAX_READS:
+        if self.reads >= MAX_ENTERPRISE_READS:
             return {
                 "error": "This question reached its enterprise read limit."
             }

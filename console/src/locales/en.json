@@ -5166,6 +5166,18 @@
       "noteScope": "Your note is reused in your sessions with the same project and agent.",
       "saveNote": "Save note",
       "receipts": "Session query receipts",
+      "archiveThisQuery": "Save this question and answer to project history",
+      "liveRetention": "Queries use your current access. Save a question and answer to reopen them from this session.",
+      "history": "Session question and answer history",
+      "refreshHistory": "Refresh history",
+      "historyRetention": "Keeps up to 20 answers for {{days}} days. Reopening verifies your permissions and the original sources.",
+      "historyEmpty": "This session has no saved answers.",
+      "historyExpires": "Expires {{when}}",
+      "openHistory": "Verify and open",
+      "savedQuestion": "Saved question",
+      "deleteHistory": "Delete answer",
+      "confirmDeleteHistory": "Delete this saved question and answer?",
+      "closeHistory": "Close answer",
       "queryScope": "Queries use the organization model and resources allowed by both project access and your employee permissions."
     },
     "enterprise": {

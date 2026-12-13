@@ -1,0 +1,134 @@
+"""The read-only operations shared by live queries and history verification."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import Literal
+
+from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict
+
+from ..enterprise_chat import MAX_TOOL_RESULT_BYTES
+from .auth import HubSession
+from .enterprise import EnterpriseAccess, JiraQuery, KnowledgeQuery, OrderId
+from .enterprise_projects import ProjectTurn
+from .gitlab import (
+    GitLabMergeDetailQuery,
+    GitLabMergeRequestQuery,
+    GitLabPipelineQuery,
+    GitLabProjectQuery,
+)
+
+ReadOperation = Literal[
+    "knowledge",
+    "jira",
+    "oa",
+    "gitlab/project",
+    "gitlab/merge-requests",
+    "gitlab/merge-request",
+    "gitlab/pipelines",
+]
+
+
+class WorkOrderQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    order_id: OrderId
+
+
+_INPUTS: dict[ReadOperation, type[BaseModel]] = {
+    "knowledge": KnowledgeQuery,
+    "jira": JiraQuery,
+    "oa": WorkOrderQuery,
+    "gitlab/project": GitLabProjectQuery,
+    "gitlab/merge-requests": GitLabMergeRequestQuery,
+    "gitlab/merge-request": GitLabMergeDetailQuery,
+    "gitlab/pipelines": GitLabPipelineQuery,
+}
+
+
+def _require_resource(project: ProjectTurn | None, service: str, item: str):
+    if project is not None and not project.grant.resources.allows(
+        service, item
+    ):
+        raise HTTPException(403, "Resource unavailable in this project")
+
+
+def _canonical(result: dict) -> bytes:
+    return json.dumps(
+        result,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode()
+
+
+def result_digest(result: dict) -> str:
+    return hashlib.sha256(_canonical(result)).hexdigest()
+
+
+def read_status(data: dict) -> int:
+    if data.get("code") == "ASSET_UNAVAILABLE":
+        return 403
+    if data.get("error"):
+        return 422
+    if data.get("code") or not data:
+        return 502
+    return 200
+
+
+async def _read(
+    access: EnterpriseAccess,
+    session: HubSession,
+    operation: ReadOperation,
+    arguments: dict,
+    project: ProjectTurn | None,
+):
+    query = _INPUTS[operation].model_validate(arguments)
+    if isinstance(query, KnowledgeQuery):
+        if query.base is not None:
+            _require_resource(project, "knowledge", query.base)
+        bases = (
+            frozenset(project.grant.resources.knowledge) if project else None
+        )
+        return await access.search(session, query, restricted_bases=bases)
+    if isinstance(query, JiraQuery):
+        _require_resource(project, "jira", query.project)
+        return await access.query_jira(session, query)
+    if isinstance(query, WorkOrderQuery):
+        _require_resource(project, "oa", query.order_id)
+        return await access.tool(
+            session,
+            "oa",
+            "get_oa_work_order",
+            {"asset_id": query.order_id},
+        )
+
+    _require_resource(project, "gitlab", query.project)
+    if isinstance(query, GitLabMergeDetailQuery):
+        value = await access.gitlab_merge_detail(
+            session, query.project, query.iid
+        )
+    elif isinstance(query, GitLabMergeRequestQuery):
+        value = await access.gitlab_merge_requests(session, query)
+    elif isinstance(query, GitLabPipelineQuery):
+        value = await access.gitlab_pipelines(session, query)
+    else:
+        value = await access.gitlab_project(session, query.project)
+    return value.model_dump(mode="json")
+
+
+async def read_enterprise_data(
+    access: EnterpriseAccess,
+    session: HubSession,
+    operation: ReadOperation,
+    arguments: dict,
+    project: ProjectTurn | None,
+) -> dict:
+    result = await _read(access, session, operation, arguments, project)
+    if len(_canonical(result)) > MAX_TOOL_RESULT_BYTES:
+        return {
+            "error": "The enterprise result is too large. Narrow your query."
+        }
+    return result

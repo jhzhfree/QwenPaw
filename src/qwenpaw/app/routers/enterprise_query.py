@@ -5,14 +5,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from ...config.config import load_agent_config
 from ...config.utils import load_config
 from ...enterprise_chat import (
+    EnterpriseQuestion,
     MANAGED_QUERY_CONTRACT,
     PROJECT_CONTRACT_HEADER,
     PROJECT_QUERY_CONTRACT,
@@ -40,18 +39,6 @@ _ERRORS = {
     502: "The enterprise service or model is unavailable.",
     503: "The personal runtime cannot access the enterprise service.",
 }
-
-
-class EnterpriseQuestion(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    agent_id: str = Field(min_length=1, max_length=128)
-    question: Annotated[
-        str,
-        StringConstraints(
-            strip_whitespace=True, min_length=1, max_length=2048
-        ),
-    ]
 
 
 def _enterprise_agent(agent_id: str):

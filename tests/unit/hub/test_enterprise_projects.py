@@ -630,10 +630,13 @@ def test_project_query_intersects_service_authority_and_rechecks_before_delivery
                 assert connector_reads == before
 
 
+@pytest.mark.parametrize("archive", (False, True))
 def test_project_query_runs_personal_agent_through_current_gateway(
-    tmp_path, configuration, monkeypatch
+    tmp_path, configuration, monkeypatch, archive
 ):
-    _, settings = configuration
+    config, settings = configuration
+    settings["project_history_enabled"] = archive
+    config.write_text(json.dumps(settings))
     runtime = FastAPI()
     runtime.include_router(enterprise_query.router, prefix="/api")
     model = QueryModel()
@@ -739,6 +742,8 @@ def test_project_query_runs_personal_agent_through_current_gateway(
             "project_id": project["id"],
             "project_session_id": thread.rsplit("/", 1)[1],
         }
+        if archive:
+            params["archive"] = "true"
         question = {"agent_id": "buyer", "question": "Read OPS-7"}
         answer = hub.post(
             QUESTION, headers=headers, json=question, params=params
@@ -747,6 +752,18 @@ def test_project_query_runs_personal_agent_through_current_gateway(
         assert answer.json() == {"answer": "Authorized fixture ticket"}
         assert "Use this purchasing context" in model.initial_inputs[0]
         assert len(requests) == 1
+        if archive:
+            archived = hub.get(
+                thread + "/history/" + answer.headers[QUERY_ID_HEADER],
+                headers=headers,
+            )
+            assert archived.status_code == 200, archived.text
+            assert archived.json() == {
+                "question": question["question"],
+                **answer.json(),
+            }
+            assert "no-store" in archived.headers["Cache-Control"]
+            assert len(requests) == 2
         assert (
             hub.get(thread + "/receipts", headers=headers).json()["items"][0][
                 "query_id"
@@ -769,7 +786,7 @@ def test_project_query_runs_personal_agent_through_current_gateway(
             ).status_code
             == 404
         )
-        assert len(requests) == 1
+        assert len(requests) == (2 if archive else 1)
 
 
 def test_project_feature_flag_blocks_routes_and_requires_managed_model(

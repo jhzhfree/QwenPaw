@@ -2396,12 +2396,13 @@ function WorkOrders({
 }
 
 function EnterpriseQuery({
-  managed, binding, fixedAgent, onSettled,
+  managed, binding, fixedAgent, onSettled, allowArchive,
 }: {
   managed: boolean;
   binding?: HubProjectBinding;
   fixedAgent?: string;
   onSettled?: () => void;
+  allowArchive?: boolean;
 }) {
   const { t } = useTranslation();
   const { busy, error, run } = useAction();
@@ -2411,6 +2412,7 @@ function EnterpriseQuery({
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState("");
   const [queryId, setQueryId] = useState("");
+  const [archive, setArchive] = useState(false);
   const inFlight = useRef<AbortController | null>(null);
   useEffect(() => {
     let active = true;
@@ -2440,7 +2442,9 @@ function EnterpriseQuery({
 
   return (
     <Space direction="vertical" style={{ width: "100%" }}>
-      <Typography.Text>{t("hub.enterprise.queryRetention")}</Typography.Text>
+      <Typography.Text>
+        {t(allowArchive ? "hub.projects.liveRetention" : "hub.enterprise.queryRetention")}
+      </Typography.Text>
       {managed && (
         <Typography.Text type="secondary">
           {t(binding ? "hub.projects.queryScope" : "hub.enterprise.queryManagedModel")}
@@ -2456,6 +2460,8 @@ function EnterpriseQuery({
           if (!agent || !question.trim() || busy) return;
           setAnswer("");
           setQueryId("");
+          const saveThisQuestion = allowArchive && archive;
+          setArchive(false);
           const controller = new AbortController();
           inFlight.current?.abort();
           inFlight.current = controller;
@@ -2466,7 +2472,9 @@ function EnterpriseQuery({
             try {
               const args = [agent, question.trim(), controller.signal, onQueryId] as const;
               const result = binding
-                ? await hubApi.enterpriseQuery(...args, binding)
+                ? saveThisQuestion
+                  ? await hubApi.enterpriseQuery(...args, binding, true)
+                  : await hubApi.enterpriseQuery(...args, binding)
                 : await hubApi.enterpriseQuery(...args);
               if (!controller.signal.aborted) setAnswer(result.answer);
             } finally {
@@ -2507,6 +2515,17 @@ function EnterpriseQuery({
             disabled={busy}
           />
         </Form.Item>
+        {binding && allowArchive && (
+          <Form.Item>
+            <Checkbox
+              checked={archive}
+              onChange={(event) => setArchive(event.target.checked)}
+              disabled={busy}
+            >
+              {t("hub.projects.archiveThisQuery")}
+            </Checkbox>
+          </Form.Item>
+        )}
         <Space>
           <Button
             type="primary"
@@ -2522,6 +2541,7 @@ function EnterpriseQuery({
               setQuestion("");
               setAnswer("");
               setQueryId("");
+              setArchive(false);
             }}
           >
             {t("hub.enterprise.clearQuery")}
@@ -3107,12 +3127,16 @@ export default function EnterprisePanel({
                 children: (
                   <EnterpriseProjects
                     admin={admin}
+                    historyDays={settings.project_history_enabled
+                      ? settings.project_history_retention_days ?? 30
+                      : undefined}
                     renderQuery={(session, binding, onSettled) => (
                       <EnterpriseQuery
                         managed
                         fixedAgent={session.agent_id}
                         binding={binding}
                         onSettled={onSettled}
+                        allowArchive={settings.project_history_enabled === true}
                       />
                     )}
                   />

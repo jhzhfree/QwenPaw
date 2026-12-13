@@ -20,6 +20,7 @@ from .database import _SCHEMA_GENERATION, _is_current_generation, utc_now
 from .oa_requests import OA_REQUEST_CIPHER, OARequestDataError, OARequestStore
 from .enterprise_projects import PROJECT_NOTE_CIPHER, open_project_note
 from .oidc_auth import OidcLogin, OidcUnavailable
+from .project_history import HISTORY_WITH_SCOPE, PROJECT_HISTORY_CIPHER, open_history
 
 _DATABASE = "control.db"
 _KEY = "vault.key"
@@ -136,6 +137,7 @@ def check_deployment(
 
     services = []
     model_policy = "disabled"
+    history_policy = {}
     try:
         access = EnterpriseAccess.from_environment()
     except (OSError, ValueError, TypeError):
@@ -154,6 +156,10 @@ def check_deployment(
                 set(access.endpoints)
                 | ({"knowledge"} if access.knowledge else set())
             )
+            if access.settings.project_history_enabled:
+                history_policy["project_history"] = {
+                    "retention_days": access.settings.project_history_retention_days,
+                }
             if access.settings.chat_tools_enabled:
                 model_id = access.settings.chat_model_id
                 model_policy = "managed" if model_id else "agent"
@@ -178,6 +184,7 @@ def check_deployment(
         ),
         "services": services,
         "chat_model_policy": model_policy,
+        **history_policy,
         **oidc_status,
         "issues": issues,
     }
@@ -257,6 +264,7 @@ def _validate_control(database: Path, key_file: Path) -> None:
         cipher = Fernet(key_file.read_bytes().strip())
         oa_cipher = None
         project_cipher = None
+        history_cipher = None
         for row in db.execute(
             "SELECT tenant_id, scope, credential_name, encrypted_value FROM tenant_credentials",
         ):
@@ -266,6 +274,8 @@ def _validate_control(database: Path, key_file: Path) -> None:
                     oa_cipher = Fernet(value)
                 elif row["credential_name"] == PROJECT_NOTE_CIPHER:
                     project_cipher = Fernet(value)
+                elif row["credential_name"] == PROJECT_HISTORY_CIPHER:
+                    history_cipher = Fernet(value)
         for row in db.execute(
             "SELECT owner_user_id, service_scope, request_key, encrypted_payload "
             "FROM hub_oa_requests",
@@ -288,6 +298,11 @@ def _validate_control(database: Path, key_file: Path) -> None:
                 if project_cipher is None:
                     raise MaintenanceError("The snapshot is missing its project note encryption key.")
                 open_project_note(project_cipher, row)
+        if _has_table(db, "hub_enterprise_project_history"):
+            for row in db.execute(HISTORY_WITH_SCOPE):
+                if history_cipher is None:
+                    raise MaintenanceError("The snapshot is missing its project history encryption key.")
+                open_history(history_cipher, row)
 
 
 def backup_control(root: Path, destination: Path) -> None:
@@ -391,6 +406,8 @@ def _reset_control(database: Path, old_root: Path, new_root: Path) -> None:
         if _has_table(db, "hub_model_runtime_tokens"):
             db.execute("DELETE FROM hub_model_runtime_tokens")
         now = utc_now()
+        if _has_table(db, "hub_enterprise_project_history"):
+            db.execute("DELETE FROM hub_enterprise_project_history")
         if _has_table(db, "hub_enterprise_projects"):
             # A snapshot may predate a policy change or employee revocation.
             db.execute(

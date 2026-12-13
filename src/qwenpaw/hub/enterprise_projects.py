@@ -416,17 +416,28 @@ class ProjectStore:
         with connect_hub_database(self.database) as db:
             db.execute("BEGIN IMMEDIATE")
             self._assert_current(db, turn)
-            db.execute(
-                "INSERT INTO hub_enterprise_project_receipts(query_id,session_id,status,duration_ms,created_at) "
-                "VALUES (?, ?, ?, ?, ?) ON CONFLICT(query_id) DO NOTHING",
-                (query, turn.session_id, status, duration_ms, utc_now()),
-            )
-            db.execute(
-                "DELETE FROM hub_enterprise_project_receipts WHERE sequence IN "
-                "(SELECT sequence FROM hub_enterprise_project_receipts WHERE session_id = ? "
-                "ORDER BY sequence DESC LIMIT -1 OFFSET 50)",
-                (turn.session_id,),
-            )
+            self.record_receipt(db, turn, query, status, duration_ms)
+
+    @staticmethod
+    def record_receipt(
+        db: sqlite3.Connection,
+        turn: ProjectTurn,
+        query: str,
+        status: int,
+        duration_ms: int,
+    ) -> None:
+        """Record a receipt within the caller's current project transaction."""
+        db.execute(
+            "INSERT INTO hub_enterprise_project_receipts(query_id,session_id,status,duration_ms,created_at) "
+            "VALUES (?, ?, ?, ?, ?) ON CONFLICT(query_id) DO NOTHING",
+            (query, turn.session_id, status, duration_ms, utc_now()),
+        )
+        db.execute(
+            "DELETE FROM hub_enterprise_project_receipts WHERE sequence IN "
+            "(SELECT sequence FROM hub_enterprise_project_receipts WHERE session_id = ? "
+            "ORDER BY sequence DESC LIMIT -1 OFFSET 50)",
+            (turn.session_id,),
+        )
 
     def receipts(self, owner: str, project: str, session: str) -> list[dict]:
         with connect_hub_database(self.database) as db:

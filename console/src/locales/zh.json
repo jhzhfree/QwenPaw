@@ -4988,6 +4988,18 @@
       "noteScope": "笔记只在本人、当前项目和同一智能体的会话中复用。",
       "saveNote": "保存笔记",
       "receipts": "本会话的查询回执",
+      "archiveThisQuery": "保存这次问答到项目历史",
+      "liveRetention": "查询时按当前权限取数。勾选保存后，可以从本会话重新打开问答。",
+      "history": "本会话的问答历史",
+      "refreshHistory": "刷新问答历史",
+      "historyRetention": "最多保留 20 条问答，每条最多保留 {{days}} 天。打开时复核项目权限和原始资料。",
+      "historyEmpty": "本会话暂无已保存的问答。",
+      "historyExpires": "到期时间 {{when}}",
+      "openHistory": "复核并打开",
+      "savedQuestion": "已保存的问题",
+      "deleteHistory": "删除问答",
+      "confirmDeleteHistory": "删除这条已保存的问答？",
+      "closeHistory": "关闭问答",
       "queryScope": "使用管理员指定的组织模型，只查询当前项目和员工权限同时允许的资源。"
     },
     "enterprise": {

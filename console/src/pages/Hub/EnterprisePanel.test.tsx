@@ -22,6 +22,9 @@ vi.mock("../../api/modules/hub", () => ({
     enterpriseProjectNote: vi.fn(),
     saveEnterpriseProjectNote: vi.fn(),
     enterpriseProjectReceipts: vi.fn(),
+    enterpriseProjectHistory: vi.fn(),
+    enterpriseProjectHistoryAnswer: vi.fn(),
+    deleteEnterpriseProjectHistoryAnswer: vi.fn(),
     enterpriseCheck: vi.fn(),
     myEnterpriseCheck: vi.fn(),
     enterpriseQueryHistory: vi.fn(),
@@ -115,6 +118,59 @@ it("opens a bound project session and hides its note when project access is revo
   fireEvent.click(submit);
   await waitFor(() => expect(note).toHaveValue(""));
   expect(screen.queryByText("Current project answer")).not.toBeInTheDocument();
+});
+
+it("opts in to each archive and clears a saved answer when verification fails", async () => {
+  vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({
+    knowledge: false, jira: true, oa: false,
+    chat_tools_enabled: true, chat_model_managed: true, project_workspaces_enabled: true,
+    project_history_enabled: true, project_history_retention_days: 7,
+    client_id: "qwenpaw-fixture", issuer: "https://hub.example.test/identity",
+  });
+  vi.mocked(hubApi.enterpriseProjects).mockResolvedValue({
+    items: [{ id: "procurement", name: "Procurement", resources: {
+      knowledge: [], jira: ["OPS"], gitlab: [], oa: [],
+    } }],
+  });
+  vi.mocked(hubApi.enterpriseProjectSessions).mockResolvedValue({
+    items: [{ id: "session-1", title: "Current request", agent_id: "buyer", created_at: "2026-12-13" }],
+  });
+  vi.mocked(hubApi.enterpriseProjectNote).mockResolvedValue({ text: "", revision: 0 });
+  vi.mocked(hubApi.enterpriseProjectReceipts).mockResolvedValue({ items: [] });
+  const record = {
+    id: "archived-id", created_at: "2026-12-13T00:00:00Z", expires_at: "2026-12-20T00:00:00Z",
+  };
+  let saved = false;
+  vi.mocked(hubApi.enterpriseProjectHistory).mockImplementation(async () => ({ items: saved ? [record] : [] }));
+  vi.mocked(hubApi.enterpriseQuery).mockImplementationOnce(async () => {
+    saved = true;
+    return { answer: "Live response" };
+  });
+  vi.mocked(hubApi.enterpriseProjectHistoryAnswer)
+    .mockResolvedValueOnce({ question: "Prior question", answer: "Archived answer" })
+    .mockRejectedValueOnce(new Error("Project history sources have changed"));
+  render(<EnterprisePanel revision={0} />);
+  fireEvent.click(await screen.findByRole("tab", { name: "hub.projects.title" }));
+  const archive = await screen.findByRole("checkbox", { name: "hub.projects.archiveThisQuery" });
+  expect(archive).not.toBeChecked();
+  fireEvent.click(archive);
+  const question = await screen.findByLabelText("hub.enterprise.question");
+  fireEvent.change(question, { target: { value: "Read OPS-7" } });
+  fireEvent.click(screen.getByRole("button", { name: "hub.enterprise.querySubmit" }));
+  await screen.findByText("Live response");
+  expect(hubApi.enterpriseQuery).toHaveBeenCalledWith(
+    "buyer", "Read OPS-7", expect.any(AbortSignal), expect.any(Function),
+    { projectId: "procurement", sessionId: "session-1" }, true,
+  );
+  expect(archive).not.toBeChecked();
+  expect(hubApi.enterpriseProjectHistoryAnswer).not.toHaveBeenCalled();
+  const open = await screen.findByRole("button", { name: "hub.projects.openHistory" });
+  fireEvent.click(open);
+  await screen.findByText("Archived answer");
+  fireEvent.click(open);
+  await screen.findByText("Project history sources have changed");
+  expect(screen.queryByText("Archived answer")).not.toBeInTheDocument();
+  expect(screen.queryByText("Prior question")).not.toBeInTheDocument();
 });
 
 it("clears live queries when switching tabs and shows a fresh access denial", async () => {

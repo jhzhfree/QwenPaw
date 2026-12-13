@@ -3,18 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import re
 import time
 from dataclasses import dataclass
 from functools import partial
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from ..enterprise_chat import (
-    MAX_TOOL_RESULT_BYTES,
     QUERY_ID_PATTERN,
     TOOL_PATH,
     TURN_HEADER,
@@ -23,8 +21,15 @@ from ..enterprise_chat import (
 )
 from .ad_auth import DirectoryUnavailable
 from .auth import HubAuthService, HubDatabaseBusyError, HubSession
-from .enterprise import EnterpriseAccess, JiraQuery, KnowledgeQuery, OrderId
+from .enterprise import EnterpriseAccess, JiraQuery, KnowledgeQuery
 from .enterprise_projects import ProjectStore, ProjectTurn
+from .enterprise_reads import (
+    ReadOperation,
+    WorkOrderQuery,
+    read_enterprise_data,
+    read_status,
+    result_digest,
+)
 from .gitlab import (
     GitLabMergeDetailQuery,
     GitLabMergeRequestQuery,
@@ -35,12 +40,7 @@ from .query_telemetry import ReadService, audit_enterprise_query
 from .model_service.catalog import ModelCatalog
 from .models import RuntimeRecord
 from .operations import HubOperationsStore
-
-
-class WorkOrderQuery(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    order_id: OrderId
+from .project_history import ProjectHistoryStore, ReadEvidence
 
 
 @dataclass(frozen=True)
@@ -48,13 +48,7 @@ class _AuthorizedRead:
     session: HubSession
     query_id: str
     project: ProjectTurn | None
-
-    def require_resource(self, service: str, resource: str) -> None:
-        if (
-            self.project is not None
-            and not self.project.grant.resources.allows(service, resource)
-        ):
-            raise HTTPException(403, "Resource unavailable in this project")
+    archive: bool
 
 
 def _services(access: EnterpriseAccess) -> list[str]:
@@ -89,6 +83,8 @@ def issue_enterprise_turn(
     record: RuntimeRecord,
     query_id: str,
     project: ProjectTurn | None = None,
+    *,
+    archive: bool = False,
 ) -> str:
     user = session.user
     services = _services(access)
@@ -104,6 +100,8 @@ def issue_enterprise_turn(
                 403, "No enterprise services are available in this project"
             )
         project_claim["project"] = project.claim()
+        if archive:
+            project_claim["archive"] = True
     return auth.sign_token_payload(
         {
             "purpose": TURN_PURPOSE,
@@ -122,19 +120,13 @@ def issue_enterprise_turn(
     )
 
 
-def _bounded_result(result: dict) -> dict:
-    encoded = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
-    if len(encoded.encode()) <= MAX_TOOL_RESULT_BYTES:
-        return result
-    return {"error": "The enterprise result is too large. Narrow your query."}
-
-
 def enterprise_chat_router(
     access: EnterpriseAccess,
     auth: HubAuthService,
     catalog: ModelCatalog,
     operations: HubOperationsStore,
     projects: ProjectStore | None = None,
+    history: ProjectHistoryStore | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix=TOOL_PATH)
 
@@ -203,25 +195,53 @@ def enterprise_chat_router(
                 and not getattr(project.grant.resources, service)
             ):
                 raise HTTPException(403, "Project authorization has changed")
-        return _AuthorizedRead(session, query_id, project)
+        archive = claims.get("archive") is True
+        if archive and (history is None or project is None):
+            raise HTTPException(403, "Project history is unavailable")
+        return _AuthorizedRead(session, query_id, project, archive)
 
-    async def read(authority: _AuthorizedRead, service: str, result):
+    async def read(
+        authority: _AuthorizedRead, operation: ReadOperation, body: BaseModel
+    ):
         started_at = time.monotonic()
         status = 502
         try:
-            data = _bounded_result(await result)
+            arguments = body.model_dump(mode="json")
+            data = await read_enterprise_data(
+                access,
+                authority.session,
+                operation,
+                arguments,
+                authority.project,
+            )
             if authority.project is not None and projects is not None:
                 await run_in_threadpool(
                     projects.assert_current, authority.project
                 )
-            if data.get("code") == "ASSET_UNAVAILABLE":
-                status = 403
-            elif data.get("error"):
-                status = 422
-            elif data.get("code") or not data:
-                status = 502
-            else:
-                status = 200
+            status = read_status(data)
+            if (
+                authority.archive
+                and history is not None
+                and authority.project is not None
+            ):
+                if status == 403:
+                    return {"code": "ASSET_UNAVAILABLE"}
+                if status == 422:
+                    return {
+                        "error": "The requested enterprise result is unavailable."
+                    }
+                if status != 200:
+                    raise HTTPException(502, "Enterprise result unavailable")
+                await run_in_threadpool(
+                    history.capture,
+                    authority.project,
+                    authority.query_id,
+                    ReadEvidence(
+                        operation=operation,
+                        arguments=arguments,
+                        digest=result_digest(data),
+                    ),
+                )
             return data
         except HTTPException as error:
             status = error.status_code
@@ -229,13 +249,16 @@ def enterprise_chat_router(
         except asyncio.CancelledError:
             status = 499
             raise
+        except Exception:
+            status = 502
+            raise
         finally:
             await audit_enterprise_query(
                 operations,
                 authority.session.user,
                 authority.query_id,
                 status,
-                service=service,
+                service=operation.split("/", 1)[0],
                 duration_ms=round((time.monotonic() - started_at) * 1000),
                 project_scoped=authority.project is not None,
             )
@@ -248,6 +271,10 @@ def enterprise_chat_router(
         if projects is None or authority.project is None:
             raise HTTPException(404, "Project context unavailable")
         response.headers["Cache-Control"] = "private, no-store"
+        if authority.archive and history is not None:
+            return {
+                "note": history.context(authority.project, authority.query_id)
+            }
         return {"note": projects.note(authority.project)["text"]}
 
     @router.post("/knowledge")
@@ -257,103 +284,48 @@ def enterprise_chat_router(
             partial(require_turn, "knowledge")
         ),
     ):
-        bases = None
-        if authority.project is not None:
-            if body.base is not None:
-                authority.require_resource("knowledge", body.base)
-            bases = frozenset(authority.project.grant.resources.knowledge)
-        return await read(
-            authority,
-            "knowledge",
-            access.search(
-                authority.session,
-                body,
-                restricted_bases=bases,
-            ),
-        )
+        return await read(authority, "knowledge", body)
 
     @router.post("/jira")
     async def jira(
         body: JiraQuery,
         authority: _AuthorizedRead = Depends(partial(require_turn, "jira")),
     ):
-        authority.require_resource("jira", body.project)
-        return await read(
-            authority, "jira", access.query_jira(authority.session, body)
-        )
+        return await read(authority, "jira", body)
 
     @router.post("/oa")
     async def oa(
         body: WorkOrderQuery,
         authority: _AuthorizedRead = Depends(partial(require_turn, "oa")),
     ):
-        authority.require_resource("oa", body.order_id)
-        return await read(
-            authority,
-            "oa",
-            access.tool(
-                authority.session,
-                "oa",
-                "get_oa_work_order",
-                {"asset_id": body.order_id},
-            ),
-        )
+        return await read(authority, "oa", body)
 
     @router.post("/gitlab/project")
     async def gitlab_project(
         body: GitLabProjectQuery,
         authority: _AuthorizedRead = Depends(partial(require_turn, "gitlab")),
     ):
-        authority.require_resource("gitlab", body.project)
-
-        async def project():
-            return (
-                await access.gitlab_project(authority.session, body.project)
-            ).model_dump(mode="json")
-
-        return await read(authority, "gitlab", project())
+        return await read(authority, "gitlab/project", body)
 
     @router.post("/gitlab/merge-requests")
     async def gitlab_merge_requests(
         body: GitLabMergeRequestQuery,
         authority: _AuthorizedRead = Depends(partial(require_turn, "gitlab")),
     ):
-        authority.require_resource("gitlab", body.project)
-
-        async def page():
-            return (
-                await access.gitlab_merge_requests(authority.session, body)
-            ).model_dump(mode="json")
-
-        return await read(authority, "gitlab", page())
+        return await read(authority, "gitlab/merge-requests", body)
 
     @router.post("/gitlab/merge-request")
     async def gitlab_merge_detail(
         body: GitLabMergeDetailQuery,
         authority: _AuthorizedRead = Depends(partial(require_turn, "gitlab")),
     ):
-        authority.require_resource("gitlab", body.project)
-
-        async def detail():
-            result = await access.gitlab_merge_detail(
-                authority.session, body.project, body.iid
-            )
-            return result.model_dump(mode="json")
-
-        return await read(authority, "gitlab", detail())
+        return await read(authority, "gitlab/merge-request", body)
 
     @router.post("/gitlab/pipelines")
     async def gitlab_pipelines(
         body: GitLabPipelineQuery,
         authority: _AuthorizedRead = Depends(partial(require_turn, "gitlab")),
     ):
-        authority.require_resource("gitlab", body.project)
-
-        async def page():
-            return (
-                await access.gitlab_pipelines(authority.session, body)
-            ).model_dump(mode="json")
-
-        return await read(authority, "gitlab", page())
+        return await read(authority, "gitlab/pipelines", body)
 
     return router

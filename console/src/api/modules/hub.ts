@@ -66,6 +66,17 @@ export interface HubProjectNote {
   revision: number;
 }
 
+export interface HubProjectHistoryItem {
+  id: string;
+  created_at: string;
+  expires_at: string;
+}
+
+export interface HubProjectHistoryAnswer {
+  question: string;
+  answer: string;
+}
+
 export interface HubProjectBinding {
   projectId: string;
   sessionId: string;
@@ -836,6 +847,11 @@ function projectSessionPath({ projectId, sessionId }: HubProjectBinding) {
   return `${projectSessionsPath(projectId)}/${encodeURIComponent(sessionId)}`;
 }
 
+function projectHistoryPath(binding: HubProjectBinding, id?: string) {
+  const base = `${projectSessionPath(binding)}/history`;
+  return id ? `${base}/${encodeURIComponent(id)}` : base;
+}
+
 export const hubApi = {
   getHealth: () => request<HubHealth>("/hub/healthz"),
   enterpriseSettings: () =>
@@ -853,6 +869,8 @@ export const hubApi = {
       chat_tools_enabled?: boolean;
       chat_model_managed?: boolean;
       project_workspaces_enabled?: boolean;
+      project_history_enabled?: boolean;
+      project_history_retention_days?: number;
       client_id: string;
       issuer: string;
     }>("/hub/enterprise"),
@@ -876,6 +894,12 @@ export const hubApi = {
     request<void>(projectSessionPath(binding), { method: "DELETE" }),
   enterpriseProjectReceipts: (binding: HubProjectBinding) =>
     request<{ items: HubProjectReceipt[] }>(`${projectSessionPath(binding)}/receipts`),
+  enterpriseProjectHistory: (binding: HubProjectBinding, signal: AbortSignal) =>
+    request<{ items: HubProjectHistoryItem[] }>(projectHistoryPath(binding), { signal }),
+  enterpriseProjectHistoryAnswer: (binding: HubProjectBinding, id: string, signal: AbortSignal) =>
+    request<HubProjectHistoryAnswer>(projectHistoryPath(binding, id), { signal }),
+  deleteEnterpriseProjectHistoryAnswer: (binding: HubProjectBinding, id: string) =>
+    request<void>(projectHistoryPath(binding, id), { method: "DELETE" }),
   enterpriseProjectNote: (binding: HubProjectBinding) =>
     request<HubProjectNote>(`${projectSessionPath(binding)}/note`),
   saveEnterpriseProjectNote: (binding: HubProjectBinding, note: HubProjectNote) =>
@@ -1044,10 +1068,15 @@ export const hubApi = {
     signal: AbortSignal,
     onQueryId: (id: string) => void,
     binding?: HubProjectBinding,
+    archive?: true,
   ) =>
     request<{ answer: string }>(
       binding
-        ? `/console/enterprise-query?${new URLSearchParams({ project_id: binding.projectId, project_session_id: binding.sessionId })}`
+        ? `/console/enterprise-query?${new URLSearchParams({
+            project_id: binding.projectId,
+            project_session_id: binding.sessionId,
+            ...(archive ? { archive: "true" } : {}),
+          })}`
         : "/console/enterprise-query",
       {
         method: "POST",
