@@ -1,4 +1,5 @@
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -99,12 +100,14 @@ vi.mock("../../api/modules/hub", async () => {
   };
 });
 
-function renderHubPage() {
-  return render(
-    <App>
-      <HubPage />
-    </App>,
-  );
+async function renderHubPage() {
+  await act(async () => {
+    render(
+      <App>
+        <HubPage />
+      </App>,
+    );
+  });
 }
 
 describe("HubPage", () => {
@@ -126,7 +129,7 @@ describe("HubPage", () => {
   it("still creates a local user in a local Hub", async () => {
     const operator = userEvent.setup();
     vi.mocked(hubApi.createUser).mockResolvedValue(hubUser());
-    renderHubPage();
+    await renderHubPage();
     await operator.click(await screen.findByText("hub.navigation.users"));
     await operator.click(
       await screen.findByRole("button", {
@@ -167,7 +170,7 @@ describe("HubPage", () => {
         }),
       ]),
     );
-    renderHubPage();
+    await renderHubPage();
     await operator.click(
       await screen.findByRole("button", {
         name: "hub.governance.users.members",
@@ -216,7 +219,7 @@ describe("HubPage", () => {
       const revoke = vi.spyOn(authApi, "revokeSessions").mockResolvedValue();
       try {
         localStorage.setItem("qwenpaw_auth_token", "fixture");
-        renderHubPage();
+        await renderHubPage();
         await screen.findByText("hub.overview.title");
         fireEvent.click(
           screen.getByRole("button", { name: "login.revokeSessions" }),
@@ -248,7 +251,7 @@ describe("HubPage", () => {
           value: { pathname, assign },
         });
         localStorage.setItem("qwenpaw_auth_token", "hub-token");
-        renderHubPage();
+        await renderHubPage();
         await screen.findByText("hub.overview.title");
 
         fireEvent.click(screen.getByRole("button", { name: "login.logout" }));
@@ -260,7 +263,7 @@ describe("HubPage", () => {
   });
 
   it("loads the real operations overview for administrators", async () => {
-    renderHubPage();
+    await renderHubPage();
 
     expect(await screen.findByText("hub.overview.title")).toBeInTheDocument();
     expect(hubApi.getOverview).toHaveBeenCalledOnce();
@@ -275,7 +278,7 @@ describe("HubPage", () => {
     ["hub.overview.totalUsers", "users"],
   ])("opens %s with the keyboard", async (label, destination) => {
     const user = userEvent.setup();
-    renderHubPage();
+    await renderHubPage();
     const card = await screen.findByRole("button", {
       name: new RegExp(label),
     });
@@ -306,7 +309,7 @@ describe("HubPage", () => {
         ],
       }),
     );
-    renderHubPage();
+    await renderHubPage();
     fireEvent.click(await screen.findByRole("button", { name: /member-42/ }));
     await waitFor(() =>
       expect(hubApi.listAuditEvents).toHaveBeenLastCalledWith(
@@ -339,7 +342,7 @@ describe("HubPage", () => {
         },
       }),
     );
-    renderHubPage();
+    await renderHubPage();
     expect(
       await screen.findByRole("button", { name: /hub.overview.availability / }),
     ).toHaveTextContent("—");
@@ -357,7 +360,7 @@ describe("HubPage", () => {
         },
       }),
     );
-    renderHubPage();
+    await renderHubPage();
     fireEvent.click(
       await screen.findByRole("button", {
         name: /^hub.overview.failedCount:/,
@@ -371,7 +374,7 @@ describe("HubPage", () => {
   });
 
   it("opens running runtimes from the real state distribution", async () => {
-    renderHubPage();
+    await renderHubPage();
     fireEvent.click(
       await screen.findByRole("button", {
         name: /^hub.runtimeStates.running/,
@@ -386,7 +389,7 @@ describe("HubPage", () => {
 
   it("keeps account controls and navigation accessible on mobile", async () => {
     vi.mocked(Grid.useBreakpoint).mockReturnValue({ md: false });
-    renderHubPage();
+    await renderHubPage();
     await screen.findByText("hub.overview.title");
     expect(
       screen.getByRole("button", { name: "common.refresh" }),
@@ -426,7 +429,7 @@ describe("HubPage", () => {
   });
 
   it("shows refresh failures and lets administrators retry", async () => {
-    renderHubPage();
+    await renderHubPage();
     await screen.findByText("hub.overview.title");
     vi.mocked(hubApi.getOverview).mockRejectedValueOnce(
       new Error("Refresh unavailable"),
@@ -459,7 +462,7 @@ describe("HubPage", () => {
       }),
     );
 
-    renderHubPage();
+    await renderHubPage();
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("hub.runtimes.unavailableTitle");
@@ -485,7 +488,7 @@ describe("HubPage", () => {
       }),
     );
 
-    renderHubPage();
+    await renderHubPage();
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("hub.runtimes.unavailableUserDescription");
@@ -494,7 +497,7 @@ describe("HubPage", () => {
   });
 
   it("queries the server when runtime search changes", async () => {
-    renderHubPage();
+    await renderHubPage();
     fireEvent.click(await screen.findByText("hub.navigation.runtimes"));
     const search = await screen.findByPlaceholderText(
       "hub.table.searchRuntimes",
@@ -529,7 +532,7 @@ describe("HubPage", () => {
       ]),
     );
 
-    renderHubPage();
+    await renderHubPage();
     fireEvent.click(await screen.findByText("hub.navigation.runtimes"));
 
     expect(await screen.findByText("ray")).toBeInTheDocument();
@@ -552,7 +555,7 @@ describe("HubPage", () => {
       ]),
     );
 
-    renderHubPage();
+    await renderHubPage();
     fireEvent.click(await screen.findByText("hub.navigation.runtimes"));
 
     expect(
@@ -575,7 +578,7 @@ describe("HubPage", () => {
       ]),
     );
 
-    renderHubPage();
+    await renderHubPage();
     fireEvent.click(await screen.findByText("hub.navigation.runtimes"));
 
     expect(
@@ -597,7 +600,7 @@ describe("HubPage", () => {
       ]),
     );
 
-    renderHubPage();
+    await renderHubPage();
     fireEvent.click(await screen.findByText("hub.navigation.runtimes"));
     const runtimeId = await screen.findByText("personal-stopped");
     const row = runtimeId.closest("tr");
@@ -609,7 +612,7 @@ describe("HubPage", () => {
   it("locks the current administrator role and account status", async () => {
     vi.mocked(hubApi.listUsers).mockResolvedValue(page([hubUser()]));
 
-    renderHubPage();
+    await renderHubPage();
     fireEvent.click(await screen.findByText("hub.navigation.users"));
     fireEvent.click(
       await screen.findByRole("button", { name: /owner.*hub.roles.admin/ }),
@@ -631,7 +634,7 @@ describe("HubPage", () => {
         available_provisioners: ["local"],
       }),
     );
-    renderHubPage();
+    await renderHubPage();
 
     fireEvent.click(await screen.findByText("hub.navigation.settings"));
     expect(
@@ -664,7 +667,7 @@ describe("HubPage", () => {
   });
 
   it("shows Docker policy only when the Docker backend is selected", async () => {
-    renderHubPage();
+    await renderHubPage();
 
     fireEvent.click(await screen.findByText("hub.navigation.settings"));
     fireEvent.click(await screen.findByText("hub.settings.tabs.runtime"));
@@ -682,7 +685,7 @@ describe("HubPage", () => {
 
   it("shows the settings shell before the base request completes", async () => {
     vi.mocked(hubApi.getSettings).mockReturnValue(new Promise(() => {}));
-    renderHubPage();
+    await renderHubPage();
 
     fireEvent.click(await screen.findByText("hub.navigation.settings"));
 
@@ -718,7 +721,7 @@ describe("HubPage", () => {
       }),
     );
 
-    renderHubPage();
+    await renderHubPage();
     fireEvent.click(await screen.findByText("hub.navigation.settings"));
     fireEvent.click(await screen.findByText("hub.settings.tabs.runtime"));
     fireEvent.click(screen.getByText("hub.settings.runtime.dockerBackend"));
