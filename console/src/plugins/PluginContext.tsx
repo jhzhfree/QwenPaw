@@ -38,6 +38,7 @@ function derivePluginRoutes(): PluginRouteDeclaration[] {
 
 export interface PluginContextValue {
   /** Map of tool-name → React component. Pass to `@agentscope-ai/chat`. */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   toolRenderConfig: Record<string, React.FC<any>>;
   /** Page routes registered by plugins. Inject into the router + sidebar. */
   pluginRoutes: PluginRouteDeclaration[];
@@ -65,6 +66,7 @@ const PluginContext = createContext<PluginContextValue>({
  */
 export function PluginProvider({ children }: { children: React.ReactNode }) {
   const [toolRenderConfig, setToolRenderConfig] = useState<
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     Record<string, React.FC<any>>
   >(pluginSystem.getToolRenderConfig());
   const [pluginRoutes, setPluginRoutes] = useState<PluginRouteDeclaration[]>(

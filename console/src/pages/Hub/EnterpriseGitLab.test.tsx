@@ -8,17 +8,19 @@ vi.mock("react-i18next", () => ({
 }));
 vi.mock(import("../../api/modules/hub"), async (importOriginal) => {
   const actual = await importOriginal();
-  return { ...actual,
-    hubApi: { ...actual.hubApi,
-    enterpriseGitLabGrants: vi.fn(),
-    enterpriseGitLabProject: vi.fn(),
-    enterpriseGitLabMergeRequests: vi.fn(),
-    enterpriseGitLabPipelines: vi.fn(),
-    enterpriseGitLabMergeDetail: vi.fn(),
-    enterpriseGitLabFavorites: vi.fn(),
-    enterpriseGitLabSaveFavorite: vi.fn(),
-    enterpriseGitLabOpenFavorite: vi.fn(),
-    enterpriseGitLabDeleteFavorite: vi.fn(),
+  return {
+    ...actual,
+    hubApi: {
+      ...actual.hubApi,
+      enterpriseGitLabGrants: vi.fn(),
+      enterpriseGitLabProject: vi.fn(),
+      enterpriseGitLabMergeRequests: vi.fn(),
+      enterpriseGitLabPipelines: vi.fn(),
+      enterpriseGitLabMergeDetail: vi.fn(),
+      enterpriseGitLabFavorites: vi.fn(),
+      enterpriseGitLabSaveFavorite: vi.fn(),
+      enterpriseGitLabOpenFavorite: vi.fn(),
+      enterpriseGitLabDeleteFavorite: vi.fn(),
     },
   };
 });

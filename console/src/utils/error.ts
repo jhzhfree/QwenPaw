@@ -1,3 +1,4 @@
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function parseErrorDetail(error: unknown): Record<string, any> | null {
   if (!(error instanceof Error)) return null;
   const msg = error.message;

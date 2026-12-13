@@ -96,6 +96,7 @@ export interface PluginRegistration {
    *  External (non-builtin) renderers for the same tool name take priority. */
   isBuiltin: boolean;
   routes: PluginRouteDeclaration[];
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   toolRenderers: Record<string, React.FC<any>>;
 }
 
@@ -117,6 +118,7 @@ class PluginSystem {
 
   addToolRenderers(
     pluginId: string,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     renderers: Record<string, React.FC<any>>,
     options?: { isBuiltin?: boolean },
   ): void {
@@ -135,8 +137,11 @@ class PluginSystem {
   /** Merged map of all tool renderers across all plugins.
    *  Builtin renderers are applied first, then external plugin renderers
    *  overlay on top — so external plugins take priority over builtins. */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   getToolRenderConfig(): Record<string, React.FC<any>> {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const builtinRenderers: Record<string, React.FC<any>> = {};
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const externalRenderers: Record<string, React.FC<any>> = {};
     for (const rec of this.records.values()) {
       const target = rec.isBuiltin ? builtinRenderers : externalRenderers;
@@ -200,6 +205,7 @@ export interface WindowNamespace {
   /** Register tool-call renderers for a plugin. */
   registerToolRender?: (
     pluginId: string,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     renderers: Record<string, React.FC<any>>,
   ) => void;
   /** Console-wide plugin Menu API. Attached by installHostExternals(). */
@@ -257,6 +263,7 @@ function ensurePluginsGroup(): void {
 
 export function installHostExternals(): void {
   if (!window.QwenPaw) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (window as any).QwenPaw = {} as WindowNamespace;
   }
 

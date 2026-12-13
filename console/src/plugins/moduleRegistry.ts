@@ -123,6 +123,7 @@ export const moduleRegistry = new ModuleRegistryImpl();
 // Set during initialization
 if (typeof window !== "undefined") {
   if (!window.QwenPaw) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (window as any).QwenPaw = {};
   }
 

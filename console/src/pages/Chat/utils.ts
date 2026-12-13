@@ -86,15 +86,21 @@ export function extractTranscriptTurnId(
 }
 
 /** Extract plain text from user message content. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function extractUserMessageText(m: any): string {
   if (typeof m.content === "string") return m.content;
   if (!Array.isArray(m.content)) return "";
-  return m.content
-    .filter((p: any) => p.type === "text")
-    .map((p: any) => p.text || "")
-    .join("\n");
+  return (
+    m.content
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      .filter((p: any) => p.type === "text")
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      .map((p: any) => p.text || "")
+      .join("\n")
+  );
 }
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function extractTextFromMessage(msg: any): string {
   const innerMessage = msg?.cards?.[0]?.data?.input?.[0];
   if (!innerMessage) return "";
@@ -193,6 +199,7 @@ export function toStoredName(v: string): string {
 }
 
 /** Convert content part URLs to stored name format. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function normalizeContentUrls(part: any): any {
   const p = { ...part };
   if (p.type === "image" && typeof p.image_url === "string")

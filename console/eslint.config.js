@@ -26,6 +26,26 @@ export default tseslint.config(
     },
   },
   {
+    // Test files intentionally use loose mock shapes and underscore-prefixed
+    // placeholder parameters. Keep the strict production rules elsewhere.
+    files: [
+      "**/*.test.ts",
+      "**/*.test.tsx",
+      "**/*.spec.ts",
+      "**/*.spec.tsx",
+      "src/test/**/*.ts",
+      "src/test/**/*.tsx",
+    ],
+    rules: {
+      "@typescript-eslint/no-explicit-any": "off",
+      "@typescript-eslint/no-non-null-asserted-optional-chain": "off",
+      "@typescript-eslint/no-unused-vars": [
+        "error",
+        { argsIgnorePattern: "^_", varsIgnorePattern: "^_" },
+      ],
+    },
+  },
+  {
     files: ["src/**/*.{ts,tsx}"],
     ignores: [
       "src/utils/openExternalLink.ts",
