@@ -601,7 +601,9 @@ describe("HubPage", () => {
     );
 
     await renderHubPage();
-    fireEvent.click(await screen.findByText("hub.navigation.runtimes"));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "hub.navigation.runtimes" }),
+    );
     const runtimeId = await screen.findByText("personal-stopped");
     const row = runtimeId.closest("tr");
 
