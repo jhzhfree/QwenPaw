@@ -533,17 +533,20 @@ class DeliveryStore:
         ):
             return False
         grant = db.execute(
-            "SELECT r.grant_id, u.token_version FROM hub_delivery_roles AS r "
+            "SELECT r.grant_id, u.token_version, p.policy_epoch FROM hub_delivery_roles AS r "
             "JOIN hub_users AS u ON u.user_id = r.owner_user_id "
+            "JOIN hub_enterprise_projects AS p ON p.project_id = r.project_id "
             "WHERE r.project_id = ? AND r.owner_user_id = ? AND r.role = 'leader' "
             "AND u.disabled = 0 AND u.deleted_at IS NULL",
             (item["project_id"], reviewer),
         ).fetchone()
+        evidence = _result(approval)
         return bool(
             grant is not None
             and f"{grant['grant_id']}:{grant['token_version']}"
             == approval["completed_grant"]
-            and _result(approval).get("release") == self._release_evidence(item, stages)
+            and evidence.get("project_policy") == grant["policy_epoch"]
+            and evidence.get("release") == self._release_evidence(item, stages)
         )
 
     def _approver(
@@ -789,6 +792,9 @@ class DeliveryStore:
             value = {
                 "summary": result.summary,
                 "release": self._release_evidence(item, stages),
+                "project_policy": self.projects._visible(
+                    db, actor.user_id, item["project_id"]
+                )["policy_epoch"],
             }
         if key == "production" and result.sha256 != _result(stages["package"]).get(
             "sha256"

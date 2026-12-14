@@ -432,6 +432,22 @@ def test_release_work_has_current_evidence_and_independent_review(
         assignee_id=people["substitute"].user_id,
     )
     work = _finish(client, base, work, "release_approval", h["substitute"])
+    client.put(
+        f"{ADMIN}/{project['id']}",
+        headers=admin,
+        json={**policy, "revision": 1, "resources": {"jira": ["SUPPLY"]}},
+    ).raise_for_status()
+    _change(client, base, work, "production", "start", h["engineer"], expect=409)
+    work = _change(
+        client,
+        base,
+        work,
+        "release_approval",
+        "reopen_approval",
+        h["substitute"],
+        result={"summary": "Recheck release under the updated project policy"},
+    )
+    work = _finish(client, base, work, "release_approval", h["substitute"])
     work = _finish(
         client,
         base,
