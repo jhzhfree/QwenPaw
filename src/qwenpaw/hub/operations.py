@@ -147,7 +147,11 @@ class HubOperationsStore:
             "disk_path": str(data_path),
         }
 
-    def recent_enterprise_queries(self, actor_user_id: str, source: str | None = None) -> list[dict]:
+    def recent_enterprise_queries(
+        self,
+        actor_user_id: str,
+        source: str | None = None,
+    ) -> list[dict]:
         """Return the latest authenticated query receipts for one owner."""
         with self._connect() as connection:
             rows = connection.execute(
@@ -178,19 +182,31 @@ class HubOperationsStore:
             return None
         return self._enterprise_receipt(*result)
 
-    def enterprise_receipt_batch(self, actor_user_id: str, query_ids: list[str]) -> list[dict] | None:
+    def enterprise_receipt_batch(
+        self,
+        actor_user_id: str,
+        query_ids: list[str],
+    ) -> list[dict] | None:
         """Read only complete, fully owned batches from one SQLite snapshot."""
         with self._connect() as connection:
             connection.execute("BEGIN")
             batch = []
             for query_id in dict.fromkeys(query_ids):
-                result = self._enterprise_query_rows_on(connection, query_id, actor_user_id)
+                result = self._enterprise_query_rows_on(
+                    connection,
+                    query_id,
+                    actor_user_id,
+                )
                 if result is None:
                     return None
                 batch.append(self._enterprise_receipt(*result))
         return batch
 
-    def _enterprise_receipt(self, summary: sqlite3.Row, rows: list[sqlite3.Row]) -> dict:
+    def _enterprise_receipt(
+        self,
+        summary: sqlite3.Row,
+        rows: list[sqlite3.Row],
+    ) -> dict:
         reads = [
             {"service": detail["service"], "status": detail["status"]}
             for _, detail in self._enterprise_read_details(rows)
@@ -198,14 +214,25 @@ class HubOperationsStore:
         return {**self._enterprise_query_summary(summary), "reads": reads}
 
     def enterprise_query_history(
-        self, actor_user_id: str, *, before: str | None, limit: int,
-        source: str | None, since: str | None, until: str | None, outcome: str | None,
-        service: str | None = None, read_errors: bool = False,
+        self,
+        actor_user_id: str,
+        *,
+        before: str | None,
+        limit: int,
+        source: str | None,
+        since: str | None,
+        until: str | None,
+        outcome: str | None,
+        service: str | None = None,
+        read_errors: bool = False,
     ) -> dict | None:
         """Page owned receipts in a stable order inside the requested filters."""
         filters = [
-            "q.actor_user_id = ?", "q.resource_type = 'enterprise_query'", "q.action = 'enterprise.query'",
-            "length(q.resource_id) = 32", "q.resource_id NOT GLOB '*[^0-9a-f]*'",
+            "q.actor_user_id = ?",
+            "q.resource_type = 'enterprise_query'",
+            "q.action = 'enterprise.query'",
+            "length(q.resource_id) = 32",
+            "q.resource_id NOT GLOB '*[^0-9a-f]*'",
         ]
         params = [actor_user_id]
         if source == "assistant":
@@ -229,10 +256,14 @@ class HubOperationsStore:
         if service is not None or read_errors:
             read_filter = _READ_MATCH
             if service is not None:
-                read_filter += " AND json_extract(r.detail_json, '$.service') = ?"
+                read_filter += (
+                    " AND json_extract(r.detail_json, '$.service') = ?"
+                )
                 params.append(service)
             read_filter += f" AND {_READ_FAILURE}" if read_errors else ""
-            filters.append(f"EXISTS (SELECT 1 FROM hub_audit_events AS r WHERE {read_filter})")
+            filters.append(
+                f"EXISTS (SELECT 1 FROM hub_audit_events AS r WHERE {read_filter})",
+            )
         scope = " AND ".join(filters)
         with self._connect() as db:
             if before is not None:
@@ -255,20 +286,37 @@ class HubOperationsStore:
                 (*params, limit + 1),
             ).fetchall()
         items = [
-            {**self._enterprise_query_summary(row), "failed_reads": row["failed_reads"]}
+            {
+                **self._enterprise_query_summary(row),
+                "failed_reads": row["failed_reads"],
+            }
             for row in rows[:limit]
         ]
-        return {"items": items, "next_before": items[-1]["query_id"] if len(rows) > limit else None}
+        return {
+            "items": items,
+            "next_before": items[-1]["query_id"]
+            if len(rows) > limit
+            else None,
+        }
 
     def enterprise_traffic(self, days: int, observed: datetime) -> dict:
         """Summarize UTC audit activity without exposing actors or identifiers."""
         first = observed.date() - timedelta(days=days - 1)
         daily = {
-            (first + timedelta(days=offset)).isoformat(): {"total": 0, "failed": 0}
+            (first + timedelta(days=offset)).isoformat(): {
+                "total": 0,
+                "failed": 0,
+            }
             for offset in range(days)
         }
-        sources = {name: {"total": 0, "failed": 0} for name in ("assistant", *CONSOLE_QUERY_SOURCES, "other")}
-        services = {name: {"total": 0, "failed": 0} for name in ("knowledge", "jira", "oa", "gitlab")}
+        sources = {
+            name: {"total": 0, "failed": 0}
+            for name in ("assistant", *CONSOLE_QUERY_SOURCES, "other")
+        }
+        services = {
+            name: {"total": 0, "failed": 0}
+            for name in ("knowledge", "jira", "oa", "gitlab")
+        }
         with self._connect() as db:
             rows = db.execute(
                 f"""
@@ -290,7 +338,10 @@ class HubOperationsStore:
             label = row["label"]
             if row["action"] == "enterprise.query":
                 source = "assistant" if label is None else label
-                groups = (daily[row["day"]], sources.get(source, sources["other"]))
+                groups = (
+                    daily[row["day"]],
+                    sources.get(source, sources["other"]),
+                )
             elif label in services:
                 groups = (services[label],)
             else:
@@ -302,7 +353,10 @@ class HubOperationsStore:
             "since": first.isoformat(),
             "until": observed.date().isoformat(),
             "observed_at": observed.isoformat(),
-            "queries": {key: sum(item[key] for item in daily.values()) for key in ("total", "failed")},
+            "queries": {
+                key: sum(item[key] for item in daily.values())
+                for key in ("total", "failed")
+            },
             "sources": sources,
             "services": services,
             "days": [{"date": day, **counts} for day, counts in daily.items()],
@@ -342,11 +396,17 @@ class HubOperationsStore:
         actor_user_id: str | None = None,
     ) -> tuple[sqlite3.Row, list[sqlite3.Row]] | None:
         with self._connect() as connection:
-            return self._enterprise_query_rows_on(connection, query_id, actor_user_id)
+            return self._enterprise_query_rows_on(
+                connection,
+                query_id,
+                actor_user_id,
+            )
 
     @staticmethod
     def _enterprise_query_rows_on(
-        connection: sqlite3.Connection, query_id: str, actor_user_id: str | None,
+        connection: sqlite3.Connection,
+        query_id: str,
+        actor_user_id: str | None,
     ) -> tuple[sqlite3.Row, list[sqlite3.Row]] | None:
         owner_filter = (
             "AND actor_user_id = ?" if actor_user_id is not None else ""
@@ -409,7 +469,11 @@ class HubOperationsStore:
                 if type(status) is int and 100 <= status <= 599
                 else None
             ),
-            **({"source": detail["source"]} if detail.get("source") in CONSOLE_QUERY_SOURCES else {}),
+            **(
+                {"source": detail["source"]}
+                if detail.get("source") in CONSOLE_QUERY_SOURCES
+                else {}
+            ),
         }
 
     @staticmethod

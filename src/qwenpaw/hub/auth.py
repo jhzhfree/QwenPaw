@@ -122,11 +122,14 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
         self.database_path = database_path
         self.credential_vault = credential_vault
         self._registration_lock = threading.Lock()
-        self._directory_check_locks = tuple(threading.Lock() for _ in range(32))
-        self._directory_cache_lock = threading.Lock()
-        self._directory_cache: OrderedDict[tuple[str, int], _DirectoryCheck] = (
-            OrderedDict()
+        self._directory_check_locks = tuple(
+            threading.Lock() for _ in range(32)
         )
+        self._directory_cache_lock = threading.Lock()
+        self._directory_cache: OrderedDict[
+            tuple[str, int],
+            _DirectoryCheck,
+        ] = OrderedDict()
         initialize_hub_database(database_path)
         with self._connect() as connection:
             connection.execute(
@@ -394,10 +397,13 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
             if directory.session_checks_enabled():
                 try:
                     user = self._verify_directory_login(
-                        identity.object_guid, expected_upn=identity.upn,
+                        identity.object_guid,
+                        expected_upn=identity.upn,
                     )
                 except PermissionError as error:
-                    raise PermissionError("Invalid username or password.") from error
+                    raise PermissionError(
+                        "Invalid username or password.",
+                    ) from error
             else:
                 user = self._record_directory_login(identity)
             return user, self.create_token(user)
@@ -429,22 +435,35 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
         return user, self.create_token(user)
 
     def authenticate_directory_guid(
-        self, object_guid: uuid.UUID,
+        self,
+        object_guid: uuid.UUID,
     ) -> tuple[HubUser, str]:
         """Create a session after an external provider verified the AD GUID."""
-        if not self.directory_managed or not ActiveDirectory.session_checks_enabled():
-            raise DirectoryUnavailable("Online directory verification is required.")
+        if (
+            not self.directory_managed
+            or not ActiveDirectory.session_checks_enabled()
+        ):
+            raise DirectoryUnavailable(
+                "Online directory verification is required.",
+            )
         user = self._verify_directory_login(object_guid)
         return user, self.create_token(user)
 
     def _verify_directory_login(
-        self, object_guid: uuid.UUID, *, expected_upn: str | None = None,
+        self,
+        object_guid: uuid.UUID,
+        *,
+        expected_upn: str | None = None,
     ) -> HubUser:
         with self._directory_lock(object_guid):
             identity = ActiveDirectory().lookup_identity(object_guid)
             if (
-                identity is None or identity.object_guid != object_guid
-                or (expected_upn is not None and identity.upn.casefold() != expected_upn.casefold())
+                identity is None
+                or identity.object_guid != object_guid
+                or (
+                    expected_upn is not None
+                    and identity.upn.casefold() != expected_upn.casefold()
+                )
             ):
                 raise PermissionError("Directory account is unavailable.")
             user = self._record_directory_login(identity)
@@ -492,7 +511,11 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
                 )
                 if row is None:
                     prepared = _PreparedUser(
-                        user_id, identity.upn, "", "", login_time,
+                        user_id,
+                        identity.upn,
+                        "",
+                        "",
+                        login_time,
                     )
                     self._insert_user(connection, prepared, role)
                     connection.execute(
@@ -502,8 +525,8 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
                     )
                     authorization_changed = False
                 else:
-                    authorization_changed = (
-                        row["role"] != role or bool(row["disabled"])
+                    authorization_changed = row["role"] != role or bool(
+                        row["disabled"],
                     )
                 refreshed = connection.execute(
                     "UPDATE hub_users SET username = ?, role = ?, "
@@ -512,8 +535,12 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
                     "updated_at = ?, revision = revision + 1 "
                     "WHERE user_id = ? RETURNING *",
                     (
-                        identity.upn, role, int(authorization_changed),
-                        login_time, login_time, user_id,
+                        identity.upn,
+                        role,
+                        int(authorization_changed),
+                        login_time,
+                        login_time,
+                        user_id,
                     ),
                 ).fetchone()
                 return self._user_from_row(refreshed)
@@ -531,8 +558,10 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
             "sub": user.user_id,
             "ver": user.token_version,
             "iat": now,
-            "exp": now + (
-                _AD_TOKEN_TTL_SECONDS if user.auth_source == "ad"
+            "exp": now
+            + (
+                _AD_TOKEN_TTL_SECONDS
+                if user.auth_source == "ad"
                 else _TOKEN_TTL_SECONDS
             ),
             "auth_source": user.auth_source,
@@ -587,15 +616,23 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
             return cached.checked_until
 
     def _remember_directory_check(
-        self, user: HubUser, *, available: bool,
+        self,
+        user: HubUser,
+        *,
+        available: bool,
     ) -> float:
         interval = (
-            _AD_SESSION_RECHECK_SECONDS if available else _AD_SESSION_RETRY_SECONDS
+            _AD_SESSION_RECHECK_SECONDS
+            if available
+            else _AD_SESSION_RETRY_SECONDS
         )
         checked_until = time.monotonic() + interval
         key = (user.user_id, user.token_version)
         with self._directory_cache_lock:
-            self._directory_cache[key] = _DirectoryCheck(checked_until, available)
+            self._directory_cache[key] = _DirectoryCheck(
+                checked_until,
+                available,
+            )
             self._directory_cache.move_to_end(key)
             if len(self._directory_cache) > _AD_SESSION_CACHE_SIZE:
                 self._directory_cache.popitem(last=False)
@@ -620,7 +657,8 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
                 return checked_until
             current = self.get_user(user.user_id)
             if (
-                current is None or current.disabled
+                current is None
+                or current.disabled
                 or current.token_version != user.token_version
             ):
                 return None
@@ -634,19 +672,25 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
                 return None
             current = self.get_user(user.user_id)
             if (
-                current is None or current.disabled
+                current is None
+                or current.disabled
                 or current.token_version != user.token_version
             ):
                 return None
             return self._remember_directory_check(user, available=True)
 
     def _revoke_directory_session(
-        self, user: HubUser, identity: DirectoryIdentity | None,
+        self,
+        user: HubUser,
+        identity: DirectoryIdentity | None,
     ) -> None:
         """Persist a confirmed directory change against the observed version."""
         role = (
-            user.role if identity is None
-            else "admin" if identity.is_admin else "user"
+            user.role
+            if identity is None
+            else "admin"
+            if identity.is_admin
+            else "user"
         )
         try:
             with self._connect() as connection:
@@ -656,15 +700,22 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
                     "updated_at = ? WHERE user_id = ? AND token_version = ? "
                     "AND password_hash = '' AND deleted_at IS NULL",
                     (
-                        int(identity is None), role, utc_now(),
-                        user.user_id, user.token_version,
+                        int(identity is None),
+                        role,
+                        utc_now(),
+                        user.user_id,
+                        user.token_version,
                     ),
                 )
         except sqlite3.OperationalError as exc:
             self._raise_database_busy(exc)
 
     def _load_session(
-        self, user_id: str, version: int, source: object, expires_at: int,
+        self,
+        user_id: str,
+        version: int,
+        source: object,
+        expires_at: int,
     ) -> HubSession | None:
         if expires_at <= time.time():
             return None
@@ -673,12 +724,17 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
             return None
         user = self.get_user(user_id)
         if (
-            user is None or user.disabled or user.token_version != version
+            user is None
+            or user.disabled
+            or user.token_version != version
             or user.auth_source != expected_source
         ):
             return None
         checked_until = None
-        if user.auth_source == "ad" and ActiveDirectory.session_checks_enabled():
+        if (
+            user.auth_source == "ad"
+            and ActiveDirectory.session_checks_enabled()
+        ):
             checked_until = self._check_directory_session(user)
             if checked_until is None:
                 return None
@@ -686,23 +742,32 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
             return None
         return HubSession(user, expires_at, checked_until)
 
-    def session_from_payload(self, payload: dict[str, object]) -> HubSession | None:
+    def session_from_payload(
+        self,
+        payload: dict[str, object],
+    ) -> HubSession | None:
         """Validate the subject of an already verified signed payload."""
         try:
             user_id = str(payload["sub"])
             version = int(str(payload["ver"]))
-            expires_at = int(payload["exp"])
+            expires_at = int(str(payload["exp"]))
         except (KeyError, TypeError, ValueError):
             return None
         return self._load_session(
-            user_id, version, payload.get("auth_source", "local"), expires_at,
+            user_id,
+            version,
+            payload.get("auth_source", "local"),
+            expires_at,
         )
 
     def refresh_session(self, session: HubSession) -> HubSession | None:
         """Recheck access for an already authenticated runtime connection."""
         user = session.user
         return self._load_session(
-            user.user_id, user.token_version, user.auth_source, session.expires_at,
+            user.user_id,
+            user.token_version,
+            user.auth_source,
+            session.expires_at,
         )
 
     def current_workload_user(self, user_id: str) -> HubUser | None:
@@ -711,7 +776,10 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
         if user is None:
             return None
         session = self._load_session(
-            user.user_id, user.token_version, user.auth_source, int(time.time()) + 60,
+            user.user_id,
+            user.token_version,
+            user.auth_source,
+            int(time.time()) + 60,
         )
         return session.user if session is not None else None
 

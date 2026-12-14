@@ -41,10 +41,12 @@ def test_concurrent_hubs_open_the_same_system_secret(vault, monkeypatch):
     monkeypatch.setattr(peer, "get", synchronized_lookup(peer.get))
     with ThreadPoolExecutor(max_workers=2) as workers:
         first = workers.submit(
-            vault.get_or_create_system_secret, "OA_REQUEST_CIPHER",
+            vault.get_or_create_system_secret,
+            "OA_REQUEST_CIPHER",
         )
         second = workers.submit(
-            peer.get_or_create_system_secret, "OA_REQUEST_CIPHER",
+            peer.get_or_create_system_secret,
+            "OA_REQUEST_CIPHER",
         )
         assert first.result() == second.result()
 

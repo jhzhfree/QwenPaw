@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Read-only connection checks and metadata-only enterprise audit events."""
 
 from __future__ import annotations
@@ -33,7 +34,9 @@ _EXPECTED_TOOLS = {
 class ReceiptBatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    query_ids: list[Annotated[str, StringConstraints(pattern=QUERY_ID_PATTERN)]] = Field(min_length=1, max_length=10)
+    query_ids: list[
+        Annotated[str, StringConstraints(pattern=QUERY_ID_PATTERN)]
+    ] = Field(min_length=1, max_length=10)
 
 
 async def _directory_check() -> dict:
@@ -68,14 +71,27 @@ async def _service_check(
                 }
             if service == "gitlab":
                 projects = await access.gitlab_projects(session)
-                visible = [tool for flag, tool in GITLAB_TOOL_FLAGS.items() if any(row[flag] for row in projects)]
-                ready = PROJECT_TOOL in visible and MERGE_REQUEST_TOOL in visible
-                return {"status": "ready" if ready else "partial" if visible else "not_granted",
-                        "visible_tools": visible, "project_count": len(projects)}
+                visible = [
+                    tool
+                    for flag, tool in GITLAB_TOOL_FLAGS.items()
+                    if any(row[flag] for row in projects)
+                ]
+                ready = (
+                    PROJECT_TOOL in visible and MERGE_REQUEST_TOOL in visible
+                )
+                return {
+                    "status": "ready"
+                    if ready
+                    else "partial"
+                    if visible
+                    else "not_granted",
+                    "visible_tools": visible,
+                    "project_count": len(projects),
+                }
             expected = _EXPECTED_TOOLS[service]
             found = set()
             async with aclosing(
-                access.listed_tools(session, service)
+                access.listed_tools(session, service),
             ) as tools:
                 async for item in tools:
                     name = item.get("name")
@@ -87,7 +103,9 @@ async def _service_check(
                 "status": (
                     "ready"
                     if len(found) == len(expected)
-                    else "partial" if found else "not_granted"
+                    else "partial"
+                    if found
+                    else "not_granted"
                 ),
                 "visible_tools": [name for name in expected if name in found],
             }
@@ -98,7 +116,7 @@ async def _service_check(
             "status": {
                 403: "access_denied",
                 429: "rate_limited",
-            }.get(error.status_code, "unavailable")
+            }.get(error.status_code, "unavailable"),
         }
 
 
@@ -146,7 +164,8 @@ def employee_enterprise_router(
     async def run_check(session: HubSession) -> dict:
         if check_slots.locked():
             raise HTTPException(
-                429, "Enterprise checks are busy. Try again soon."
+                429,
+                "Enterprise checks are busy. Try again soon.",
             )
         async with check_slots:
             return await check_employee_access(access, session)
@@ -156,7 +175,8 @@ def employee_enterprise_router(
         return await run_check(session)
 
     @router.get(
-        "/me/check-snapshots", dependencies=[Depends(private_response)]
+        "/me/check-snapshots",
+        dependencies=[Depends(private_response)],
     )
     def my_check_snapshots(
         session: HubSession = Depends(require_session),
@@ -164,14 +184,17 @@ def employee_enterprise_router(
         return snapshots.recent(session.user.user_id)
 
     @router.post(
-        "/me/check-snapshots", dependencies=[Depends(private_response)]
+        "/me/check-snapshots",
+        dependencies=[Depends(private_response)],
     )
     async def capture_check_snapshot(
         session: HubSession = Depends(require_session),
     ) -> dict:
         report = await run_check(session)
         return await run_in_threadpool(
-            snapshots.capture, session.user.user_id, report
+            snapshots.capture,
+            session.user.user_id,
+            report,
         )
 
     @router.delete(
@@ -209,19 +232,29 @@ def employee_enterprise_router(
         session: HubSession = Depends(require_session),
     ) -> dict:
         if since and until and since > until:
-            raise HTTPException(422, "Query history start date must not follow end date")
+            raise HTTPException(
+                422,
+                "Query history start date must not follow end date",
+            )
         page = await run_in_threadpool(
-            operations.enterprise_query_history, session.user.user_id, before=before, limit=limit,
-            source=source, since=since.isoformat() if since else None,
-            until=until.isoformat() if until else None, outcome=outcome,
-            service=service, read_errors=read_errors,
+            operations.enterprise_query_history,
+            session.user.user_id,
+            before=before,
+            limit=limit,
+            source=source,
+            since=since.isoformat() if since else None,
+            until=until.isoformat() if until else None,
+            outcome=outcome,
+            service=service,
+            read_errors=read_errors,
         )
         if page is None:
             raise HTTPException(404, "Query history cursor not found")
         return page
 
     @router.get(
-        "/me/queries/{query_id}", dependencies=[Depends(private_response)]
+        "/me/queries/{query_id}",
+        dependencies=[Depends(private_response)],
     )
     async def my_query(
         query_id: Annotated[str, Path(pattern=QUERY_ID_PATTERN)],
@@ -236,32 +269,51 @@ def employee_enterprise_router(
             raise HTTPException(404, "Query receipt not found")
         return receipt
 
-    @router.get("/me/queries/{query_id}/download", dependencies=[Depends(private_response)])
+    @router.get(
+        "/me/queries/{query_id}/download",
+        dependencies=[Depends(private_response)],
+    )
     async def download_query(
         query_id: Annotated[str, Path(pattern=QUERY_ID_PATTERN)],
         response: Response,
         session: HubSession = Depends(require_session),
     ) -> dict:
         receipt = await my_query(query_id, session)
-        response.headers["Content-Disposition"] = f'attachment; filename="enterprise-query-{query_id}.json"'
+        response.headers[
+            "Content-Disposition"
+        ] = f'attachment; filename="enterprise-query-{query_id}.json"'
         return receipt
 
-    @router.post("/me/query-receipts/export", dependencies=[Depends(private_response)])
+    @router.post(
+        "/me/query-receipts/export",
+        dependencies=[Depends(private_response)],
+    )
     async def export_receipts(
-        body: ReceiptBatch, response: Response, session: HubSession = Depends(require_session),
+        body: ReceiptBatch,
+        response: Response,
+        session: HubSession = Depends(require_session),
     ) -> dict:
         receipts = await run_in_threadpool(
-            operations.enterprise_receipt_batch, session.user.user_id, body.query_ids,
+            operations.enterprise_receipt_batch,
+            session.user.user_id,
+            body.query_ids,
         )
         if receipts is None:
             raise HTTPException(404, "Query receipt not found")
         exported = utc_now()
-        response.headers["Content-Disposition"] = (
-            f'attachment; filename="enterprise-receipts-{exported[:10]}.json"'
-        )
-        return {"format": "qwenpaw.enterprise.receipts.v1", "exported_at": exported, "items": receipts}
+        response.headers[
+            "Content-Disposition"
+        ] = f'attachment; filename="enterprise-receipts-{exported[:10]}.json"'
+        return {
+            "format": "qwenpaw.enterprise.receipts.v1",
+            "exported_at": exported,
+            "items": receipts,
+        }
 
-    @router.post("/knowledge/excerpts", dependencies=[Depends(private_response)])
+    @router.post(
+        "/knowledge/excerpts",
+        dependencies=[Depends(private_response)],
+    )
     async def knowledge_excerpts(
         body: KnowledgeExcerptQuery,
         response: Response,
@@ -280,7 +332,11 @@ def employee_enterprise_router(
             reads.extend(item["status"] for item in report["failures"])
             for read_status in reads:
                 await audit_enterprise_query(
-                    operations, session.user, query_id, read_status, service="knowledge",
+                    operations,
+                    session.user,
+                    query_id,
+                    read_status,
+                    service="knowledge",
                 )
             return {**report, "query_id": query_id}
         except HTTPException as error:
@@ -293,11 +349,18 @@ def employee_enterprise_router(
             raise
         finally:
             await audit_enterprise_query(
-                operations, session.user, query_id, status, source="knowledge_console",
+                operations,
+                session.user,
+                query_id,
+                status,
+                source="knowledge_console",
                 duration_ms=round((time.monotonic() - started) * 1000),
             )
 
-    @router.post("/knowledge/excerpts/download", dependencies=[Depends(private_response)])
+    @router.post(
+        "/knowledge/excerpts/download",
+        dependencies=[Depends(private_response)],
+    )
     async def download_excerpts(
         body: KnowledgeExcerptQuery,
         response: Response,
@@ -305,7 +368,9 @@ def employee_enterprise_router(
     ) -> dict:
         report = await knowledge_excerpts(body, response, session)
         query_id = report["query_id"]
-        response.headers["Content-Disposition"] = f'attachment; filename="knowledge-excerpts-{query_id}.json"'
+        response.headers[
+            "Content-Disposition"
+        ] = f'attachment; filename="knowledge-excerpts-{query_id}.json"'
         return report
 
     return router

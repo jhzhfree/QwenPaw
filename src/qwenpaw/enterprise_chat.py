@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Private Hub-to-runtime contract for employee chat tools."""
 
 from typing import Annotated, Literal, get_args
@@ -15,7 +16,7 @@ QUERY_PHASES = frozenset(
         "runtime_response",
         "session_recheck",
         "completed",
-    }
+    },
 )
 TURN_PURPOSE = "enterprise-query-turn"
 TURN_TTL_SECONDS = 300

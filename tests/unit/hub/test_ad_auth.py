@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Exercise AD identity verification at the LDAP transport boundary."""
 
 import ssl
@@ -12,7 +13,9 @@ from qwenpaw.hub import ad_auth
 GUID = UUID("f947052d-716b-4be4-ac41-f34a9311eae7")
 
 
-def test_ldaps_authenticates_exact_directory_entry_and_reads_admin_group(monkeypatch):
+def test_ldaps_authenticates_exact_directory_entry_and_reads_admin_group(
+    monkeypatch,
+):
     monkeypatch.setenv("QWENPAW_HUB_AD_URL", "ldaps://dc.example.test:1636")
     monkeypatch.setenv("QWENPAW_HUB_AD_BASE_DN", "DC=example,DC=test")
     monkeypatch.setenv("QWENPAW_HUB_AD_CA_FILE", "/example/ca.pem")
@@ -78,7 +81,10 @@ def test_directory_refuses_plaintext_and_empty_password(monkeypatch):
     transport.assert_not_called()
 
 
-def test_session_reader_searches_by_binary_guid_and_denies_disabled_user(tmp_path, monkeypatch):
+def test_session_reader_searches_by_binary_guid_and_denies_disabled_user(
+    tmp_path,
+    monkeypatch,
+):
     monkeypatch.setenv("QWENPAW_HUB_AD_URL", "ldaps://dc.example.test")
     monkeypatch.setenv("QWENPAW_HUB_AD_BASE_DN", "DC=example,DC=test")
     reader = "reader@example.test"
@@ -93,16 +99,25 @@ def test_session_reader_searches_by_binary_guid_and_denies_disabled_user(tmp_pat
         "accountExpires": [b"0"],
     }
     connection = Mock()
-    connection.entries = [SimpleNamespace(entry_dn="CN=Test User", entry_raw_attributes=attributes)]
+    connection.entries = [
+        SimpleNamespace(
+            entry_dn="CN=Test User",
+            entry_raw_attributes=attributes,
+        ),
+    ]
     connection_factory = Mock(return_value=connection)
     monkeypatch.setattr(ad_auth, "Connection", connection_factory)
     directory = ad_auth.ActiveDirectory()
 
     assert directory.lookup_identity(GUID) == ad_auth.DirectoryIdentity(
-        GUID, "renamed@example.test", False,
+        GUID,
+        "renamed@example.test",
+        False,
     )
     escaped_guid = "".join(f"\\{byte:02x}" for byte in GUID.bytes_le)
-    assert f"(objectGUID={escaped_guid})" in connection.search.call_args.args[1]
+    assert (
+        f"(objectGUID={escaped_guid})" in connection.search.call_args.args[1]
+    )
     assert connection_factory.call_args.kwargs["user"] == reader
     assert connection_factory.call_args.kwargs["password"] == "test-password"
     connection.rebind.assert_not_called()

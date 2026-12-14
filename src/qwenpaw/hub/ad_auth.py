@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Authenticate Hub users against Active Directory over LDAPS."""
 
 from __future__ import annotations
@@ -105,7 +106,9 @@ def _reader_credentials() -> tuple[str, str]:
 
 @contextmanager
 def _connection(
-    settings: _DirectorySettings, username: str, password: str,
+    settings: _DirectorySettings,
+    username: str,
+    password: str,
 ) -> Iterator[Connection]:
     try:
         tls = Tls(
@@ -159,7 +162,7 @@ class ActiveDirectory:
         """An incomplete reader configuration must also enforce checks."""
         return bool(
             os.environ.get(_READER_UPN, "").strip()
-            or os.environ.get(_READER_PASSWORD_FILE, "").strip()
+            or os.environ.get(_READER_PASSWORD_FILE, "").strip(),
         )
 
     @staticmethod
@@ -209,7 +212,8 @@ class ActiveDirectory:
         """Validate one enabled directory user and read its identity."""
         reader_upn = os.environ.get(_READER_UPN, "").strip()
         if (
-            not password or not _is_upn(upn)
+            not password
+            or not _is_upn(upn)
             or upn.casefold() == reader_upn.casefold()
         ):
             return None
@@ -244,11 +248,17 @@ class ActiveDirectory:
         with _connection(settings, upn, password) as conn:
             if not conn.bind():
                 raise DirectoryUnavailable("AD session reader bind failed.")
-            entry = self._find_user(conn, settings, f"(objectGUID={filter_guid})")
+            entry = self._find_user(
+                conn,
+                settings,
+                f"(objectGUID={filter_guid})",
+            )
             if entry is None or entry.upn.casefold() == upn.casefold():
                 return None
             if entry.object_guid != object_guid:
-                raise DirectoryUnavailable("AD session identity does not match.")
+                raise DirectoryUnavailable(
+                    "AD session identity does not match.",
+                )
             return self._identity(conn, settings, entry)
 
     @staticmethod
@@ -262,7 +272,9 @@ class ActiveDirectory:
             f"(&(objectClass=user)(objectCategory=person){assertion})",
             search_scope=SUBTREE,
             attributes=[
-                "objectGUID", "userPrincipalName", "userAccountControl",
+                "objectGUID",
+                "userPrincipalName",
+                "userAccountControl",
                 "accountExpires",
             ],
             size_limit=2,
@@ -294,7 +306,9 @@ class ActiveDirectory:
             if expiration != 0 and expiration <= now:
                 return None
         return _DirectoryUser(
-            entry.entry_dn, UUID(bytes_le=guids[0]), canonical_upn,
+            entry.entry_dn,
+            UUID(bytes_le=guids[0]),
+            canonical_upn,
         )
 
     @staticmethod
@@ -329,5 +343,5 @@ def _is_upn(value: str) -> bool:
         and domain
         and "@" not in domain
         and len(value) <= 256
-        and not any(char.isspace() or ord(char) < 32 for char in value)
+        and not any(char.isspace() or ord(char) < 32 for char in value),
     )

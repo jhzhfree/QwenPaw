@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Durable, employee-scoped copies of arguments for OA approval requests."""
 
 from __future__ import annotations
@@ -54,12 +55,15 @@ class OARequestStore:
         raise OARequestDataError("OA request data unavailable")
 
     def save(
-        self, owner: str, arguments: dict[str, Any], retry_of: str | None = None
+        self,
+        owner: str,
+        arguments: dict[str, Any],
+        retry_of: str | None = None,
     ) -> bool:
         identity = self._identity(owner, arguments["request_key"])
         ciphertext = self.cipher.encrypt(
             json.dumps(
-                {"identity": identity, "arguments": arguments}
+                {"identity": identity, "arguments": arguments},
             ).encode(),
         )
         with connect_hub_database(self.database) as db:
@@ -93,11 +97,16 @@ class OARequestStore:
             ).fetchone()
             if row is None:
                 raise OARequestConflict(
-                    "OA request already has a linked reapplication"
+                    "OA request already has a linked reapplication",
                 )
-            if row["retry_of"] != retry_of or self._open(
-                identity, row["encrypted_payload"]
-            ) != arguments:
+            if (
+                row["retry_of"] != retry_of
+                or self._open(
+                    identity,
+                    row["encrypted_payload"],
+                )
+                != arguments
+            ):
                 raise OARequestConflict("OA request key already in use")
             return False
 
@@ -141,23 +150,31 @@ class OARequestStore:
     def summary(self, owner: str, key: str) -> dict | None:
         with connect_hub_database(self.database) as db:
             row = db.execute(
-                _SUMMARY + "WHERE owner_user_id=? AND service_scope=? AND request_key=?",
+                _SUMMARY
+                + "WHERE owner_user_id=? AND service_scope=? AND request_key=?",
                 self._identity(owner, key),
             ).fetchone()
         return self._summary_fields(row) if row is not None else None
 
     @staticmethod
     def _summary_fields(row) -> dict:
-        return {key: value for key, value in dict(row).items() if value is not None}
+        return {
+            key: value for key, value in dict(row).items() if value is not None
+        }
 
     def list(
-        self, owner: str, before: str | None, limit: int, order_id: str | None = None
+        self,
+        owner: str,
+        before: str | None,
+        limit: int,
+        order_id: str | None = None,
     ) -> dict:
         order_filter = "AND order_id=?" if order_id is not None else ""
         order_args = (order_id,) if order_id is not None else ()
         with connect_hub_database(self.database) as db:
             rows = db.execute(
-                _SUMMARY + f"""
+                _SUMMARY
+                + f"""
                 WHERE owner_user_id=? AND service_scope=? {order_filter}
                 AND (? IS NULL OR sequence < (
                     SELECT sequence FROM hub_oa_requests

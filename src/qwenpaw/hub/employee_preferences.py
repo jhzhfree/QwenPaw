@@ -1,7 +1,9 @@
+# -*- coding: utf-8 -*-
 """Employee-owned enterprise settings, scoped to the configured service."""
 
 from __future__ import annotations
 
+import builtins
 import json
 import sqlite3
 from pathlib import Path
@@ -52,7 +54,13 @@ class KnowledgePresetStore:
         with connect_hub_database(self.database) as db:
             return self._get(db, owner, key)
 
-    def create(self, owner: str, name: str, bases: list[str], top_k: int) -> dict:
+    def create(
+        self,
+        owner: str,
+        name: str,
+        bases: builtins.list[str],
+        top_k: int,
+    ) -> dict:
         key = str(uuid4())
         with connect_hub_database(self.database) as db:
             db.execute("BEGIN IMMEDIATE")
@@ -68,7 +76,15 @@ class KnowledgePresetStore:
                     (owner_user_id, service_scope, preset_id, name, bases_json, top_k, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (owner, self.scope, key, name, json.dumps(bases), top_k, utc_now()),
+                (
+                    owner,
+                    self.scope,
+                    key,
+                    name,
+                    json.dumps(bases),
+                    top_k,
+                    utc_now(),
+                ),
             )
             return self._get(db, owner, key)
 
@@ -80,7 +96,13 @@ class KnowledgePresetStore:
             )
             return self._get(db, owner, key)
 
-    def replace_scope(self, owner: str, key: str, bases: list[str], top_k: int) -> dict:
+    def replace_scope(
+        self,
+        owner: str,
+        key: str,
+        bases: builtins.list[str],
+        top_k: int,
+    ) -> dict:
         with connect_hub_database(self.database) as db:
             db.execute(
                 f"UPDATE hub_knowledge_presets SET bases_json = ?, top_k = ? "
@@ -135,12 +157,15 @@ class JiraBookmarkStore:
 
     def exists(self, owner: str, key: str) -> bool:
         with connect_hub_database(self.database) as db:
-            return db.execute(
-                f"SELECT 1 FROM hub_jira_bookmarks WHERE {_BOOKMARK_SCOPE} AND issue_key = ?",
-                (owner, self.scope, key),
-            ).fetchone() is not None
+            return (
+                db.execute(
+                    f"SELECT 1 FROM hub_jira_bookmarks WHERE {_BOOKMARK_SCOPE} AND issue_key = ?",
+                    (owner, self.scope, key),
+                ).fetchone()
+                is not None
+            )
 
-    def existing(self, owner: str, keys: list[str]) -> set[str]:
+    def existing(self, owner: str, keys: builtins.list[str]) -> set[str]:
         placeholders = ",".join("?" for _ in keys)
         with connect_hub_database(self.database) as db:
             rows = db.execute(
@@ -170,7 +195,7 @@ class JiraBookmarkStore:
     def delete(self, owner: str, key: str) -> None:
         self.delete_many(owner, [key])
 
-    def delete_many(self, owner: str, keys: list[str]) -> None:
+    def delete_many(self, owner: str, keys: builtins.list[str]) -> None:
         placeholders = ",".join("?" for _ in keys)
         with connect_hub_database(self.database) as db:
             result = db.execute(
@@ -207,13 +232,15 @@ class GitLabFavoriteStore:
             ).fetchone():
                 return
             count = db.execute(
-                f"SELECT COUNT(*) FROM hub_gitlab_favorites WHERE {_BOOKMARK_SCOPE}", (owner, self.scope),
+                f"SELECT COUNT(*) FROM hub_gitlab_favorites WHERE {_BOOKMARK_SCOPE}",
+                (owner, self.scope),
             ).fetchone()[0]
             if count >= 50:
                 raise HTTPException(409, "GitLab favorite limit reached")
             db.execute(
                 "INSERT INTO hub_gitlab_favorites (owner_user_id, service_scope, project_id, created_at) "
-                "VALUES (?, ?, ?, ?)", (owner, self.scope, project, utc_now()),
+                "VALUES (?, ?, ?, ?)",
+                (owner, self.scope, project, utc_now()),
             )
 
     def delete(self, owner: str, project: str) -> None:

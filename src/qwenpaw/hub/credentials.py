@@ -239,7 +239,9 @@ class TenantCredentialVault:
             create_only=True,
         )
         saved = self.get(
-            tenant_id=_SYSTEM_TENANT_ID, scope=_SYSTEM_SCOPE, name=name,
+            tenant_id=_SYSTEM_TENANT_ID,
+            scope=_SYSTEM_SCOPE,
+            name=name,
         )
         if saved is None:
             raise RuntimeError(

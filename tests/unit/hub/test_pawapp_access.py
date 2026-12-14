@@ -70,14 +70,21 @@ def test_session_uses_registered_prefix_and_safe_cookie(tmp_path):
     assert read_session(auth, request, "app-api/file") is None
 
 
-def test_scoped_cookie_is_revoked_when_directory_access_ends(tmp_path, monkeypatch):
+def test_scoped_cookie_is_revoked_when_directory_access_ends(
+    tmp_path,
+    monkeypatch,
+):
     monkeypatch.setenv("QWENPAW_HUB_AD_READER_UPN", "reader@example.test")
     monkeypatch.setattr("qwenpaw.hub.auth._AD_SESSION_RECHECK_SECONDS", 0)
     identity = DirectoryIdentity(uuid4(), "member@example.test", False)
     lookup = Mock(return_value=identity)
-    monkeypatch.setattr("qwenpaw.hub.auth.ActiveDirectory.lookup_identity", lookup)
     monkeypatch.setattr(
-        "qwenpaw.hub.auth.ActiveDirectory.authenticate", Mock(return_value=identity),
+        "qwenpaw.hub.auth.ActiveDirectory.lookup_identity",
+        lookup,
+    )
+    monkeypatch.setattr(
+        "qwenpaw.hub.auth.ActiveDirectory.authenticate",
+        Mock(return_value=identity),
     )
     db = tmp_path / "hub.db"
     auth = HubAuthService(db, TenantCredentialVault(db, tmp_path / "key"))
@@ -85,15 +92,24 @@ def test_scoped_cookie_is_revoked_when_directory_access_ends(tmp_path, monkeypat
     record = runtime_record(tmp_path, owner_user_id=user.user_id)
     response = Response()
     issue_session(
-        auth, user, record, "test-app", response,
-        secure=False, prefixes=["app-api"],
+        auth,
+        user,
+        record,
+        "test-app",
+        response,
+        secure=False,
+        prefixes=["app-api"],
         parent_expires_at=auth.verify_session(token).expires_at,
     )
     cookie = response.headers["set-cookie"].split(";", 1)[0]
-    request = Request({
-        "type": "http", "method": "GET", "path": "/api/app-api/file",
-        "headers": [(b"cookie", cookie.encode())],
-    })
+    request = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/api/app-api/file",
+            "headers": [(b"cookie", cookie.encode())],
+        },
+    )
 
     assert read_session(auth, request, "app-api/file") is not None
     lookup.return_value = None

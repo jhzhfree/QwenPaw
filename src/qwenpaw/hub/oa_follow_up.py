@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Summarize confirmed gateway states within one employee history page."""
 
 from datetime import datetime, timedelta
@@ -16,7 +17,11 @@ _BUCKETS = {
 }
 
 
-def follow_up_page(page: dict, statuses: list[dict[str, str]], observed: datetime) -> dict:
+def follow_up_page(
+    page: dict,
+    statuses: list[dict[str, str]],
+    observed: datetime,
+) -> dict:
     counts = dict.fromkeys(_BUCKETS.values(), 0)
     counts["unconfirmed"] = 0
     items = []
@@ -24,7 +29,11 @@ def follow_up_page(page: dict, statuses: list[dict[str, str]], observed: datetim
         state = current["state"]
         reason = current.get("reason")
         bucket = "attention" if reason else _BUCKETS.get(state, "unconfirmed")
-        item = {"request_key": request["request_key"], "state": state, "bucket": bucket}
+        item = {
+            "request_key": request["request_key"],
+            "state": state,
+            "bucket": bucket,
+        }
         if reason:
             item["reason"] = reason
         if bucket != "unconfirmed":
@@ -34,7 +43,9 @@ def follow_up_page(page: dict, statuses: list[dict[str, str]], observed: datetim
         if state in ("APPROVED", "PENDING"):
             item["deadline"] = "unknown"
             if "expires_at" in current:
-                remaining = datetime.fromisoformat(current["expires_at"]) - observed
+                remaining = (
+                    datetime.fromisoformat(current["expires_at"]) - observed
+                )
                 if remaining <= timedelta():
                     item["deadline"] = "overdue"
                 elif remaining <= timedelta(hours=24):

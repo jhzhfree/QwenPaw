@@ -301,7 +301,10 @@ def test_workspace_profile_backfills_old_users_and_preserves_custom_values(
             )
 
 
-def test_ad_logins_keep_one_workspace_and_update_directory_role(tmp_path, monkeypatch):
+def test_ad_logins_keep_one_workspace_and_update_directory_role(
+    tmp_path,
+    monkeypatch,
+):
     monkeypatch.setenv("QWENPAW_HUB_AD_URL", "ldaps://dc.example.test")
     auth = _auth_service(tmp_path)
     guid = uuid4()
@@ -310,7 +313,12 @@ def test_ad_logins_keep_one_workspace_and_update_directory_role(tmp_path, monkey
         "qwenpaw.hub.auth.ActiveDirectory.authenticate",
         return_value=DirectoryIdentity(guid, upn, True),
     ), ThreadPoolExecutor(max_workers=3) as executor:
-        logins = list(executor.map(lambda _: auth.authenticate(upn, "password"), range(3)))
+        logins = list(
+            executor.map(
+                lambda _: auth.authenticate(upn, "password"),
+                range(3),
+            ),
+        )
 
     user, token = logins[0]
     assert {item.user_id for item, _ in logins} == {user.user_id}
@@ -343,7 +351,10 @@ def test_ad_logins_keep_one_workspace_and_update_directory_role(tmp_path, monkey
     assert auth.verify_token(token) is None
 
 
-def test_ad_login_never_links_an_existing_local_username(tmp_path, monkeypatch):
+def test_ad_login_never_links_an_existing_local_username(
+    tmp_path,
+    monkeypatch,
+):
     auth = _auth_service(tmp_path)
     user = auth.initialize_admin("member@example.test", "safe-password")
     token = auth.create_token(user)
@@ -366,7 +377,11 @@ def test_ad_login_never_links_an_existing_local_username(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("disabled", [False, True])
-def test_directory_recheck_revokes_old_role_or_disabled_account(tmp_path, monkeypatch, disabled):
+def test_directory_recheck_revokes_old_role_or_disabled_account(
+    tmp_path,
+    monkeypatch,
+    disabled,
+):
     monkeypatch.setenv("QWENPAW_HUB_AD_READER_UPN", "reader@example.test")
     clock = SimpleNamespace(now=100.0)
     monkeypatch.setattr(
@@ -379,7 +394,10 @@ def test_directory_recheck_revokes_old_role_or_disabled_account(tmp_path, monkey
     admin = DirectoryIdentity(guid, upn, True)
     member = DirectoryIdentity(guid, upn, False)
     with (
-        patch("qwenpaw.hub.auth.ActiveDirectory.authenticate", return_value=admin),
+        patch(
+            "qwenpaw.hub.auth.ActiveDirectory.authenticate",
+            return_value=admin,
+        ),
         patch(
             "qwenpaw.hub.auth.ActiveDirectory.lookup_identity",
             side_effect=[admin, admin, None if disabled else member, member],

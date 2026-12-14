@@ -4,7 +4,13 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterable,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+)
 from contextlib import suppress
 
 import httpx
@@ -81,7 +87,7 @@ async def stream_until_session_end(
     *,
     deadline: float,
     wait_for_end: Callable[[], Awaitable[int]] | None,
-) -> AsyncIterator[bytes]:
+) -> AsyncGenerator[bytes, None]:
     """Stop an unbounded response at expiry or when the session is revoked."""
     loop = asyncio.get_running_loop()
     watch = asyncio.ensure_future(wait_for_end()) if wait_for_end else None
@@ -96,7 +102,8 @@ async def stream_until_session_end(
                         read = asyncio.ensure_future(anext(body))
                         try:
                             done, _ = await asyncio.wait(
-                                (read, watch), return_when=asyncio.FIRST_COMPLETED,
+                                (read, watch),
+                                return_when=asyncio.FIRST_COMPLETED,
                             )
                             if watch in done:
                                 return

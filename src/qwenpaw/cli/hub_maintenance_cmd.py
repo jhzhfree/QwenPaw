@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Operator commands for the QwenPaw Hub enterprise profile."""
 
 import json
@@ -86,5 +87,5 @@ def restore_cmd(snapshot: Path, new_root: Path) -> None:
     except MaintenanceError as error:
         raise click.ClickException(str(error)) from error
     click.echo(
-        "Hub control plane restored. Personal runtimes await administrator start."
+        "Hub control plane restored. Personal runtimes await administrator start.",
     )

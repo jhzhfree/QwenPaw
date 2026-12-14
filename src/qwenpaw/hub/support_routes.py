@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Hub API for employee cases and administrator triage."""
 
 from __future__ import annotations
@@ -55,7 +56,7 @@ class CaseFilterSettings(BaseModel):
             self.order == "oldest_reply" or self.min_reply_hours is not None
         ):
             raise ValueError(
-                "Reply aging requires cases with a pending follow-up"
+                "Reply aging requires cases with a pending follow-up",
             )
         return self
 
@@ -70,7 +71,7 @@ class AdminFilterSettings(CaseFilterSettings):
             self.needs_reply is False or self.assignment == "unassigned"
         ):
             raise ValueError(
-                "Reminder readiness requires an assigned, pending follow-up"
+                "Reminder readiness requires an assigned, pending follow-up",
             )
         return self
 
@@ -121,7 +122,9 @@ class SaveAdminView(SaveView):
 
 
 def support_case_router(
-    operations: HubOperationsStore, require_user, require_admin
+    operations: HubOperationsStore,
+    require_user,
+    require_admin,
 ) -> APIRouter:
     cases = SupportCaseStore(operations.database_path)
     inbox = SupportInbox(operations.database_path)
@@ -131,7 +134,8 @@ def support_case_router(
         response.headers["Cache-Control"] = "private, no-store"
 
     router = APIRouter(
-        prefix="/api/hub", dependencies=[Depends(private_response)]
+        prefix="/api/hub",
+        dependencies=[Depends(private_response)],
     )
     employee_path = "/enterprise/me/support-cases"
     admin_path = "/admin/enterprise/support-cases"
@@ -171,7 +175,8 @@ def support_case_router(
 
     @router.get(employee_path + "/{key}")
     def employee_detail(
-        key: UUID4, user: HubUser = Depends(require_user)
+        key: UUID4,
+        user: HubUser = Depends(require_user),
     ) -> dict:
         return cases.detail(user.user_id, str(key), admin=False)
 
@@ -185,13 +190,16 @@ def support_case_router(
 
     @router.get(employee_path + "/{key}/receipt")
     def employee_receipt(
-        key: UUID4, user: HubUser = Depends(require_user)
+        key: UUID4,
+        user: HubUser = Depends(require_user),
     ) -> dict:
         return linked_receipt(key, user, admin=False)
 
     @router.get(employee_path + "/{key}/download")
     def employee_export(
-        key: UUID4, response: Response, user: HubUser = Depends(require_user)
+        key: UUID4,
+        response: Response,
+        user: HubUser = Depends(require_user),
     ) -> dict:
         item = cases.detail(user.user_id, str(key), admin=False)
         response.headers[
@@ -245,13 +253,15 @@ def support_case_router(
 
     @router.get(admin_path + "/{key}")
     def administrator_detail(
-        key: UUID4, user: HubUser = Depends(require_admin)
+        key: UUID4,
+        user: HubUser = Depends(require_admin),
     ) -> dict:
         return cases.detail(user.user_id, str(key), admin=True)
 
     @router.get(admin_path + "/{key}/receipt")
     def administrator_receipt(
-        key: UUID4, user: HubUser = Depends(require_admin)
+        key: UUID4,
+        user: HubUser = Depends(require_admin),
     ) -> dict:
         return linked_receipt(key, user, admin=True)
 
@@ -334,7 +344,9 @@ def support_case_router(
 
     @router.put(admin_views + "/{key}")
     def administrator_save_view(
-        key: UUID4, body: SaveAdminView, user: HubUser = Depends(require_admin)
+        key: UUID4,
+        body: SaveAdminView,
+        user: HubUser = Depends(require_admin),
     ) -> dict:
         return views.save(
             user.user_id,

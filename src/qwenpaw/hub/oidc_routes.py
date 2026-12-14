@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Browser entry points for enterprise single sign-on."""
 
 from __future__ import annotations
@@ -39,12 +40,16 @@ def oidc_router(
 
     def unavailable() -> JSONResponse:
         return JSONResponse(
-            {"detail": "Enterprise SSO is unavailable."}, 404, _HEADERS
+            {"detail": "Enterprise SSO is unavailable."},
+            404,
+            _HEADERS,
         )
 
     def forbidden() -> JSONResponse:
         return JSONResponse(
-            {"detail": "Enterprise SSO request was denied."}, 403, _HEADERS
+            {"detail": "Enterprise SSO request was denied."},
+            403,
+            _HEADERS,
         )
 
     @router.get("/start")
@@ -75,7 +80,10 @@ def oidc_router(
             )
         response = RedirectResponse(target, 303, _HEADERS)
         response.set_cookie(
-            _COOKIE, cookie, max_age=AUTHORIZATION_SECONDS, **_COOKIE_POLICY
+            _COOKIE,
+            cookie,
+            max_age=AUTHORIZATION_SECONDS,
+            **_COOKIE_POLICY,
         )
         return response
 
@@ -89,7 +97,9 @@ def oidc_router(
 
         def redirect(result: str) -> RedirectResponse:
             return RedirectResponse(
-                f"{oidc.base_url}/login?sso={result}", 303, _HEADERS
+                f"{oidc.base_url}/login?sso={result}",
+                303,
+                _HEADERS,
             )
 
         params = request.query_params
@@ -100,7 +110,8 @@ def oidc_router(
             return redirect("rejected")
         authorization_cookie = request.cookies.get(_COOKIE, "")
         flow = oidc.take_authorization(
-            authorization_cookie, params.get("state", "")
+            authorization_cookie,
+            params.get("state", ""),
         )
         if flow is None:
             return redirect("rejected")
@@ -137,7 +148,10 @@ def oidc_router(
         cookie = oidc.handoff(flow, guid)
         response = redirect("complete")
         response.set_cookie(
-            _COOKIE, cookie, max_age=HANDOFF_SECONDS, **_COOKIE_POLICY
+            _COOKIE,
+            cookie,
+            max_age=HANDOFF_SECONDS,
+            **_COOKIE_POLICY,
         )
         return response
 
@@ -147,17 +161,20 @@ def oidc_router(
             return unavailable()
         client_ip = network.client_ip(request)
         if request.headers.get(
-            "origin"
+            "origin",
         ) != oidc.origin or network.is_blacklisted(client_ip):
             return forbidden()
         proof = oidc.finish(request.cookies.get(_COOKIE, ""))
         if proof is None:
             return JSONResponse(
-                {"detail": "Enterprise SSO sign-in expired."}, 401, _HEADERS
+                {"detail": "Enterprise SSO sign-in expired."},
+                401,
+                _HEADERS,
             )
         try:
             user, token = await run_in_threadpool(
-                auth.authenticate_directory_guid, proof.directory_guid
+                auth.authenticate_directory_guid,
+                proof.directory_guid,
             )
         except (
             DirectoryUnavailable,
@@ -178,12 +195,18 @@ def oidc_router(
                 reason=reason,
             )
             response = JSONResponse(
-                {"detail": "Enterprise SSO sign-in failed."}, status, _HEADERS
+                {"detail": "Enterprise SSO sign-in failed."},
+                status,
+                _HEADERS,
             )
         else:
             network.clear("oidc", client_ip)
             await audit_login(
-                "auth.oidc_login", "", client_ip, outcome="success", user=user
+                "auth.oidc_login",
+                "",
+                client_ip,
+                outcome="success",
+                user=user,
             )
             response = JSONResponse(
                 {

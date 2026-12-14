@@ -1,7 +1,9 @@
+# -*- coding: utf-8 -*-
 """Employee-owned enterprise support cases and their transactionally ordered events."""
 
 from __future__ import annotations
 
+import builtins
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Literal
@@ -68,7 +70,8 @@ class NewSupportCase(BaseModel):
     service: CaseService
     reason: CaseReason
     query_id: Annotated[
-        str, StringConstraints(pattern=QUERY_ID_PATTERN)
+        str,
+        StringConstraints(pattern=QUERY_ID_PATTERN),
     ] | None = None
 
 
@@ -83,7 +86,7 @@ class EmployeeCaseUpdate(BaseModel):
     def validate_answer(self) -> EmployeeCaseUpdate:
         if (self.action == "answer_followup") != (self.answer is not None):
             raise ValueError(
-                "An answer is required only when replying to a follow-up"
+                "An answer is required only when replying to a follow-up",
             )
         return self
 
@@ -102,7 +105,8 @@ class AdminCaseUpdate(BaseModel):
     revision: int = Field(ge=1, strict=True)
     resolution: CaseResolution | None = None
     assignee_id: Annotated[
-        str, StringConstraints(pattern=QUERY_ID_PATTERN)
+        str,
+        StringConstraints(pattern=QUERY_ID_PATTERN),
     ] | None = None
     prompt: FollowupPrompt | None = None
 
@@ -170,7 +174,8 @@ class SupportCaseStore:
     @staticmethod
     def _row(db, key: str):
         return db.execute(
-            _CASE_SELECT + " WHERE c.case_id = ?", (key,)
+            _CASE_SELECT + " WHERE c.case_id = ?",
+            (key,),
         ).fetchone()
 
     @staticmethod
@@ -205,7 +210,8 @@ class SupportCaseStore:
             )
             if row["needs_reply"]:
                 result["reminder"] = _reminder_status(
-                    row, observed or datetime.fromisoformat(utc_now())
+                    row,
+                    observed or datetime.fromisoformat(utc_now()),
                 )
         return result
 
@@ -282,7 +288,8 @@ class SupportCaseStore:
                     current["query_id"],
                 ) != (body.service, body.reason, body.query_id):
                     raise HTTPException(
-                        409, "Support case identifier is already in use"
+                        409,
+                        "Support case identifier is already in use",
                     )
                 return self._project(current), False
             self._link_receipt(db, owner, body)
@@ -325,7 +332,8 @@ class SupportCaseStore:
         min_reply_hours: int | None = None,
         reminder_ready: bool | None = None,
     ) -> dict:
-        clauses, params = [], []
+        clauses: list[str] = []
+        params: list[object] = []
         observed = datetime.fromisoformat(utc_now())
         if not admin:
             clauses.append("c.owner_user_id = ?")
@@ -388,7 +396,9 @@ class SupportCaseStore:
             ).fetchall()
         items = [
             self._project(
-                row, admin_id=actor if admin else None, observed=observed
+                row,
+                admin_id=actor if admin else None,
+                observed=observed,
             )
             for row in rows[:limit]
         ]
@@ -438,7 +448,7 @@ class SupportCaseStore:
             "followup": dict(followup) if followup else None,
         }
 
-    def assignees(self, actor: str, query: str) -> list[dict]:
+    def assignees(self, actor: str, query: str) -> builtins.list[dict]:
         with connect_hub_database(self.database) as db:
             rows = db.execute(
                 f"""
@@ -451,7 +461,11 @@ class SupportCaseStore:
         return [dict(row) for row in rows]
 
     def receipt_pointer(
-        self, actor: str, key: str, *, admin: bool
+        self,
+        actor: str,
+        key: str,
+        *,
+        admin: bool,
     ) -> tuple[str, str] | None:
         with connect_hub_database(self.database) as db:
             row = self._row(db, key)
@@ -519,7 +533,10 @@ class SupportCaseStore:
         return {"sent": len(cases)}
 
     def update(
-        self, actor: str, key: str, body: EmployeeCaseUpdate | AdminCaseUpdate
+        self,
+        actor: str,
+        key: str,
+        body: EmployeeCaseUpdate | AdminCaseUpdate,
     ) -> dict:
         admin = isinstance(body, AdminCaseUpdate)
         with connect_hub_database(self.database) as db:
@@ -540,7 +557,8 @@ class SupportCaseStore:
                 raise HTTPException(403, "Administrator permission required")
             if current["revision"] != body.revision:
                 raise HTTPException(
-                    409, "Support case changed. Reload the current details."
+                    409,
+                    "Support case changed. Reload the current details.",
                 )
             state, action = current["state"], body.action
             handler = current["assignee_user_id"]
@@ -595,7 +613,8 @@ class SupportCaseStore:
                     is None
                 ):
                     raise HTTPException(
-                        422, "Choose another active administrator"
+                        422,
+                        "Choose another active administrator",
                     )
                 target = "assigned"
             elif (
@@ -621,7 +640,8 @@ class SupportCaseStore:
                 target, assignee = "assigned", handler
             else:
                 raise HTTPException(
-                    409, "Support case action unavailable in the current state"
+                    409,
+                    "Support case action unavailable in the current state",
                 )
             revision, now = body.revision + 1, utc_now()
             db.execute(
@@ -689,7 +709,8 @@ class SupportCaseStore:
             ):
                 notify(db, handler, "admin", key, revision)
             return self._project(
-                self._row(db, key), admin_id=actor if admin else None
+                self._row(db, key),
+                admin_id=actor if admin else None,
             )
 
     def report(self, days: int, observed: datetime) -> dict:
@@ -698,13 +719,16 @@ class SupportCaseStore:
             (first + timedelta(days=i)).isoformat(): 0 for i in range(days)
         }
         by_state = dict.fromkeys(
-            ("open", "assigned", "resolved", "withdrawn"), 0
+            ("open", "assigned", "resolved", "withdrawn"),
+            0,
         )
         by_service = dict.fromkeys(
-            ("general", "knowledge", "jira", "oa", "gitlab"), 0
+            ("general", "knowledge", "jira", "oa", "gitlab"),
+            0,
         )
         by_reason = dict.fromkeys(
-            ("access", "unavailable", "incorrect_result", "other"), 0
+            ("access", "unavailable", "incorrect_result", "other"),
+            0,
         )
         attention = {
             "unassigned_active": 0,
@@ -760,7 +784,7 @@ class SupportCaseStore:
                     ON reply.case_id = f.case_id AND reply.revision = f.reply_revision
                 """,
                     (*period, *cutoffs),
-                ).fetchone()
+                ).fetchone(),
             )
             reminders = dict(
                 db.execute(
@@ -775,7 +799,7 @@ class SupportCaseStore:
                 FROM cohort
                 """,
                     (*period, (observed - _REMINDER_INTERVAL).isoformat()),
-                ).fetchone()
+                ).fetchone(),
             )
         reply_backlog = {
             name: workflow.pop(name)
@@ -803,7 +827,7 @@ class SupportCaseStore:
             "reply_backlog": reply_backlog,
             "reminders": reminders,
             "mean_resolution_minutes": round(
-                elapsed_minutes / by_state["resolved"]
+                elapsed_minutes / by_state["resolved"],
             )
             if by_state["resolved"]
             else None,

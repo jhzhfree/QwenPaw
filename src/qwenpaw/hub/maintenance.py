@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Read-only deployment checks and recoverable Hub control snapshots."""
 
 from __future__ import annotations
@@ -156,7 +157,7 @@ def check_deployment(
         else:
             services = sorted(
                 set(access.endpoints)
-                | ({"knowledge"} if access.knowledge else set())
+                | ({"knowledge"} if access.knowledge else set()),
             )
             if access.settings.project_history_enabled:
                 history_policy["project_history"] = {
@@ -211,7 +212,7 @@ def _enabled_model(database: Path, model_id: str) -> bool:
                 connection["enabled"]
                 and model["enabled"]
                 and (model["all_members"] or model["user_ids"])
-                and model.get("supports_tool_calling") is not False
+                and model.get("supports_tool_calling") is not False,
             )
     except (OSError, ValueError, sqlite3.Error, TypeError, KeyError):
         return False
@@ -223,7 +224,7 @@ def _new_directory(directory: Path):
         directory.mkdir(mode=0o700)
     except OSError as error:
         raise MaintenanceError(
-            "The destination must be a new directory with an existing parent."
+            "The destination must be a new directory with an existing parent.",
         ) from error
     try:
         yield
@@ -234,7 +235,8 @@ def _new_directory(directory: Path):
 
 def _private_file(path: Path):
     return os.fdopen(
-        os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb"
+        os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600),
+        "wb",
     )
 
 
@@ -246,7 +248,7 @@ def _copy_private(source: Path, destination: Path) -> None:
 def _digest(path: Path) -> str:
     if path.is_symlink() or not path.is_file():
         raise MaintenanceError(
-            "A required snapshot file is missing or invalid."
+            "A required snapshot file is missing or invalid.",
         )
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -256,15 +258,15 @@ def _validate_control(database: Path, key_file: Path) -> None:
     with _read_database(database, snapshot=True) as db:
         if not _is_current_generation(db):
             raise MaintenanceError(
-                "The Hub snapshot database schema is unsupported."
+                "The Hub snapshot database schema is unsupported.",
             )
         if db.execute("PRAGMA quick_check").fetchall()[0][0] != "ok":
             raise MaintenanceError(
-                "The Hub snapshot database failed integrity checks."
+                "The Hub snapshot database failed integrity checks.",
             )
         if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
             raise MaintenanceError(
-                "The Hub snapshot database contains invalid references."
+                "The Hub snapshot database contains invalid references.",
             )
         cipher = Fernet(key_file.read_bytes().strip())
         oa_cipher = None
@@ -287,7 +289,7 @@ def _validate_control(database: Path, key_file: Path) -> None:
         ):
             if oa_cipher is None:
                 raise MaintenanceError(
-                    "The snapshot is missing its OA encryption key."
+                    "The snapshot is missing its OA encryption key.",
                 )
             store = OARequestStore(database, oa_cipher, row["service_scope"])
             store._open(
@@ -343,12 +345,12 @@ def backup_control(root: Path, destination: Path) -> None:
             }
             with _private_file(destination / _MANIFEST) as output:
                 output.write(
-                    (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
+                    (json.dumps(manifest, indent=2) + "\n").encode("utf-8"),
                 )
             verify_control(destination)
     except (OSError, sqlite3.Error) as error:
         raise MaintenanceError(
-            "The control database or vault key could not be backed up."
+            "The control database or vault key could not be backed up.",
         ) from error
 
 
@@ -358,7 +360,7 @@ def verify_control(snapshot: Path) -> dict:
         manifest_path = snapshot / _MANIFEST
         if manifest_path.is_symlink() or not manifest_path.is_file():
             raise MaintenanceError(
-                "The snapshot manifest is missing or invalid."
+                "The snapshot manifest is missing or invalid.",
             )
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         if (
@@ -368,7 +370,7 @@ def verify_control(snapshot: Path) -> dict:
             or set(manifest["sha256"]) != set(_FILES)
         ):
             raise MaintenanceError(
-                "The snapshot manifest has an unsupported format."
+                "The snapshot manifest has an unsupported format.",
             )
         _check_hashes(snapshot / _DATABASE, snapshot / _KEY, manifest)
         _validate_control(snapshot / _DATABASE, snapshot / _KEY)
@@ -382,7 +384,7 @@ def verify_control(snapshot: Path) -> dict:
         OARequestDataError,
     ) as error:
         raise MaintenanceError(
-            "The snapshot database, vault key or manifest could not be verified."
+            "The snapshot database, vault key or manifest could not be verified.",
         ) from error
     return manifest
 
@@ -470,7 +472,7 @@ def _reset_control(database: Path, old_root: Path, new_root: Path) -> None:
                 "..",
             ):
                 raise MaintenanceError(
-                    "The snapshot contains an invalid runtime identifier."
+                    "The snapshot contains an invalid runtime identifier.",
                 )
             for name in (
                 "working_dir",
@@ -480,13 +482,13 @@ def _reset_control(database: Path, old_root: Path, new_root: Path) -> None:
             ):
                 saved_path = Path(storage[name])
                 if ".." in saved_path.parts or not saved_path.is_relative_to(
-                    old_runtime
+                    old_runtime,
                 ):
                     raise MaintenanceError(
-                        "A runtime uses storage outside its managed Hub directory."
+                        "A runtime uses storage outside its managed Hub directory.",
                     )
                 storage[name] = str(
-                    new_root / saved_path.relative_to(old_root)
+                    new_root / saved_path.relative_to(old_root),
                 )
             db.execute(
                 "UPDATE runtimes SET storage_json = ?, desired_state = 'stopped', "
@@ -514,10 +516,12 @@ def restore_control(snapshot: Path, new_root: Path) -> None:
             _copy_private(snapshot / _KEY, key)
             _check_hashes(database, key, manifest)
             _reset_control(
-                database, Path(manifest["source_root"]), new_root.resolve()
+                database,
+                Path(manifest["source_root"]),
+                new_root.resolve(),
             )
             _validate_control(database, key)
     except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as error:
         raise MaintenanceError(
-            "The snapshot could not be restored to the new Hub root."
+            "The snapshot could not be restored to the new Hub root.",
         ) from error

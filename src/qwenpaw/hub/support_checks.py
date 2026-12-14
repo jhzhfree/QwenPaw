@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Keep two explicit, employee-owned enterprise access snapshots."""
 
 from __future__ import annotations
@@ -49,7 +50,7 @@ class EmployeeCheckStore:
                 after = current["checks"].get(service)
                 if before != after:
                     changes.append(
-                        {"service": service, "before": before, "after": after}
+                        {"service": service, "before": before, "after": after},
                     )
         return {"current": current, "previous": previous, "changes": changes}
 

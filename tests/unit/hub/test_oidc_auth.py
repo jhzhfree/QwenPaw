@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Browser federation, AD identity continuity and session revocation."""
 
 from __future__ import annotations
@@ -53,7 +54,8 @@ _REVOKE = "/api/auth/sessions/revoke"
 class Provider:
     def __init__(self):
         self.key = rsa.generate_private_key(
-            public_exponent=65537, key_size=2048
+            public_exponent=65537,
+            key_size=2048,
         )
         self.guid = uuid4()
         self.responses = {}
@@ -125,10 +127,12 @@ class Provider:
             )
         assert request.url.path == "/jwks"
         key = jwt.algorithms.RSAAlgorithm.to_jwk(
-            self.key.public_key(), as_dict=True
+            self.key.public_key(),
+            as_dict=True,
         )
         return httpx.Response(
-            200, json={"keys": [{**key, "kid": self.kid, "use": "sig"}]}
+            200,
+            json={"keys": [{**key, "kid": self.kid, "use": "sig"}]},
         )
 
 
@@ -138,7 +142,10 @@ def provider():
 
 
 def configure(
-    tmp_path: Path, monkeypatch, provider: Provider, **overrides
+    tmp_path: Path,
+    monkeypatch,
+    provider: Provider,
+    **overrides,
 ) -> dict:
     key_path = tmp_path / "oidc-client-secret"
     key_path.write_text(_SECRET + "\n")
@@ -175,7 +182,7 @@ def app_client(tmp_path, provider, *, base=_HUB, security=None):
         control_plane=ControlPlaneConfig(
             public_base_url=base,
             security=security or AccessSecurityConfig(),
-        )
+        ),
     )
     with _client(
         tmp_path,
@@ -187,16 +194,20 @@ def app_client(tmp_path, provider, *, base=_HUB, security=None):
 
 
 def start(
-    client, provider, destination="/hub/admin?section=enterprise#details"
+    client,
+    provider,
+    destination="/hub/admin?section=enterprise#details",
 ):
     res = client.get(
-        START_PATH, params={"redirect": destination}, follow_redirects=False
+        START_PATH,
+        params={"redirect": destination},
+        follow_redirects=False,
     )
     assert res.status_code == 303
     provider.parameters = {
         key: values[0]
         for key, values in parse_qs(
-            urlsplit(res.headers["location"]).query
+            urlsplit(res.headers["location"]).query,
         ).items()
     }
     return res
@@ -219,14 +230,18 @@ def finish(client, origin=_HUB):
 
 
 def test_oidc_preserves_ad_user_and_uses_live_role(
-    tmp_path, monkeypatch, provider
+    tmp_path,
+    monkeypatch,
+    provider,
 ):
     configure(tmp_path, monkeypatch, provider)
     employee = DirectoryIdentity(provider.guid, "alice@example.test", False)
     lookup = Mock(return_value=employee)
     monkeypatch.setattr(ActiveDirectory, "lookup_identity", lookup)
     monkeypatch.setattr(
-        ActiveDirectory, "authenticate", Mock(return_value=employee)
+        ActiveDirectory,
+        "authenticate",
+        Mock(return_value=employee),
     )
     with app_client(tmp_path, provider) as client:
         password_login = client.post(
@@ -291,7 +306,8 @@ def test_oidc_preserves_ad_user_and_uses_live_role(
         )
         assert (
             client.get(
-                "/api/auth/verify", headers=_headers(signed.json()["token"])
+                "/api/auth/verify",
+                headers=_headers(signed.json()["token"]),
             ).status_code
             == 200
         )
@@ -302,7 +318,7 @@ def test_oidc_preserves_ad_user_and_uses_live_role(
             _SECRET,
         ):
             assert marker not in signed.text and marker not in str(
-                response.headers
+                response.headers,
             )
         assert (
             callback(client, provider)
@@ -342,7 +358,7 @@ def test_online_directory_is_authoritative_at_finish(
     lookup = Mock(return_value=None if returned == "disabled" else identity)
     if returned == "outage":
         lookup.side_effect = DirectoryUnavailable(
-            "private-directory-diagnostic"
+            "private-directory-diagnostic",
         )
     monkeypatch.setattr(ActiveDirectory, "lookup_identity", lookup)
     with app_client(tmp_path, provider) as client:
@@ -404,10 +420,14 @@ def test_invalid_signed_identity_cannot_create_account(
 
 
 @pytest.mark.parametrize(
-    "missing", ["iss", "aud", "sub", "iat", "exp", "nonce", "ad_object_guid"]
+    "missing",
+    ["iss", "aud", "sub", "iat", "exp", "nonce", "ad_object_guid"],
 )
 def test_required_claim_cannot_be_omitted(
-    tmp_path, monkeypatch, provider, missing
+    tmp_path,
+    monkeypatch,
+    provider,
+    missing,
 ):
     configure(tmp_path, monkeypatch, provider)
     provider.omit_claims = (missing,)
@@ -431,7 +451,10 @@ def test_required_claim_cannot_be_omitted(
     ],
 )
 def test_token_cannot_choose_its_own_verifier(
-    tmp_path, monkeypatch, provider, header
+    tmp_path,
+    monkeypatch,
+    provider,
+    header,
 ):
     configure(tmp_path, monkeypatch, provider)
     provider.header_overrides = header
@@ -461,12 +484,14 @@ def test_only_current_unique_public_signing_key_works(
     configure(tmp_path, monkeypatch, provider)
     if bad_keys == "weak":
         provider.key = rsa.generate_private_key(
-            public_exponent=65537, key_size=1024
+            public_exponent=65537,
+            key_size=1024,
         )
     pub = provider.key.public_key()
     if bad_keys == "bad_signature":
         pub = rsa.generate_private_key(
-            public_exponent=65537, key_size=2048
+            public_exponent=65537,
+            key_size=2048,
         ).public_key()
     key = jwt.algorithms.RSAAlgorithm.to_jwk(pub, as_dict=True)
     key["kid"] = "unknown" if bad_keys == "unknown" else provider.kid
@@ -489,10 +514,14 @@ def test_only_current_unique_public_signing_key_works(
 
 
 @pytest.mark.parametrize(
-    "problem", ["timeout", "redirect", "oversized", "bad_json", "unavailable"]
+    "problem",
+    ["timeout", "redirect", "oversized", "bad_json", "unavailable"],
 )
 def test_provider_failure_is_bounded_and_safe(
-    tmp_path, monkeypatch, provider, problem
+    tmp_path,
+    monkeypatch,
+    provider,
+    problem,
 ):
     configure(tmp_path, monkeypatch, provider)
 
@@ -501,7 +530,8 @@ def test_provider_failure_is_bounded_and_safe(
             raise httpx.ReadTimeout("private-message", request=request)
         if problem == "redirect":
             return httpx.Response(
-                307, headers={"Location": "https://unknown.example.test/token"}
+                307,
+                headers={"Location": "https://unknown.example.test/token"},
             )
         if problem == "oversized":
             return httpx.Response(200, content=b"X" * (128 * 1024 + 1))
@@ -523,7 +553,9 @@ def test_provider_failure_is_bounded_and_safe(
 
 
 def test_browser_binding_supersession_expiry_and_key_rotation(
-    tmp_path, monkeypatch, provider
+    tmp_path,
+    monkeypatch,
+    provider,
 ):
     from qwenpaw.hub import oidc_auth
 
@@ -539,7 +571,9 @@ def test_browser_binding_supersession_expiry_and_key_rotation(
         "lookup_identity",
         Mock(
             return_value=DirectoryIdentity(
-                provider.guid, "employee@example.test", False
+                provider.guid,
+                "employee@example.test",
+                False,
             ),
         ),
     )
@@ -569,7 +603,8 @@ def test_browser_binding_supersession_expiry_and_key_rotation(
         assert not provider.calls
         start(client, provider)
         provider.key = rsa.generate_private_key(
-            public_exponent=65537, key_size=2048
+            public_exponent=65537,
+            key_size=2048,
         )
         provider.kid = "rotated"
         assert (
@@ -605,7 +640,9 @@ def test_destination_is_local(tmp_path, monkeypatch, provider, destination):
         "lookup_identity",
         Mock(
             return_value=DirectoryIdentity(
-                provider.guid, "employee@example.test", False
+                provider.guid,
+                "employee@example.test",
+                False,
             ),
         ),
     )
@@ -620,7 +657,9 @@ def test_destination_is_local(tmp_path, monkeypatch, provider, destination):
 
 
 def test_callback_rejects_ambiguous_or_denied_response(
-    tmp_path, monkeypatch, provider
+    tmp_path,
+    monkeypatch,
+    provider,
 ):
     configure(tmp_path, monkeypatch, provider)
     with app_client(tmp_path, provider) as client:
@@ -651,7 +690,9 @@ def test_callback_rejects_ambiguous_or_denied_response(
 
 
 def test_configuration_default_and_https_requirements(
-    tmp_path, monkeypatch, provider
+    tmp_path,
+    monkeypatch,
+    provider,
 ):
     monkeypatch.delenv("QWENPAW_HUB_OIDC_CONFIG_FILE", raising=False)
     assert OidcLogin.from_environment(None) is None
@@ -673,7 +714,9 @@ def test_configuration_default_and_https_requirements(
 
 
 def test_pending_flows_remain_bounded_and_restart_invalidates_them(
-    tmp_path, monkeypatch, provider
+    tmp_path,
+    monkeypatch,
+    provider,
 ):
     from qwenpaw.hub import oidc_auth
 
@@ -698,12 +741,14 @@ def test_pending_flows_remain_bounded_and_restart_invalidates_them(
 
 
 def test_reverse_proxy_prefix_is_pinned_in_redirects(
-    tmp_path, monkeypatch, provider
+    tmp_path,
+    monkeypatch,
+    provider,
 ):
     configure(tmp_path, monkeypatch, provider)
     public = _HUB + "/office"
     config = HubConfig(
-        control_plane=ControlPlaneConfig(public_base_url=public)
+        control_plane=ControlPlaneConfig(public_base_url=public),
     )
     with _client(
         tmp_path,
@@ -722,7 +767,9 @@ def test_reverse_proxy_prefix_is_pinned_in_redirects(
 
 
 def test_directory_demotion_and_disablement_revoke_federated_sessions(
-    tmp_path, monkeypatch, provider
+    tmp_path,
+    monkeypatch,
+    provider,
 ):
     configure(tmp_path, monkeypatch, provider)
     monkeypatch.setattr("qwenpaw.hub.auth._AD_SESSION_RECHECK_SECONDS", 0)
@@ -741,7 +788,8 @@ def test_directory_demotion_and_disablement_revoke_federated_sessions(
         lookup.return_value = replace(employee, is_admin=False)
         assert (
             client.get(
-                "/api/hub/me", headers=_headers(admin["token"])
+                "/api/hub/me",
+                headers=_headers(admin["token"]),
             ).status_code
             == 401
         )
@@ -757,12 +805,13 @@ def test_directory_demotion_and_disablement_revoke_federated_sessions(
         lookup.return_value = None
         assert (
             client.get(
-                "/api/hub/me", headers=_headers(member["token"])
+                "/api/hub/me",
+                headers=_headers(member["token"]),
             ).status_code
             == 401
         )
         assert not client.app.state.auth_service.current_workload_user(
-            member["user"]["user_id"]
+            member["user"]["user_id"],
         )
 
 
@@ -776,7 +825,9 @@ def test_oidc_disabled_routes_compatible(tmp_path, monkeypatch):
 
 
 def test_enforced_oidc_ignores_password_and_honors_ip_policy(
-    tmp_path, monkeypatch, provider
+    tmp_path,
+    monkeypatch,
+    provider,
 ):
     provider.password_login_enabled = False
     configure(tmp_path, monkeypatch, provider)
@@ -784,8 +835,10 @@ def test_enforced_oidc_ignores_password_and_honors_ip_policy(
     monkeypatch.setattr(ActiveDirectory, "authenticate", password)
     lookup = Mock(
         return_value=DirectoryIdentity(
-            provider.guid, "employee@example.test", True
-        )
+            provider.guid,
+            "employee@example.test",
+            True,
+        ),
     )
     monkeypatch.setattr(ActiveDirectory, "lookup_identity", lookup)
     security = AccessSecurityConfig(
@@ -793,7 +846,7 @@ def test_enforced_oidc_ignores_password_and_honors_ip_policy(
             max_attempts=2,
             window_seconds=60,
             block_seconds=30,
-        )
+        ),
     )
     with app_client(tmp_path, provider, security=security) as client:
         assert (
@@ -829,9 +882,9 @@ def test_enforced_oidc_ignores_password_and_honors_ip_policy(
         assert signed.status_code == 200
         admin = _headers(signed.json()["token"])
         settings = client.get("/api/hub/admin/settings", headers=admin).json()
-        settings["config"]["control_plane"]["public_base_url"] = (
-            "https://elsewhere.example.test"
-        )
+        settings["config"]["control_plane"][
+            "public_base_url"
+        ] = "https://elsewhere.example.test"
         assert (
             client.put(
                 "/api/hub/admin/settings",
@@ -847,14 +900,18 @@ def test_enforced_oidc_ignores_password_and_honors_ip_policy(
 
 
 def test_revoke_oidc_and_password_sessions_and_preserve_other_user(
-    tmp_path, monkeypatch, provider
+    tmp_path,
+    monkeypatch,
+    provider,
 ):
     configure(tmp_path, monkeypatch, provider)
     alice = DirectoryIdentity(provider.guid, "alice@example.test", True)
     bob = DirectoryIdentity(uuid4(), "bob@example.test", False)
     employees = {alice.object_guid: alice, bob.object_guid: bob}
     monkeypatch.setattr(
-        ActiveDirectory, "lookup_identity", Mock(side_effect=employees.get)
+        ActiveDirectory,
+        "lookup_identity",
+        Mock(side_effect=employees.get),
     )
     monkeypatch.setattr(
         ActiveDirectory,
@@ -898,7 +955,8 @@ def test_revoke_oidc_and_password_sessions_and_preserve_other_user(
         assert client.get("/api/hub/me", headers=headers).status_code == 401
         assert (
             client.get(
-                "/api/hub/me", headers=_headers(alice_password["token"])
+                "/api/hub/me",
+                headers=_headers(alice_password["token"]),
             ).status_code
             == 401
         )
@@ -910,7 +968,8 @@ def test_revoke_oidc_and_password_sessions_and_preserve_other_user(
         )
         assert (
             client.get(
-                "/api/hub/me", headers=_headers(bob_password["token"])
+                "/api/hub/me",
+                headers=_headers(bob_password["token"]),
             ).status_code
             == 200
         )
@@ -937,7 +996,8 @@ def test_revoke_oidc_and_password_sessions_and_preserve_other_user(
 
 
 def test_local_sessions_can_be_revoked_without_configuring_oidc(
-    tmp_path, monkeypatch
+    tmp_path,
+    monkeypatch,
 ):
     from tests.unit.hub.test_control_app import _register
 
@@ -957,12 +1017,14 @@ def test_local_sessions_can_be_revoked_without_configuring_oidc(
 
 
 def test_offline_preflight_reports_oidc_probe_without_secrets(
-    tmp_path, monkeypatch, provider
+    tmp_path,
+    monkeypatch,
+    provider,
 ):
     configure(tmp_path, monkeypatch, provider)
     config = tmp_path / "hub.yaml"
     config.write_text(
-        f"version: 1\ncontrol_plane:\n  public_base_url: {_HUB}\n"
+        f"version: 1\ncontrol_plane:\n  public_base_url: {_HUB}\n",
     )
     monkeypatch.setenv("QWENPAW_HUB_DIR", str(tmp_path / "uninitialized"))
 
@@ -973,7 +1035,8 @@ def test_offline_preflight_reports_oidc_probe_without_secrets(
     assert json.loads(report.stdout)["oidc"]["key_probe"] == "skipped"
     assert not probe.called
     failed = runner.invoke(
-        hub_maintenance, ["check", "--config", str(config), "--probe-oidc"]
+        hub_maintenance,
+        ["check", "--config", str(config), "--probe-oidc"],
     )
     assert {
         "code": "OIDC_KEYS_UNAVAILABLE",

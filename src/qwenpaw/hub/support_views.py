@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Private saved filters for the employee and administrator support queues."""
 
 from __future__ import annotations
@@ -29,7 +30,8 @@ def _check_revision(row: sqlite3.Row | None, revision: int) -> None:
         raise HTTPException(404, "Saved support view unavailable")
     if row["revision"] != revision:
         raise HTTPException(
-            409, "Saved support view changed. Reload views and retry."
+            409,
+            "Saved support view changed. Reload views and retry.",
         )
 
 
@@ -55,7 +57,10 @@ class SupportViewStore:
         filters: dict,
     ) -> dict:
         encoded = json.dumps(
-            filters, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+            filters,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
         )
         identity = (owner, scope, key)
         name_key = name.casefold()
@@ -88,7 +93,8 @@ class SupportViewStore:
                 is not None
             ):
                 raise HTTPException(
-                    409, "A saved support view already has that name"
+                    409,
+                    "A saved support view already has that name",
                 )
             now = utc_now()
             if current is None:
@@ -112,7 +118,11 @@ class SupportViewStore:
             return _public(db.execute(select, identity).fetchone())
 
     def delete(
-        self, owner: str, scope: Scope, key: str, revision: int
+        self,
+        owner: str,
+        scope: Scope,
+        key: str,
+        revision: int,
     ) -> None:
         identity = (owner, scope, key)
         with connect_hub_database(self.database) as db:

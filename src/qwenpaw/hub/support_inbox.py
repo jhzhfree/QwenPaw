@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Durable notifications from committed support case events."""
 
 from pathlib import Path
@@ -23,7 +24,11 @@ class AcknowledgeNotices(BaseModel):
 
 
 def notify(
-    db, recipient: str | None, audience: Audience, key: str, revision: int
+    db,
+    recipient: str | None,
+    audience: Audience,
+    key: str,
+    revision: int,
 ) -> None:
     if recipient is not None:
         db.execute(
@@ -68,7 +73,7 @@ class SupportInbox:
             ):
                 raise HTTPException(404, "Support notification unavailable")
             filters = " AND n.read_at IS NULL" if unread_only else ""
-            parameters = [*scope]
+            parameters: list[object] = [*scope]
             if before is not None:
                 filters += " AND n.notification_id < ?"
                 parameters.append(before)
@@ -91,7 +96,10 @@ class SupportInbox:
             }
 
     def acknowledge(
-        self, actor: str, audience: Audience, ids: list[int]
+        self,
+        actor: str,
+        audience: Audience,
+        ids: list[int],
     ) -> dict:
         identifiers = tuple(dict.fromkeys(ids))
         placeholders = ",".join("?" for _ in identifiers)

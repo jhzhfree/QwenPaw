@@ -184,10 +184,15 @@ def _ad_session(client, monkeypatch, identity: DirectoryIdentity) -> str:
     return str(response.json()["token"])
 
 
-def _short_ad_session(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> str:
+def _short_ad_session(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> str:
     monkeypatch.setattr("qwenpaw.hub.auth._AD_TOKEN_TTL_SECONDS", 2)
     return _ad_session(
-        client, monkeypatch, DirectoryIdentity(uuid.uuid4(), "member@example.test", False),
+        client,
+        monkeypatch,
+        DirectoryIdentity(uuid.uuid4(), "member@example.test", False),
     )
 
 
@@ -195,8 +200,14 @@ def _ad_session_with_reader(client, monkeypatch, *, interval=0.25):
     identity = DirectoryIdentity(uuid.uuid4(), "member@example.test", False)
     lookup = Mock(return_value=identity)
     monkeypatch.setenv("QWENPAW_HUB_AD_READER_UPN", "reader@example.test")
-    monkeypatch.setattr("qwenpaw.hub.auth._AD_SESSION_RECHECK_SECONDS", interval)
-    monkeypatch.setattr("qwenpaw.hub.auth.ActiveDirectory.lookup_identity", lookup)
+    monkeypatch.setattr(
+        "qwenpaw.hub.auth._AD_SESSION_RECHECK_SECONDS",
+        interval,
+    )
+    monkeypatch.setattr(
+        "qwenpaw.hub.auth.ActiveDirectory.lookup_identity",
+        lookup,
+    )
     return _ad_session(client, monkeypatch, identity), lookup
 
 
@@ -296,7 +307,10 @@ def test_websocket_proxy_relays_real_text_and_binary_frames(
                 elif access == "expired":
                     token = _short_ad_session(client, monkeypatch)
                 else:
-                    token, lookup = _ad_session_with_reader(client, monkeypatch)
+                    token, lookup = _ad_session_with_reader(
+                        client,
+                        monkeypatch,
+                    )
                 with client.websocket_connect(
                     "/api/ws/echo?mode=test",
                     headers=_headers(token),
@@ -312,7 +326,13 @@ def test_websocket_proxy_relays_real_text_and_binary_frames(
                             websocket.receive_text()
                         assert caught.value.code == 4401
                 if access == "revoked":
-                    assert client.get("/api/hub/me", headers=_headers(token)).status_code == 401
+                    assert (
+                        client.get(
+                            "/api/hub/me",
+                            headers=_headers(token),
+                        ).status_code
+                        == 401
+                    )
         finally:
             server.shutdown()
             thread.join(timeout=2)
@@ -520,7 +540,8 @@ def test_public_bind_starts_with_configured_administrator_access(
         monkeypatch.setenv("QWENPAW_HUB_AD_URL", "ldaps://dc.example.test")
         monkeypatch.setenv("QWENPAW_HUB_AD_BASE_DN", "DC=example,DC=test")
         monkeypatch.setenv(
-            "QWENPAW_HUB_AD_ADMIN_GROUP_DN", "CN=Hub Admins,DC=example,DC=test",
+            "QWENPAW_HUB_AD_ADMIN_GROUP_DN",
+            "CN=Hub Admins,DC=example,DC=test",
         )
     else:
         database = tmp_path / "control.db"
@@ -1299,7 +1320,11 @@ def test_proxy_does_not_time_out_stream_after_response_headers(
 
 
 @pytest.mark.parametrize("wait_for_headers", [False, True])
-def test_proxy_stops_ad_requests_at_session_expiry(tmp_path, monkeypatch, wait_for_headers):
+def test_proxy_stops_ad_requests_at_session_expiry(
+    tmp_path,
+    monkeypatch,
+    wait_for_headers,
+):
     closed = False
 
     class _DirectoryResponseStream(httpx.AsyncByteStream):
@@ -1346,7 +1371,9 @@ def test_directory_revocation_ends_open_event_stream(tmp_path, monkeypatch):
     async def proxy_handler(request: httpx.Request) -> httpx.Response:
         await request.aread()
         return httpx.Response(
-            200, stream=_Events(), headers={"Content-Type": "text/event-stream"},
+            200,
+            stream=_Events(),
+            headers={"Content-Type": "text/event-stream"},
         )
 
     with _client(tmp_path, httpx.MockTransport(proxy_handler)) as client:
@@ -1359,10 +1386,17 @@ def test_directory_revocation_ends_open_event_stream(tmp_path, monkeypatch):
     assert denied.status_code == 401
 
 
-def test_directory_reader_outage_denies_access_without_revoking_session(tmp_path, monkeypatch):
+def test_directory_reader_outage_denies_access_without_revoking_session(
+    tmp_path,
+    monkeypatch,
+):
     monkeypatch.setattr("qwenpaw.hub.auth._AD_SESSION_RETRY_SECONDS", 0)
     with _client(tmp_path) as client:
-        token, lookup = _ad_session_with_reader(client, monkeypatch, interval=0)
+        token, lookup = _ad_session_with_reader(
+            client,
+            monkeypatch,
+            interval=0,
+        )
         lookup.side_effect = DirectoryUnavailable("private endpoint details")
         unavailable = client.get("/api/auth/verify", headers=_headers(token))
         lookup.side_effect = None
@@ -1699,7 +1733,9 @@ def test_hub_lists_use_server_side_pagination_and_filters(
         assert username_filter.status_code == 200
         assert username_filter.json()["total"] == 1
         assert exact_owner.status_code == 200
-        assert [item["runtime_id"] for item in exact_owner.json()["items"]] == [
+        assert [
+            item["runtime_id"] for item in exact_owner.json()["items"]
+        ] == [
             "runtime-3",
         ]
 
@@ -2516,7 +2552,9 @@ def test_auth_status_disables_local_bootstrap_when_ad_is_configured(
     hub_client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert hub_client.get("/api/auth/status").json()["auth_sources"] == ["local"]
+    assert hub_client.get("/api/auth/status").json()["auth_sources"] == [
+        "local",
+    ]
 
     monkeypatch.setenv("QWENPAW_HUB_AD_BASE_DN", "DC=example,DC=test")
     monkeypatch.setenv("QWENPAW_HUB_AD_URL", "ldap://dc.example.test:389")
@@ -2527,10 +2565,13 @@ def test_auth_status_disables_local_bootstrap_when_ad_is_configured(
     assert status.json()["registration_enabled"] is False
     assert "dc.example.test" not in status.text
     assert "DC=example" not in status.text
-    assert hub_client.post(
-        "/api/auth/register",
-        json={"username": "owner", "password": "safe-password"},
-    ).status_code == 403
+    assert (
+        hub_client.post(
+            "/api/auth/register",
+            json={"username": "owner", "password": "safe-password"},
+        ).status_code
+        == 403
+    )
 
 
 def test_hub_login_validation_does_not_return_password(
@@ -2543,7 +2584,8 @@ def test_hub_login_validation_does_not_return_password(
 
 
 def test_ad_login_creates_identity_and_account_mutations_return_forbidden(
-    admin_client, monkeypatch,
+    admin_client,
+    monkeypatch,
 ):
     client, local_token = admin_client
     monkeypatch.setenv("QWENPAW_HUB_AD_URL", "ldaps://dc.example.test")
@@ -2552,12 +2594,20 @@ def test_ad_login_creates_identity_and_account_mutations_return_forbidden(
         "password": "secret",
         "auth_source": "ad",
     }
-    assert client.get(
-        "/api/hub/me", headers={"Authorization": f"Bearer {local_token}"},
-    ).status_code == 401
-    assert client.post(
-        "/api/auth/login", json={**credentials, "auth_source": "local"},
-    ).status_code == 401
+    assert (
+        client.get(
+            "/api/hub/me",
+            headers={"Authorization": f"Bearer {local_token}"},
+        ).status_code
+        == 401
+    )
+    assert (
+        client.post(
+            "/api/auth/login",
+            json={**credentials, "auth_source": "local"},
+        ).status_code
+        == 401
+    )
     with patch(
         "qwenpaw.hub.auth.ActiveDirectory.authenticate",
         side_effect=DirectoryUnavailable("sensitive connection details"),
@@ -2574,7 +2624,8 @@ def test_ad_login_creates_identity_and_account_mutations_return_forbidden(
         result = client.post("/api/auth/login", json=credentials)
         assert result.status_code == 200
         verify.assert_called_once_with(
-            credentials["username"], credentials["password"],
+            credentials["username"],
+            credentials["password"],
         )
         admin_login = client.post(
             "/api/auth/login",
@@ -2588,27 +2639,35 @@ def test_ad_login_creates_identity_and_account_mutations_return_forbidden(
     assert admin_login.json()["user"]["role"] == "admin"
     admin_headers = {"Authorization": f"Bearer {admin_login.json()['token']}"}
     audit = client.get(
-        "/api/hub/admin/audit?action=auth.login", headers=admin_headers,
+        "/api/hub/admin/audit?action=auth.login",
+        headers=admin_headers,
     ).json()["items"]
     assert any(
         event["detail"].get("reason") == "directory_unavailable"
         and event["detail"].get("requested_auth_source") == "ad"
         for event in audit
     )
-    assert any(
-        event["detail"].get("auth_source") == "ad" for event in audit
-    )
+    assert any(event["detail"].get("auth_source") == "ad" for event in audit)
     member_headers = {"Authorization": f"Bearer {result.json()['token']}"}
-    assert client.get("/api/hub/me", headers=member_headers).json()[
-        "user_id"
-    ] == user["user_id"]
-    assert client.post(
-        "/api/hub/me/password", headers=member_headers,
-        json={"new_password": "replacement"},
-    ).status_code == 403
+    assert (
+        client.get("/api/hub/me", headers=member_headers).json()["user_id"]
+        == user["user_id"]
+    )
+    assert (
+        client.post(
+            "/api/hub/me/password",
+            headers=member_headers,
+            json={"new_password": "replacement"},
+        ).status_code
+        == 403
+    )
     account = f"/api/hub/admin/users/{user['user_id']}"
     for method, path, body in (
-        ("POST", "/api/hub/admin/users", {"username": "local", "password": "12345678"}),
+        (
+            "POST",
+            "/api/hub/admin/users",
+            {"username": "local", "password": "12345678"},
+        ),
         ("PATCH", account, {"disabled": True, "role": "admin"}),
         ("POST", f"{account}/password", {"new_password": "replacement"}),
         ("GET", "/api/hub/admin/invite-batches", None),
@@ -2618,17 +2677,31 @@ def test_ad_login_creates_identity_and_account_mutations_return_forbidden(
         denied = client.request(method, path, json=body, headers=admin_headers)
         assert denied.status_code == 403, (method, path, denied.text)
     users = client.get("/api/hub/admin/users", headers=admin_headers).json()
-    assert {item["username"] for item in users["items"]} == {member.upn, administrator.upn}
-    settings = client.get("/api/hub/admin/settings", headers=admin_headers).json()
+    assert {item["username"] for item in users["items"]} == {
+        member.upn,
+        administrator.upn,
+    }
+    settings = client.get(
+        "/api/hub/admin/settings",
+        headers=admin_headers,
+    ).json()
     settings["config"]["control_plane"]["registration"]["mode"] = "open"
-    assert client.put(
-        "/api/hub/admin/settings", headers=admin_headers,
-        json={"config": settings["config"], "revision": settings["revision"]},
-    ).status_code == 403
+    assert (
+        client.put(
+            "/api/hub/admin/settings",
+            headers=admin_headers,
+            json={
+                "config": settings["config"],
+                "revision": settings["revision"],
+            },
+        ).status_code
+        == 403
+    )
 
 
 def test_managed_enterprise_query_checks_model_and_runtime_before_delivery(
-    tmp_path, monkeypatch
+    tmp_path,
+    monkeypatch,
 ):
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
@@ -2655,7 +2728,7 @@ def test_managed_enterprise_query_checks_model_and_runtime_before_delivery(
             base_url="https://model.example.test",
             api_key="fixture",
             quota_scope="enterprise",
-        )
+        ),
     )
     model = ModelBody(
         connection_id=connection["id"],
@@ -2673,7 +2746,7 @@ def test_managed_enterprise_query_checks_model_and_runtime_before_delivery(
             serialization.Encoding.PEM,
             serialization.PrivateFormat.PKCS8,
             serialization.NoEncryption(),
-        )
+        ),
     )
     status_file = tmp_path / "status"
     status_file.write_text("s" * 64)
@@ -2688,8 +2761,8 @@ def test_managed_enterprise_query_checks_model_and_runtime_before_delivery(
                 "jira_endpoint": "https://gateway.example.test/mcp/acme/jira/modern",
                 "chat_tools_enabled": True,
                 "chat_model_id": model_id,
-            }
-        )
+            },
+        ),
     )
     monkeypatch.setenv("QWENPAW_HUB_ENTERPRISE_CONFIG_FILE", str(config))
 
@@ -2701,7 +2774,7 @@ def test_managed_enterprise_query_checks_model_and_runtime_before_delivery(
         _, current, _ = catalog.resolve("fixture", model_id)
         catalog.save_model(
             model.model_copy(
-                update={"revision": current["revision"], "enabled": False}
+                update={"revision": current["revision"], "enabled": False},
             ),
             model_id,
         )
@@ -2754,7 +2827,8 @@ def test_managed_enterprise_query_checks_model_and_runtime_before_delivery(
         ]
         assert (
             client.get(
-                f"/api/{QUERY_CONTRACT_PATH}", headers=employee
+                f"/api/{QUERY_CONTRACT_PATH}",
+                headers=employee,
             ).status_code
             == 404
         )
@@ -2787,7 +2861,7 @@ def test_managed_enterprise_query_checks_model_and_runtime_before_delivery(
                 == "Authorized fixture"
             )
             mismatched_grant = state.auth_service.sign_token_payload(
-                {**claims, "model_id": None}
+                {**claims, "model_id": None},
             )
             assert (
                 listener.post(
@@ -2815,31 +2889,51 @@ def test_managed_enterprise_query_checks_model_and_runtime_before_delivery(
             assert len(forwarded) == 2
 
 
-def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, monkeypatch):
+def test_employee_enterprise_access_uses_current_directory_identity(
+    tmp_path,
+    monkeypatch,
+):
     import jwt
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
 
-    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    private_key = rsa.generate_private_key(
+        public_exponent=65537,
+        key_size=2048,
+    )
     key_path = tmp_path / "issuer.pem"
-    key_path.write_bytes(private_key.private_bytes(
-        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption(),
-    ))
+    key_path.write_bytes(
+        private_key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        ),
+    )
     secret = "s" * 48
     status_path = tmp_path / "status"
     status_path.write_text(secret)
     akb_path = tmp_path / "akb"
     akb_path.write_text("test-employee-api-key")
     config = tmp_path / "enterprise.json"
-    config.write_text(json.dumps({
-        "issuer": "https://hub.example.test/identity", "instance": "qwenpaw-test",
-        "signing_key_file": str(key_path), "workload_status_secret_file": str(status_path),
-        "knowledge": {"origin": "https://akb.example.test", "audience": "akb", "api_key_file": str(akb_path)},
-        "jira_endpoint": "https://mcp.example.test/mcp/acme/jira/modern",
-        "jira_browse_url": "https://jira.example.test/tracker/",
-        "oa_endpoint": "https://mcp.example.test/mcp/acme/oa/modern",
-        "chat_tools_enabled": True,
-    }))
+    config.write_text(
+        json.dumps(
+            {
+                "issuer": "https://hub.example.test/identity",
+                "instance": "qwenpaw-test",
+                "signing_key_file": str(key_path),
+                "workload_status_secret_file": str(status_path),
+                "knowledge": {
+                    "origin": "https://akb.example.test",
+                    "audience": "akb",
+                    "api_key_file": str(akb_path),
+                },
+                "jira_endpoint": "https://mcp.example.test/mcp/acme/jira/modern",
+                "jira_browse_url": "https://jira.example.test/tracker/",
+                "oa_endpoint": "https://mcp.example.test/mcp/acme/oa/modern",
+                "chat_tools_enabled": True,
+            },
+        ),
+    )
     monkeypatch.setenv("QWENPAW_HUB_ENTERPRISE_CONFIG_FILE", str(config))
     employees = {}
     received_jtis = set()
@@ -2854,38 +2948,70 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
     def upstream(request: httpx.Request) -> httpx.Response:
         if request.url.host == "akb.example.test":
             assert request.headers["X-API-Key"] == "test-employee-api-key"
-            claims = jwt.decode(request.headers["X-QwenPaw-Identity"], private_key.public_key(),
-                                algorithms=["RS256"], audience="akb")
+            claims = jwt.decode(
+                request.headers["X-QwenPaw-Identity"],
+                private_key.public_key(),
+                algorithms=["RS256"],
+                audience="akb",
+            )
             employee = employees[claims["sub"]]
             assert claims["qwenpaw_instance_id"] == "qwenpaw-test"
             assert claims["jti"] not in received_jtis
             received_jtis.add(claims["jti"])
             library = "KB_" + employee.upper()
-            allowed_libraries = [library, *(extra_libraries if employee == "alice" else [])]
+            allowed_libraries = [
+                library,
+                *(extra_libraries if employee == "alice" else []),
+            ]
             if request.method == "GET":
-                data = [{"knowledgeBaseId": item, "name": "Handbook" if item == "KB_SHARED" else "Procurement", "description": "Purchase policy"}
-                        for item in allowed_libraries]
-            else:
-                requested = json.loads(request.content)["knowledgeBaseId"]
-                assert requested in allowed_libraries
-                searched_libraries.append(requested)
-                if requested in unavailable_libraries:
-                    return httpx.Response(503)
-                data = {"chunks": [{"content": employee + " policy"}]}
-                if request.url.params.get("view") == "excerpt":
-                    data["chunks"][0].update({
-                        "title": "Purchasing handbook", "metadata": {
-                            "source_name": "Procurement office", "page_no": 2,
+                data = [
+                    {
+                        "knowledgeBaseId": item,
+                        "name": "Handbook"
+                        if item == "KB_SHARED"
+                        else "Procurement",
+                        "description": "Purchase policy",
+                    }
+                    for item in allowed_libraries
+                ]
+                return httpx.Response(
+                    200,
+                    json={"success": True, "data": data},
+                )
+            requested = json.loads(request.content)["knowledgeBaseId"]
+            assert requested in allowed_libraries
+            searched_libraries.append(requested)
+            if requested in unavailable_libraries:
+                return httpx.Response(503)
+            knowledge_data: dict[str, list[dict]] = {
+                "chunks": [{"content": employee + " policy"}],
+            }
+            if request.url.params.get("view") == "excerpt":
+                knowledge_data["chunks"][0].update(
+                    {
+                        "title": "Purchasing handbook",
+                        "metadata": {
+                            "source_name": "Procurement office",
+                            "page_no": 2,
                             "evidence_code": "EV_GUIDE_02",
                             "source_uri": "internal-storage://restricted",
                             "permission_tags": [secret],
                         },
-                    })
-            return httpx.Response(200, json={"success": True, "data": data})
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={"success": True, "data": knowledge_data},
+            )
 
         encoded = request.headers["Authorization"].removeprefix("Bearer ")
         assert jwt.get_unverified_header(encoded)["typ"] == "at+jwt"
-        claims = jwt.decode(encoded, private_key.public_key(), algorithms=["RS256"], audience=str(request.url))
+        claims = jwt.decode(
+            encoded,
+            private_key.public_key(),
+            algorithms=["RS256"],
+            audience=str(request.url),
+        )
         employee = employees[claims["client_id"]]
         assert claims["sub"] == claims["client_id"]
         assert len(claims["workload_generation"]) == 64
@@ -2896,23 +3022,45 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
                 if str(request.url).endswith("/oa/modern"):
                     return httpx.Response(429, json={"secret": secret})
                 if not call["params"].get("cursor"):
-                    result = {"tools": [{"name": "get_jira_issue"}], "nextCursor": "second"}
+                    result = {
+                        "tools": [{"name": "get_jira_issue"}],
+                        "nextCursor": "second",
+                    }
                 else:
                     assert call["params"]["cursor"] == "second"
                     result = {"tools": [{"name": "list_jira_issues"}]}
             else:
                 if str(request.url).endswith("/oa/modern"):
                     return httpx.Response(403, json={"private": secret})
-                result = {"tools": [{"name": "get_jira_issue",
-                                     "_meta": {"io.enterprisemcp/jiraProjectGrants": ["OPS"]}}]}
-                if call["params"]["_meta"].get("io.enterprisemcp/includeJiraProjectGrants") and employee == "alice":
-                    result["tools"].append({
-                        "name": "search_jira_issues",
-                        "_meta": {"io.enterprisemcp/jiraProjectGrants": ["OPS"]},
-                    })
+                result = {
+                    "tools": [
+                        {
+                            "name": "get_jira_issue",
+                            "_meta": {
+                                "io.enterprisemcp/jiraProjectGrants": ["OPS"],
+                            },
+                        },
+                    ],
+                }
+                if (
+                    call["params"]["_meta"].get(
+                        "io.enterprisemcp/includeJiraProjectGrants",
+                    )
+                    and employee == "alice"
+                ):
+                    result["tools"].append(
+                        {
+                            "name": "search_jira_issues",
+                            "_meta": {
+                                "io.enterprisemcp/jiraProjectGrants": ["OPS"],
+                            },
+                        },
+                    )
         elif call["method"] == "resources/read":
             assert request.headers["Mcp-Name"] == call["params"]["uri"]
-            result = {"contents": [{"text": json.dumps({"state": "APPROVED"})}]}
+            result = {
+                "contents": [{"text": json.dumps({"state": "APPROVED"})}],
+            }
         else:
             arguments = call["params"]["arguments"]
             key = call["params"]["name"]
@@ -2923,9 +3071,14 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
                 if issue in jira_failures:
                     return httpx.Response(jira_failures[issue])
                 data = (
-                    {"code": "ASSET_UNAVAILABLE"} if arguments["issue_key"] == "OPS-9" else {
-                        "summary": employee + " Jira issue", "issue_key": arguments["issue_key"],
-                        "asset_id": arguments["asset_id"], "status": "Open", "issue_type": "Task",
+                    {"code": "ASSET_UNAVAILABLE"}
+                    if arguments["issue_key"] == "OPS-9"
+                    else {
+                        "summary": employee + " Jira issue",
+                        "issue_key": arguments["issue_key"],
+                        "asset_id": arguments["asset_id"],
+                        "status": "Open",
+                        "issue_type": "Task",
                     }
                 )
             elif key == "list_jira_issues":
@@ -2936,12 +3089,20 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
                 else:
                     assert arguments["updated_within_days"] == 30
                     data = {
-                        "asset_id": "OPS", "start_at": arguments["start_at"], "has_more": False,
-                        "issues": [{
-                            "issue_key": "OPS-41" if arguments["start_at"] == 10 else "OTHER-41",
-                            "summary": "New project results", "status": "Open", "issue_type": "Task",
-                            "internal": secret,
-                        }],
+                        "asset_id": "OPS",
+                        "start_at": arguments["start_at"],
+                        "has_more": False,
+                        "issues": [
+                            {
+                                "issue_key": "OPS-41"
+                                if arguments["start_at"] == 10
+                                else "OTHER-41",
+                                "summary": "New project results",
+                                "status": "Open",
+                                "issue_type": "Task",
+                                "internal": secret,
+                            },
+                        ],
                     }
             elif key == "get_oa_work_order":
                 data = {"asset_id": "OA-1", "version": 1, "status": "PENDING"}
@@ -2953,11 +3114,22 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
                     data = {"outcome": "APPLIED", "receipt_id": "fixture"}
                 else:
                     pending.add(request_key)
-                    data = {"code": "WRITE_APPROVAL_REQUIRED", "write_request_id": "fixture"}
+                    data = {
+                        "code": "WRITE_APPROVAL_REQUIRED",
+                        "write_request_id": "fixture",
+                    }
             result = {"structuredContent": data}
-        return httpx.Response(200, json={"jsonrpc": "2.0", "id": call["id"], "result": result})
+        return httpx.Response(
+            200,
+            json={"jsonrpc": "2.0", "id": call["id"], "result": result},
+        )
 
-    from qwenpaw.enterprise_chat import QUERY_ID_HEADER, QUERY_PATH, TOOL_PATH, TURN_HEADER
+    from qwenpaw.enterprise_chat import (
+        QUERY_ID_HEADER,
+        QUERY_PATH,
+        TOOL_PATH,
+        TURN_HEADER,
+    )
 
     turn_headers = []
 
@@ -2969,14 +3141,19 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         return httpx.Response(200, stream=_ProxyStream())
 
     with _client(
-        tmp_path, httpx.MockTransport(runtime),
+        tmp_path,
+        httpx.MockTransport(runtime),
         enterprise_transport=httpx.MockTransport(upstream),
     ) as client:
         assert client.get("/api/hub/enterprise").status_code == 401
         alice_token, lookup = _ad_session_with_reader(client, monkeypatch)
         alice_identity = lookup.return_value
         alice = client.get("/api/hub/me", headers=_headers(alice_token)).json()
-        bob_identity = DirectoryIdentity(uuid.uuid4(), "bob@example.test", False)
+        bob_identity = DirectoryIdentity(
+            uuid.uuid4(),
+            "bob@example.test",
+            False,
+        )
         identities = {
             alice_identity.object_guid: alice_identity,
             bob_identity.object_guid: bob_identity,
@@ -2985,7 +3162,10 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         bob_token = _ad_session(client, monkeypatch, bob_identity)
         bob = client.get("/api/hub/me", headers=_headers(bob_token)).json()
         grants = {}
-        for name, user, token in [("alice", alice, alice_token), ("bob", bob, bob_token)]:
+        for name, user, token in [
+            ("alice", alice, alice_token),
+            ("bob", bob, bob_token),
+        ]:
             headers = _headers(token)
             info = client.get("/api/hub/enterprise", headers=headers).json()
             employees[user["user_id"]] = employees[info["client_id"]] = name
@@ -2994,10 +3174,15 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         alice_headers = _headers(alice_token)
         bob_headers = _headers(bob_token)
         path = "/api/hub/enterprise"
-        with patch("qwenpaw.hub.ad_auth.ActiveDirectory.probe_session_reader") as reader_probe:
+        with patch(
+            "qwenpaw.hub.ad_auth.ActiveDirectory.probe_session_reader",
+        ) as reader_probe:
             report = client.post(path + "/me/check", headers=bob_headers)
             reader_probe.assert_not_called()
-        assert report.status_code == 200 and "no-store" in report.headers["Cache-Control"]
+        assert (
+            report.status_code == 200
+            and "no-store" in report.headers["Cache-Control"]
+        )
         assert report.json()["checks"] == {
             "knowledge": {"status": "ready", "base_count": 1},
             "jira": {"status": "partial", "visible_tools": ["get_jira_issue"]},
@@ -3005,329 +3190,1035 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         }
         assert "KB_BOB" not in report.text and secret not in report.text
         assert not order_payloads
-        assert client.post(path + "/knowledge/search", headers=alice_headers, json={
-            "question": "Purchase", "base": "KB_BOB",
-        }).status_code == 403
-        assert client.post(path + "/knowledge/search", headers=bob_headers, json={
-            "question": "Purchase",
-        }).json()["results"][0]["chunks"][0]["content"] == "bob policy"
+        assert (
+            client.post(
+                path + "/knowledge/search",
+                headers=alice_headers,
+                json={
+                    "question": "Purchase",
+                    "base": "KB_BOB",
+                },
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                path + "/knowledge/search",
+                headers=bob_headers,
+                json={
+                    "question": "Purchase",
+                },
+            ).json()["results"][0]["chunks"][0]["content"]
+            == "bob policy"
+        )
         extra_libraries.append("KB_SHARED")
         presets = path + "/knowledge/presets"
-        preset = client.post(presets, headers=alice_headers, json={
-            "name": "Monthly review", "bases": ["KB_SHARED"], "top_k": 2,
-        })
+        preset = client.post(
+            presets,
+            headers=alice_headers,
+            json={
+                "name": "Monthly review",
+                "bases": ["KB_SHARED"],
+                "top_k": 2,
+            },
+        )
         assert preset.status_code == 201
         preset_id = preset.json()["preset_id"]
         preset_url = presets + "/" + preset_id
-        assert client.post(presets, headers=alice_headers, json={
-            "name": "Outside scope", "bases": ["KB_BOB"],
-        }).status_code == 403
-        assert client.patch(preset_url, headers=alice_headers, json={"name": "Operations"}).json()["name"] == "Operations"
-        assert client.put(preset_url + "/default", headers=alice_headers, json={"enabled": True}).json()["is_default"]
-        applied = client.post(preset_url + "/apply", headers=alice_headers).json()
-        assert applied["top_k"] == 2 and applied["libraries"][0]["id"] == "KB_SHARED"
+        assert (
+            client.post(
+                presets,
+                headers=alice_headers,
+                json={
+                    "name": "Outside scope",
+                    "bases": ["KB_BOB"],
+                },
+            ).status_code
+            == 403
+        )
+        assert (
+            client.patch(
+                preset_url,
+                headers=alice_headers,
+                json={"name": "Operations"},
+            ).json()["name"]
+            == "Operations"
+        )
+        assert client.put(
+            preset_url + "/default",
+            headers=alice_headers,
+            json={"enabled": True},
+        ).json()["is_default"]
+        applied = client.post(
+            preset_url + "/apply",
+            headers=alice_headers,
+        ).json()
+        assert (
+            applied["top_k"] == 2
+            and applied["libraries"][0]["id"] == "KB_SHARED"
+        )
         preset_scope = preset_url + "/scope"
         replacement = {"bases": ["KB_SHARED", "KB_ALICE"], "top_k": 4}
         assert client.get(preset_scope, headers=bob_headers).status_code == 404
-        assert client.put(preset_scope, headers=bob_headers, json=replacement).status_code == 404
-        assert client.put(preset_scope, headers=alice_headers, json={"bases": []}).status_code == 422
-        amended = client.put(preset_scope, headers=alice_headers, json=replacement)
-        assert amended.json() == {**replacement, "preset_id": preset_id, "name": "Operations", "is_default": True}
+        assert (
+            client.put(
+                preset_scope,
+                headers=bob_headers,
+                json=replacement,
+            ).status_code
+            == 404
+        )
+        assert (
+            client.put(
+                preset_scope,
+                headers=alice_headers,
+                json={"bases": []},
+            ).status_code
+            == 422
+        )
+        amended = client.put(
+            preset_scope,
+            headers=alice_headers,
+            json=replacement,
+        )
+        assert amended.json() == {
+            **replacement,
+            "preset_id": preset_id,
+            "name": "Operations",
+            "is_default": True,
+        }
         review = client.get(preset_scope, headers=alice_headers)
         assert "no-store" in review.headers["Cache-Control"]
         assert review.json()["unavailable_count"] == 0
-        assert [row["id"] for row in review.json()["available"]] == replacement["bases"]
+        assert [
+            row["id"] for row in review.json()["available"]
+        ] == replacement["bases"]
         excerpts = path + "/knowledge/excerpts"
         search = {"question": "Purchase", "bases": ["KB_SHARED", "KB_ALICE"]}
         response = client.post(excerpts, headers=alice_headers, json=search)
         assert "no-store" in response.headers["Cache-Control"]
         receipt_id = response.headers[QUERY_ID_HEADER]
         assert receipt_id == response.json()["query_id"]
-        metadata = client.get(path + "/me/queries/" + receipt_id, headers=alice_headers)
+        metadata = client.get(
+            path + "/me/queries/" + receipt_id,
+            headers=alice_headers,
+        )
         assert metadata.status_code == 200
         assert metadata.json()["source"] == "knowledge_console"
-        assert metadata.json()["reads"] == [{"service": "knowledge", "status": 200}] * 2
-        assert "Purchase" not in metadata.text and "KB_ALICE" not in metadata.text
-        attachment = client.get(path + "/me/queries/" + receipt_id + "/download", headers=alice_headers)
+        assert (
+            metadata.json()["reads"]
+            == [{"service": "knowledge", "status": 200}] * 2
+        )
+        assert (
+            "Purchase" not in metadata.text and "KB_ALICE" not in metadata.text
+        )
+        attachment = client.get(
+            path + "/me/queries/" + receipt_id + "/download",
+            headers=alice_headers,
+        )
         assert attachment.json() == metadata.json()
-        assert attachment.headers["Content-Disposition"] == f'attachment; filename="enterprise-query-{receipt_id}.json"'
+        assert (
+            attachment.headers["Content-Disposition"]
+            == f'attachment; filename="enterprise-query-{receipt_id}.json"'
+        )
         assert "no-store" in attachment.headers["Cache-Control"]
 
-        recent = client.get(path + "/me/queries", headers=alice_headers,
-                            params={"source": "knowledge_console"}).json()["items"]
+        recent = client.get(
+            path + "/me/queries",
+            headers=alice_headers,
+            params={"source": "knowledge_console"},
+        ).json()["items"]
         assert [item["query_id"] for item in recent] == [receipt_id]
-        assert client.get(path + "/me/queries", headers=alice_headers,
-                          params={"source": "unknown"}).status_code == 422
+        assert (
+            client.get(
+                path + "/me/queries",
+                headers=alice_headers,
+                params={"source": "unknown"},
+            ).status_code
+            == 422
+        )
 
-        assert [row["base"]["id"] for row in response.json()["results"]] == search["bases"]
+        assert [
+            row["base"]["id"] for row in response.json()["results"]
+        ] == search["bases"]
         assert response.json()["results"][0]["chunks"][0] == {
-            "content": "alice policy", "title": "Purchasing handbook", "truncated": False,
-            "source_name": "Procurement office", "page_no": 2,
+            "content": "alice policy",
+            "title": "Purchasing handbook",
+            "truncated": False,
+            "source_name": "Procurement office",
+            "page_no": 2,
             "evidence_code": "EV_GUIDE_02",
         }
         assert secret not in response.text
         before = list(searched_libraries)
-        for invalid in ({"base": "KB_ALICE"}, {"bases": ["KB_ALICE", "KB_ALICE"]}, {"bases": []}):
-            assert client.post(excerpts, headers=alice_headers, json={**search, **invalid}).status_code == 422
-        assert client.post(excerpts, headers=alice_headers, json={
-            **search, "bases": ["KB_ALICE", "KB_BOB"],
-        }).status_code == 403
+        for invalid in (
+            {"base": "KB_ALICE"},
+            {"bases": ["KB_ALICE", "KB_ALICE"]},
+            {"bases": []},
+        ):
+            assert (
+                client.post(
+                    excerpts,
+                    headers=alice_headers,
+                    json={**search, **invalid},
+                ).status_code
+                == 422
+            )
+        assert (
+            client.post(
+                excerpts,
+                headers=alice_headers,
+                json={
+                    **search,
+                    "bases": ["KB_ALICE", "KB_BOB"],
+                },
+            ).status_code
+            == 403
+        )
         assert searched_libraries == before
         unavailable_libraries.add("KB_SHARED")
-        partial = client.post(excerpts, headers=alice_headers, json=search).json()
+        partial = client.post(
+            excerpts,
+            headers=alice_headers,
+            json=search,
+        ).json()
         assert partial["unavailable"] == ["KB_SHARED"]
-        assert partial["failures"] == [{"base_id": "KB_SHARED", "status": 502, "reason": "unavailable"}]
+        assert partial["failures"] == [
+            {"base_id": "KB_SHARED", "status": 502, "reason": "unavailable"},
+        ]
         assert partial["results"][0]["base"]["id"] == "KB_ALICE"
-        exported = client.post(excerpts + "/download", headers=alice_headers, json={
-            "question": "Download this private test", "base": "KB_ALICE", "top_k": 1,
-        })
-        assert exported.status_code == 200 and "attachment" in exported.headers["Content-Disposition"]
+        exported = client.post(
+            excerpts + "/download",
+            headers=alice_headers,
+            json={
+                "question": "Download this private test",
+                "base": "KB_ALICE",
+                "top_k": 1,
+            },
+        )
+        assert (
+            exported.status_code == 200
+            and "attachment" in exported.headers["Content-Disposition"]
+        )
         assert "Download this private test" not in exported.text
         assert exported.json()["results"][0]["base"]["id"] == "KB_ALICE"
-        assert client.post(excerpts + "/download", headers=alice_headers, json={
-            "question": "Purchase", "base": "KB_BOB",
-        }).status_code == 403
+        assert (
+            client.post(
+                excerpts + "/download",
+                headers=alice_headers,
+                json={
+                    "question": "Purchase",
+                    "base": "KB_BOB",
+                },
+            ).status_code
+            == 403
+        )
 
-        single = client.post(excerpts, headers=alice_headers, json={
-            "question": "Purchase", "base": "KB_ALICE", "top_k": 1,
-        }).json()
+        single = client.post(
+            excerpts,
+            headers=alice_headers,
+            json={
+                "question": "Purchase",
+                "base": "KB_ALICE",
+                "top_k": 1,
+            },
+        ).json()
         assert single["top_k"] == 1
         history = path + "/me/query-history"
         date = metadata.json()["created_at"][:10]
-        query = {"limit": 1, "source": "knowledge_console", "since": date, "until": date, "outcome": "success"}
+        query = {
+            "limit": 1,
+            "source": "knowledge_console",
+            "since": date,
+            "until": date,
+            "outcome": "success",
+        }
         first = client.get(history, headers=alice_headers, params=query).json()
-        assert first["items"][0]["query_id"] == single["query_id"] and first["next_before"] == single["query_id"]
-        second = client.get(history, headers=alice_headers, params={**query, "before": first["next_before"]}).json()
-        assert second["items"] and second["items"][0]["query_id"] != first["items"][0]["query_id"]
-        assert client.get(history, headers=alice_headers, params={**query, "before": first["next_before"], "outcome": "error"}).status_code == 404
-        assert client.get(history, headers=alice_headers, params={"since": "2026-02-01", "until": "2026-01-01"}).status_code == 422
+        assert (
+            first["items"][0]["query_id"] == single["query_id"]
+            and first["next_before"] == single["query_id"]
+        )
+        second = client.get(
+            history,
+            headers=alice_headers,
+            params={**query, "before": first["next_before"]},
+        ).json()
+        assert (
+            second["items"]
+            and second["items"][0]["query_id"] != first["items"][0]["query_id"]
+        )
+        assert (
+            client.get(
+                history,
+                headers=alice_headers,
+                params={
+                    **query,
+                    "before": first["next_before"],
+                    "outcome": "error",
+                },
+            ).status_code
+            == 404
+        )
+        assert (
+            client.get(
+                history,
+                headers=alice_headers,
+                params={"since": "2026-02-01", "until": "2026-01-01"},
+            ).status_code
+            == 422
+        )
 
-        assert client.post(excerpts, headers=alice_headers, json={**search, "top_k": 6}).status_code == 422
+        assert (
+            client.post(
+                excerpts,
+                headers=alice_headers,
+                json={**search, "top_k": 6},
+            ).status_code
+            == 422
+        )
         assert [item["id"] for item in single["selected"]] == ["KB_ALICE"]
         plan = path + "/knowledge/plan"
         before = list(searched_libraries)
         extra_libraries.extend(["KB_EXTRA1", "KB_EXTRA2", "KB_EXTRA3"])
         catalog = path + "/knowledge/catalog"
-        filtered = client.get(catalog, headers=alice_headers, params={"q": " EXTRA ", "limit": 2})
+        filtered = client.get(
+            catalog,
+            headers=alice_headers,
+            params={"q": " EXTRA ", "limit": 2},
+        )
         assert "no-store" in filtered.headers["Cache-Control"]
-        assert filtered.json()["total"] == 3 and filtered.json()["next_offset"] == 2
-        next_page = client.get(catalog, headers=alice_headers,
-                               params={"q": "extra", "limit": 2, "offset": 2}).json()
+        assert (
+            filtered.json()["total"] == 3
+            and filtered.json()["next_offset"] == 2
+        )
+        next_page = client.get(
+            catalog,
+            headers=alice_headers,
+            params={"q": "extra", "limit": 2, "offset": 2},
+        ).json()
         assert [item["id"] for item in next_page["items"]] == ["KB_EXTRA3"]
         assert next_page["next_offset"] is None
-        assert client.get(catalog, headers=alice_headers, params={"q": "kb_bob"}).json() == {
-            "items": [], "total": 0, "next_offset": None,
+        assert client.get(
+            catalog,
+            headers=alice_headers,
+            params={"q": "kb_bob"},
+        ).json() == {
+            "items": [],
+            "total": 0,
+            "next_offset": None,
         }
-        planned = client.post(plan, headers=alice_headers, json={"question": "Handbook"})
-        assert planned.status_code == 200 and "no-store" in planned.headers["Cache-Control"]
-        assert planned.json()["mode"] == "automatic" and planned.json()["omitted"] == 1
+        planned = client.post(
+            plan,
+            headers=alice_headers,
+            json={"question": "Handbook"},
+        )
+        assert (
+            planned.status_code == 200
+            and "no-store" in planned.headers["Cache-Control"]
+        )
+        assert (
+            planned.json()["mode"] == "automatic"
+            and planned.json()["omitted"] == 1
+        )
         assert [row["id"] for row in planned.json()["selected"]] == [
-            "KB_SHARED", "KB_ALICE", "KB_EXTRA1", "KB_EXTRA2",
+            "KB_SHARED",
+            "KB_ALICE",
+            "KB_EXTRA1",
+            "KB_EXTRA2",
         ]
-        assert client.post(plan, headers=alice_headers, json={
-            "question": "Handbook", "bases": ["KB_BOB"],
-        }).status_code == 403
+        assert (
+            client.post(
+                plan,
+                headers=alice_headers,
+                json={
+                    "question": "Handbook",
+                    "bases": ["KB_BOB"],
+                },
+            ).status_code
+            == 403
+        )
         assert searched_libraries == before
         extra_libraries.clear()
         unavailable_libraries.clear()
-        assert client.post(preset_url + "/apply", headers=alice_headers).status_code == 403
+        assert (
+            client.post(
+                preset_url + "/apply",
+                headers=alice_headers,
+            ).status_code
+            == 403
+        )
         review = client.get(preset_scope, headers=alice_headers).json()
-        assert review["mode"] == "selected" and review["unavailable_count"] == 1
+        assert (
+            review["mode"] == "selected" and review["unavailable_count"] == 1
+        )
         assert [row["id"] for row in review["available"]] == ["KB_ALICE"]
-        assert client.put(preset_scope, headers=alice_headers, json=replacement).status_code == 403
+        assert (
+            client.put(
+                preset_scope,
+                headers=alice_headers,
+                json=replacement,
+            ).status_code
+            == 403
+        )
         assert client.get(preset_scope, headers=alice_headers).json() == review
-        assert client.put(preset_scope, headers=alice_headers, json={"bases": ["KB_ALICE"], "top_k": 4}).status_code == 200
-        assert client.post(preset_url + "/apply", headers=alice_headers).json()["bases"] == ["KB_ALICE"]
-        assert client.put(preset_scope, headers=alice_headers, json={"bases": [], "top_k": 4}).status_code == 200
+        assert (
+            client.put(
+                preset_scope,
+                headers=alice_headers,
+                json={"bases": ["KB_ALICE"], "top_k": 4},
+            ).status_code
+            == 200
+        )
+        assert client.post(
+            preset_url + "/apply",
+            headers=alice_headers,
+        ).json()["bases"] == ["KB_ALICE"]
+        assert (
+            client.put(
+                preset_scope,
+                headers=alice_headers,
+                json={"bases": [], "top_k": 4},
+            ).status_code
+            == 200
+        )
         assert client.get(preset_scope, headers=alice_headers).json() == {
-            "mode": "automatic", "available": [], "unavailable_count": 0, "catalog_count": 1,
+            "mode": "automatic",
+            "available": [],
+            "unavailable_count": 0,
+            "catalog_count": 1,
         }
-        assert client.delete(preset_url, headers=alice_headers).status_code == 204
+        assert (
+            client.delete(preset_url, headers=alice_headers).status_code == 204
+        )
         assert client.get(presets, headers=alice_headers).json()["items"] == []
-        assert client.post(excerpts, headers=alice_headers, json={
-            "question": "Purchase", "bases": ["KB_SHARED"],
-        }).status_code == 403
-        assert client.get(path + "/jira/projects", headers=alice_headers).json() == [
+        assert (
+            client.post(
+                excerpts,
+                headers=alice_headers,
+                json={
+                    "question": "Purchase",
+                    "bases": ["KB_SHARED"],
+                },
+            ).status_code
+            == 403
+        )
+        assert client.get(
+            path + "/jira/projects",
+            headers=alice_headers,
+        ).json() == [
             {"key": "OPS", "query": True, "recent": False, "search": True},
         ]
-        jira_search = {"project": "OPS", "start_at": 10, "updated_within_days": 30}
-        assert client.get(path, headers=alice_headers).json()["jira_browse_url"] == "https://jira.example.test/tracker"
+        jira_search = {
+            "project": "OPS",
+            "start_at": 10,
+            "updated_within_days": 30,
+        }
+        assert (
+            client.get(path, headers=alice_headers).json()["jira_browse_url"]
+            == "https://jira.example.test/tracker"
+        )
         bookmark = path + "/jira/bookmarks"
-        assert client.put(bookmark + "/OPS-9", headers=alice_headers).status_code == 403
-        assert client.put(bookmark + "/OPS-41", headers=alice_headers).status_code == 204
-        assert client.put(bookmark + "/OPS-41", headers=alice_headers).status_code == 204
-        marked = client.get(bookmark, headers=alice_headers, params={"project": "OPS"}).json()["items"]
-        assert len(marked) == 1 and marked[0]["issue_key"] == "OPS-41" and marked[0]["query_granted"]
+        assert (
+            client.put(bookmark + "/OPS-9", headers=alice_headers).status_code
+            == 403
+        )
+        assert (
+            client.put(bookmark + "/OPS-41", headers=alice_headers).status_code
+            == 204
+        )
+        assert (
+            client.put(bookmark + "/OPS-41", headers=alice_headers).status_code
+            == 204
+        )
+        marked = client.get(
+            bookmark,
+            headers=alice_headers,
+            params={"project": "OPS"},
+        ).json()["items"]
+        assert (
+            len(marked) == 1
+            and marked[0]["issue_key"] == "OPS-41"
+            and marked[0]["query_granted"]
+        )
         assert "summary" not in marked[0]
-        assert client.get(bookmark, headers=alice_headers, params={"project": "FIN"}).json()["items"] == []
-        assert client.post(bookmark + "/OPS-41/open", headers=alice_headers).json()["issue_key"] == "OPS-41"
+        assert (
+            client.get(
+                bookmark,
+                headers=alice_headers,
+                params={"project": "FIN"},
+            ).json()["items"]
+            == []
+        )
+        assert (
+            client.post(
+                bookmark + "/OPS-41/open",
+                headers=alice_headers,
+            ).json()["issue_key"]
+            == "OPS-41"
+        )
         batch_bookmarks = {"issue_keys": ["OPS-42", "OPS-41", "OPS-41"]}
         before_jira = len(jira_reads)
-        checked = client.post(bookmark + "/check", headers=alice_headers, json=batch_bookmarks)
-        assert checked.json() == {"items": [
-            {"issue_key": "OPS-42", "state": "unavailable"},
-            {"issue_key": "OPS-41", "state": "readable"},
-        ]}
+        checked = client.post(
+            bookmark + "/check",
+            headers=alice_headers,
+            json=batch_bookmarks,
+        )
+        assert checked.json() == {
+            "items": [
+                {"issue_key": "OPS-42", "state": "unavailable"},
+                {"issue_key": "OPS-41", "state": "readable"},
+            ],
+        }
         assert "no-store" in checked.headers["Cache-Control"]
-        assert client.post(bookmark + "/check", headers=bob_headers, json=batch_bookmarks).json()["items"][-1]["state"] == "unavailable"
+        assert (
+            client.post(
+                bookmark + "/check",
+                headers=bob_headers,
+                json=batch_bookmarks,
+            ).json()["items"][-1]["state"]
+            == "unavailable"
+        )
         assert jira_reads[before_jira:] == [("alice", "OPS-41")]
-        assert client.post(bookmark + "/check", headers=alice_headers, json={"issue_keys": ["OPS-41"] * 11}).status_code == 422
+        assert (
+            client.post(
+                bookmark + "/check",
+                headers=alice_headers,
+                json={"issue_keys": ["OPS-41"] * 11},
+            ).status_code
+            == 422
+        )
         jira_failures["OPS-41"] = 502
-        assert client.post(bookmark + "/check", headers=alice_headers, json=batch_bookmarks).json()["items"][-1]["state"] == "unconfirmed"
+        assert (
+            client.post(
+                bookmark + "/check",
+                headers=alice_headers,
+                json=batch_bookmarks,
+            ).json()["items"][-1]["state"]
+            == "unconfirmed"
+        )
         jira_failures["OPS-41"] = 403
-        assert client.post(bookmark + "/check", headers=alice_headers, json=batch_bookmarks).json()["items"][-1]["state"] == "unavailable"
-        assert client.post(bookmark + "/remove", headers=alice_headers, json=batch_bookmarks).status_code == 404
-        assert client.get(bookmark, headers=alice_headers).json()["items"] == marked
-        assert client.post(bookmark + "/remove", headers=bob_headers, json={"issue_keys": ["OPS-41"]}).status_code == 404
-        assert client.post(bookmark + "/remove", headers=alice_headers, json={"issue_keys": ["OPS-41"]}).status_code == 204
+        assert (
+            client.post(
+                bookmark + "/check",
+                headers=alice_headers,
+                json=batch_bookmarks,
+            ).json()["items"][-1]["state"]
+            == "unavailable"
+        )
+        assert (
+            client.post(
+                bookmark + "/remove",
+                headers=alice_headers,
+                json=batch_bookmarks,
+            ).status_code
+            == 404
+        )
+        assert (
+            client.get(bookmark, headers=alice_headers).json()["items"]
+            == marked
+        )
+        assert (
+            client.post(
+                bookmark + "/remove",
+                headers=bob_headers,
+                json={"issue_keys": ["OPS-41"]},
+            ).status_code
+            == 404
+        )
+        assert (
+            client.post(
+                bookmark + "/remove",
+                headers=alice_headers,
+                json={"issue_keys": ["OPS-41"]},
+            ).status_code
+            == 204
+        )
         jira_failures.clear()
-        assert client.put(bookmark + "/OPS-41", headers=alice_headers).status_code == 204
-        assert client.delete(bookmark + "/OPS-41", headers=alice_headers).status_code == 204
-        assert client.post(bookmark + "/OPS-41/open", headers=alice_headers).status_code == 404
-        page = client.post(path + "/jira/search", headers=alice_headers, json=jira_search)
-        assert page.json() == {"asset_id": "OPS", "start_at": 10, "has_more": False, "issues": [{
-            "issue_key": "OPS-41", "summary": "New project results", "status": "Open", "issue_type": "Task",
-        }]}
+        assert (
+            client.put(bookmark + "/OPS-41", headers=alice_headers).status_code
+            == 204
+        )
+        assert (
+            client.delete(
+                bookmark + "/OPS-41",
+                headers=alice_headers,
+            ).status_code
+            == 204
+        )
+        assert (
+            client.post(
+                bookmark + "/OPS-41/open",
+                headers=alice_headers,
+            ).status_code
+            == 404
+        )
+        page = client.post(
+            path + "/jira/search",
+            headers=alice_headers,
+            json=jira_search,
+        )
+        assert page.json() == {
+            "asset_id": "OPS",
+            "start_at": 10,
+            "has_more": False,
+            "issues": [
+                {
+                    "issue_key": "OPS-41",
+                    "summary": "New project results",
+                    "status": "Open",
+                    "issue_type": "Task",
+                },
+            ],
+        }
         assert "no-store" in page.headers["Cache-Control"]
         search_id = page.headers[QUERY_ID_HEADER]
-        assert client.post(path + "/jira/search", headers=alice_headers, json={**jira_search, "start_at": 11}).status_code == 502
-        assert client.post(path + "/jira/search", headers=alice_headers, json={**jira_search, "project": "FIN"}).status_code == 403
-        for invalid in ({"start_at": "10"}, {"start_at": 991}, {"updated_within_days": 1}, {"jql": "irrelevant"}):
-            assert client.post(path + "/jira/search", headers=alice_headers, json={**jira_search, **invalid}).status_code == 422
-        assert client.post(path + "/jira/query", headers=alice_headers, json={
-            "project": "OPS", "issue": "OPS-1",
-        }).json()["summary"] == "alice Jira issue"
-        assert client.post(path + "/jira/query", headers=alice_headers, json={
-            "project": "OPS", "issue": "FIN-1",
-        }).status_code == 422
-        recent_jira = client.post(path + "/jira/query", headers=alice_headers, json={"project": "OPS"})
-        assert recent_jira.status_code == 200 and recent_jira.json()["issues"] == []
-        failed_read = client.post(path + "/jira/query", headers=alice_headers, json={
-            "project": "OPS", "issue": "OPS-9",
-        })
-        assert failed_read.status_code == 200 and failed_read.json()["code"] == "ASSET_UNAVAILABLE"
+        assert (
+            client.post(
+                path + "/jira/search",
+                headers=alice_headers,
+                json={**jira_search, "start_at": 11},
+            ).status_code
+            == 502
+        )
+        assert (
+            client.post(
+                path + "/jira/search",
+                headers=alice_headers,
+                json={**jira_search, "project": "FIN"},
+            ).status_code
+            == 403
+        )
+        for invalid in (
+            {"start_at": "10"},
+            {"start_at": 991},
+            {"updated_within_days": 1},
+            {"jql": "irrelevant"},
+        ):
+            assert (
+                client.post(
+                    path + "/jira/search",
+                    headers=alice_headers,
+                    json={**jira_search, **invalid},
+                ).status_code
+                == 422
+            )
+        assert (
+            client.post(
+                path + "/jira/query",
+                headers=alice_headers,
+                json={
+                    "project": "OPS",
+                    "issue": "OPS-1",
+                },
+            ).json()["summary"]
+            == "alice Jira issue"
+        )
+        assert (
+            client.post(
+                path + "/jira/query",
+                headers=alice_headers,
+                json={
+                    "project": "OPS",
+                    "issue": "FIN-1",
+                },
+            ).status_code
+            == 422
+        )
+        recent_jira = client.post(
+            path + "/jira/query",
+            headers=alice_headers,
+            json={"project": "OPS"},
+        )
+        assert (
+            recent_jira.status_code == 200
+            and recent_jira.json()["issues"] == []
+        )
+        failed_read = client.post(
+            path + "/jira/query",
+            headers=alice_headers,
+            json={
+                "project": "OPS",
+                "issue": "OPS-9",
+            },
+        )
+        assert (
+            failed_read.status_code == 200
+            and failed_read.json()["code"] == "ASSET_UNAVAILABLE"
+        )
         jira_id = failed_read.headers[QUERY_ID_HEADER]
-        invalid = client.post(path + "/jira/query", headers=alice_headers, json={"project": "OPS", "issue": "FIN-1"})
+        invalid = client.post(
+            path + "/jira/query",
+            headers=alice_headers,
+            json={"project": "OPS", "issue": "FIN-1"},
+        )
         invalid_id = invalid.headers[QUERY_ID_HEADER]
         receipts = path + "/me/queries/"
-        assert client.get(receipts + invalid_id, headers=alice_headers).json()["reads"] == []
-        assert client.get(receipts + jira_id + "/download", headers=alice_headers).json()["reads"] == [{"service": "jira", "status": 403}]
-        assert client.get(receipts + jira_id, headers=bob_headers).status_code == 404
-        assert client.get(receipts + search_id, headers=alice_headers).json()["source"] == "jira_console"
-        history_query = {"source": "jira_console", "service": "jira", "outcome": "success", "read_errors": True}
-        matching = client.get(history, headers=alice_headers, params=history_query).json()["items"]
-        assert [(item["query_id"], item["status"], item["failed_reads"]) for item in matching] == [(jira_id, 200, 1)]
+        assert (
+            client.get(receipts + invalid_id, headers=alice_headers).json()[
+                "reads"
+            ]
+            == []
+        )
+        assert client.get(
+            receipts + jira_id + "/download",
+            headers=alice_headers,
+        ).json()["reads"] == [{"service": "jira", "status": 403}]
+        assert (
+            client.get(receipts + jira_id, headers=bob_headers).status_code
+            == 404
+        )
+        assert (
+            client.get(receipts + search_id, headers=alice_headers).json()[
+                "source"
+            ]
+            == "jira_console"
+        )
+        history_query = {
+            "source": "jira_console",
+            "service": "jira",
+            "outcome": "success",
+            "read_errors": True,
+        }
+        matching = client.get(
+            history,
+            headers=alice_headers,
+            params=history_query,
+        ).json()["items"]
+        assert [
+            (item["query_id"], item["status"], item["failed_reads"])
+            for item in matching
+        ] == [(jira_id, 200, 1)]
         bad_scope = {**history_query, "before": jira_id, "service": "oa"}
-        assert client.get(history, headers=alice_headers, params=bad_scope).status_code == 404
-        assert client.get(history, headers=bob_headers, params={**history_query, "before": jira_id}).status_code == 404
+        assert (
+            client.get(
+                history,
+                headers=alice_headers,
+                params=bad_scope,
+            ).status_code
+            == 404
+        )
+        assert (
+            client.get(
+                history,
+                headers=bob_headers,
+                params={**history_query, "before": jira_id},
+            ).status_code
+            == 404
+        )
 
         order = path + "/oa/work-orders/OA-1"
         order_response = client.get(order, headers=alice_headers)
         assert order_response.json()["version"] == 1
         oa_id = order_response.headers[QUERY_ID_HEADER]
         oa_receipt = client.get(receipts + oa_id, headers=alice_headers).json()
-        assert oa_receipt["source"] == "oa_console" and oa_receipt["reads"] == [{"service": "oa", "status": 200}]
+        assert oa_receipt["source"] == "oa_console" and oa_receipt[
+            "reads"
+        ] == [{"service": "oa", "status": 200}]
         assert "OA-1" not in json.dumps(oa_receipt)
-        data = {"action": "COMPLETE", "expected_version": 1, "comment": "Reviewed",
-                "request_key": str(uuid.uuid4())}
-        assert client.post(order + "/decisions", headers=alice_headers, json=data).json()["code"] == "WRITE_APPROVAL_REQUIRED"
-        assert client.get(path + "/oa/requests/" + data["request_key"], headers=alice_headers).json()["state"] == "APPROVED"
-        assert client.post(order + "/decisions", headers=alice_headers, json=data).json()["outcome"] == "APPLIED"
+        data = {
+            "action": "COMPLETE",
+            "expected_version": 1,
+            "comment": "Reviewed",
+            "request_key": str(uuid.uuid4()),
+        }
+        assert (
+            client.post(
+                order + "/decisions",
+                headers=alice_headers,
+                json=data,
+            ).json()["code"]
+            == "WRITE_APPROVAL_REQUIRED"
+        )
+        assert (
+            client.get(
+                path + "/oa/requests/" + data["request_key"],
+                headers=alice_headers,
+            ).json()["state"]
+            == "APPROVED"
+        )
+        assert (
+            client.post(
+                order + "/decisions",
+                headers=alice_headers,
+                json=data,
+            ).json()["outcome"]
+            == "APPLIED"
+        )
         assert order_payloads[0] == order_payloads[1]
 
         # The browser cannot inject the grant into any proxied route.
-        assert client.get("/api/runtime-probe", headers={
-            **alice_headers, TURN_HEADER: "forged",
-        }).status_code == 200
+        assert (
+            client.get(
+                "/api/runtime-probe",
+                headers={
+                    **alice_headers,
+                    TURN_HEADER: "forged",
+                },
+            ).status_code
+            == 200
+        )
         assert turn_headers[-1] is None
-        assert client.post("/api/console/chat", headers={
-            **alice_headers, TURN_HEADER: "forged",
-        }, json={}).status_code == 200
+        assert (
+            client.post(
+                "/api/console/chat",
+                headers={
+                    **alice_headers,
+                    TURN_HEADER: "forged",
+                },
+                json={},
+            ).status_code
+            == 200
+        )
         assert turn_headers[-1] is None
         query_path = f"/api/{QUERY_PATH}"
-        query = client.post(query_path, headers={
-            **alice_headers, TURN_HEADER: "forged", QUERY_ID_HEADER: "spoofed",
-        }, json={"question": "confidential-query-marker"})
+        query = client.post(
+            query_path,
+            headers={
+                **alice_headers,
+                TURN_HEADER: "forged",
+                QUERY_ID_HEADER: "spoofed",
+            },
+            json={"question": "confidential-query-marker"},
+        )
         assert query.status_code == 200
         query_id = query.headers[QUERY_ID_HEADER]
         assert len(query_id) == 32
         turn = turn_headers[-1]
         assert turn and turn != "forged"
-        assert client.get("/api/hub/me", headers=_headers(turn)).status_code == 401
-        assert client.post(TOOL_PATH + "/jira", headers=alice_headers, json={}).status_code == 404
+        assert (
+            client.get("/api/hub/me", headers=_headers(turn)).status_code
+            == 401
+        )
+        assert (
+            client.post(
+                TOOL_PATH + "/jira",
+                headers=alice_headers,
+                json={},
+            ).status_code
+            == 404
+        )
 
-        assert client.post(query_path, headers=bob_headers, json={}).status_code == 200
+        assert (
+            client.post(query_path, headers=bob_headers, json={}).status_code
+            == 200
+        )
         state = client.app.state
         with monkeypatch.context() as disabled:
-            disabled.setattr(state.auth_service, "refresh_session", lambda _: None)
+            disabled.setattr(
+                state.auth_service,
+                "refresh_session",
+                lambda _: None,
+            )
             rechecked = client.post(query_path, headers=alice_headers, json={})
             assert rechecked.status_code == 401
-        timeout = client.post(query_path, headers=bob_headers, json={"question": "transport-timeout-fixture"})
+        timeout = client.post(
+            query_path,
+            headers=bob_headers,
+            json={"question": "transport-timeout-fixture"},
+        )
         assert timeout.status_code == 504
-        records = {record.owner_user_id: record for record in state.runtime_service.registry.list()}
-        alice_runtime = state.model_catalog.issue_token(records[alice["user_id"]])
+        records = {
+            record.owner_user_id: record
+            for record in state.runtime_service.registry.list()
+        }
+        alice_runtime = state.model_catalog.issue_token(
+            records[alice["user_id"]],
+        )
         bob_runtime = state.model_catalog.issue_token(records[bob["user_id"]])
         jira_query = {"project": "OPS", "issue": "OPS-1"}
         authorized = {**_headers(alice_runtime), TURN_HEADER: turn}
         with TestClient(state.model_listener.app) as internal:
-            for denied in (_headers(alice_runtime), {
-                **_headers(bob_runtime), TURN_HEADER: turn,
-            }, {**alice_headers, TURN_HEADER: turn}):
-                assert internal.post(TOOL_PATH + "/jira", headers=denied, json=jira_query).status_code == 401
-            assert internal.post(TOOL_PATH + "/jira", headers=authorized, json=jira_query).json()["summary"] == "alice Jira issue"
-            assert internal.post(TOOL_PATH + "/jira", headers=authorized, json={
-                "project": "OPS", "issue": "OPS-9",
-            }).json()["code"] == "ASSET_UNAVAILABLE"
-            assert internal.post(TOOL_PATH + "/knowledge", headers=authorized, json={"question": "Purchase"}).json()["results"][0]["chunks"][0]["content"] == "alice policy"
-            assert internal.post(TOOL_PATH + "/oa", headers=authorized, json={"order_id": "OA-1"}).json()["status"] == "PENDING"
-            assert internal.post(TOOL_PATH + "/oa", headers=authorized, json={"order_id": "OA-1", "action": "COMPLETE"}).status_code == 422
-            assert internal.post(TOOL_PATH + "/oa/decisions", headers=authorized, json=data).status_code == 404
+            for denied in (
+                _headers(alice_runtime),
+                {
+                    **_headers(bob_runtime),
+                    TURN_HEADER: turn,
+                },
+                {**alice_headers, TURN_HEADER: turn},
+            ):
+                assert (
+                    internal.post(
+                        TOOL_PATH + "/jira",
+                        headers=denied,
+                        json=jira_query,
+                    ).status_code
+                    == 401
+                )
+            assert (
+                internal.post(
+                    TOOL_PATH + "/jira",
+                    headers=authorized,
+                    json=jira_query,
+                ).json()["summary"]
+                == "alice Jira issue"
+            )
+            assert (
+                internal.post(
+                    TOOL_PATH + "/jira",
+                    headers=authorized,
+                    json={
+                        "project": "OPS",
+                        "issue": "OPS-9",
+                    },
+                ).json()["code"]
+                == "ASSET_UNAVAILABLE"
+            )
+            assert (
+                internal.post(
+                    TOOL_PATH + "/knowledge",
+                    headers=authorized,
+                    json={"question": "Purchase"},
+                ).json()["results"][0]["chunks"][0]["content"]
+                == "alice policy"
+            )
+            assert (
+                internal.post(
+                    TOOL_PATH + "/oa",
+                    headers=authorized,
+                    json={"order_id": "OA-1"},
+                ).json()["status"]
+                == "PENDING"
+            )
+            assert (
+                internal.post(
+                    TOOL_PATH + "/oa",
+                    headers=authorized,
+                    json={"order_id": "OA-1", "action": "COMPLETE"},
+                ).status_code
+                == 422
+            )
+            assert (
+                internal.post(
+                    TOOL_PATH + "/oa/decisions",
+                    headers=authorized,
+                    json=data,
+                ).status_code
+                == 404
+            )
             claims = state.auth_service.read_token_payload(turn)
             assert claims is not None
             assert claims["jti"] == query_id
-            old_turn = state.auth_service.sign_token_payload({**claims, "purpose": "enterprise-chat-turn"})
-            assert internal.post(TOOL_PATH + "/jira", headers={
-                **authorized, TURN_HEADER: old_turn,
-            }, json=jira_query).status_code == 401
-            limited = state.auth_service.sign_token_payload({**claims, "services": ["knowledge"]})
-            assert internal.post(TOOL_PATH + "/jira?service=knowledge", headers={
-                **authorized, TURN_HEADER: limited,
-            }, json=jira_query).status_code == 403
-            expired = state.auth_service.sign_token_payload({**claims, "exp": int(time.time()) - 1})
-            assert internal.post(TOOL_PATH + "/jira", headers={
-                **authorized, TURN_HEADER: expired,
-            }, json=jira_query).status_code == 401
+            old_turn = state.auth_service.sign_token_payload(
+                {**claims, "purpose": "enterprise-chat-turn"},
+            )
+            assert (
+                internal.post(
+                    TOOL_PATH + "/jira",
+                    headers={
+                        **authorized,
+                        TURN_HEADER: old_turn,
+                    },
+                    json=jira_query,
+                ).status_code
+                == 401
+            )
+            limited = state.auth_service.sign_token_payload(
+                {**claims, "services": ["knowledge"]},
+            )
+            assert (
+                internal.post(
+                    TOOL_PATH + "/jira?service=knowledge",
+                    headers={
+                        **authorized,
+                        TURN_HEADER: limited,
+                    },
+                    json=jira_query,
+                ).status_code
+                == 403
+            )
+            expired = state.auth_service.sign_token_payload(
+                {**claims, "exp": int(time.time()) - 1},
+            )
+            assert (
+                internal.post(
+                    TOOL_PATH + "/jira",
+                    headers={
+                        **authorized,
+                        TURN_HEADER: expired,
+                    },
+                    json=jira_query,
+                ).status_code
+                == 401
+            )
 
         policy = f"/identity/v1/workloads/{grants['alice']}/policy"
         assert client.get(policy, headers=alice_headers).status_code == 401
-        assert client.get(policy, headers=_headers(secret)).json()["active"] is True
+        assert (
+            client.get(policy, headers=_headers(secret)).json()["active"]
+            is True
+        )
         del identities[alice_identity.object_guid]
         time.sleep(0.3)
-        assert client.get(policy, headers=_headers(secret)).json() == {"active": False}
-        assert client.get(path + "/knowledge/bases", headers=alice_headers).status_code == 401
-        assert client.post(path + "/knowledge/plan", headers=alice_headers,
-                           json={"question": "Handbook"}).status_code == 401
-        assert client.get(path + "/me/queries", headers=alice_headers).status_code == 401
-        assert client.get(path + "/me/queries/" + query_id, headers=alice_headers).status_code == 401
+        assert client.get(policy, headers=_headers(secret)).json() == {
+            "active": False,
+        }
+        assert (
+            client.get(
+                path + "/knowledge/bases",
+                headers=alice_headers,
+            ).status_code
+            == 401
+        )
+        assert (
+            client.post(
+                path + "/knowledge/plan",
+                headers=alice_headers,
+                json={"question": "Handbook"},
+            ).status_code
+            == 401
+        )
+        assert (
+            client.get(path + "/me/queries", headers=alice_headers).status_code
+            == 401
+        )
+        assert (
+            client.get(
+                path + "/me/queries/" + query_id,
+                headers=alice_headers,
+            ).status_code
+            == 401
+        )
         with TestClient(state.model_listener.app) as internal:
-            assert internal.post(TOOL_PATH + "/jira", headers=authorized, json=jira_query).status_code == 401
+            assert (
+                internal.post(
+                    TOOL_PATH + "/jira",
+                    headers=authorized,
+                    json=jira_query,
+                ).status_code
+                == 401
+            )
 
         check_path = "/api/hub/admin/enterprise/check"
         assert client.post(check_path, headers=bob_headers).status_code == 403
-        admin_identity = DirectoryIdentity(uuid.uuid4(), "admin@example.test", True)
+        admin_identity = DirectoryIdentity(
+            uuid.uuid4(),
+            "admin@example.test",
+            True,
+        )
         identities[admin_identity.object_guid] = admin_identity
         admin = _headers(_ad_session(client, monkeypatch, admin_identity))
         administrator = client.get("/api/hub/me", headers=admin).json()
         admin_config = client.get(path, headers=admin).json()
-        employees[administrator["user_id"]] = employees[admin_config["client_id"]] = "admin"
+        employees[administrator["user_id"]] = employees[
+            admin_config["client_id"]
+        ] = "admin"
         reader_probe = Mock()
-        monkeypatch.setattr("qwenpaw.hub.ad_auth.ActiveDirectory.probe_session_reader", reader_probe)
+        monkeypatch.setattr(
+            "qwenpaw.hub.ad_auth.ActiveDirectory.probe_session_reader",
+            reader_probe,
+        )
         report = client.post(check_path, headers=admin)
-        assert report.status_code == 200 and "no-store" in report.headers["Cache-Control"]
+        assert (
+            report.status_code == 200
+            and "no-store" in report.headers["Cache-Control"]
+        )
         assert report.json()["checks"] == {
             "directory": {"status": "ready"},
             "knowledge": {"status": "ready", "base_count": 1},
-            "jira": {"status": "ready", "visible_tools": ["get_jira_issue", "list_jira_issues"]},
+            "jira": {
+                "status": "ready",
+                "visible_tools": ["get_jira_issue", "list_jira_issues"],
+            },
             "oa": {"status": "rate_limited"},
         }
         reader_probe.assert_called_once_with()
@@ -3336,25 +4227,57 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         traffic_path = "/api/hub/admin/enterprise/traffic"
         assert client.get(traffic_path).status_code == 401
         assert client.get(traffic_path, headers=bob_headers).status_code == 403
-        assert client.get(traffic_path, headers=admin, params={"days": 31}).status_code == 422
+        assert (
+            client.get(
+                traffic_path,
+                headers=admin,
+                params={"days": 31},
+            ).status_code
+            == 422
+        )
         traffic = client.get(traffic_path, headers=admin, params={"days": 7})
-        assert traffic.status_code == 200 and "no-store" in traffic.headers["Cache-Control"]
+        assert (
+            traffic.status_code == 200
+            and "no-store" in traffic.headers["Cache-Control"]
+        )
         aggregates = traffic.json()
-        assert len(aggregates["days"]) == 7 and aggregates["days"][-1]["date"] == date
+        assert (
+            len(aggregates["days"]) == 7
+            and aggregates["days"][-1]["date"] == date
+        )
         assert aggregates["sources"]["oa_console"]["total"] == 1
         assert aggregates["sources"]["jira_console"]["failed"] >= 1
         assert aggregates["services"]["jira"]["failed"] >= 1
-        for value in ("actor_username", "query_id", "OPS-9", "OA-1", "alice@example.test", secret):
+        for value in (
+            "actor_username",
+            "query_id",
+            "OPS-9",
+            "OA-1",
+            "alice@example.test",
+            secret,
+        ):
             assert value not in traffic.text
 
-        audit = client.get("/api/hub/admin/audit", headers=admin, params={"q": query_id})
+        audit = client.get(
+            "/api/hub/admin/audit",
+            headers=admin,
+            params={"q": query_id},
+        )
         assert audit.status_code == 200
         assert "confidential-query-marker" not in audit.text
-        assert "OPS-9" not in audit.text and "alice Jira issue" not in audit.text
+        assert (
+            "OPS-9" not in audit.text and "alice Jira issue" not in audit.text
+        )
         results = audit.json()["items"]
         assert all(event["correlation_id"] == query_id for event in results)
-        assert sorted((event["action"], event["detail"].get("service", ""),
-                       event["detail"]["status"]) for event in results) == [
+        assert sorted(
+            (
+                event["action"],
+                event["detail"].get("service", ""),
+                event["detail"]["status"],
+            )
+            for event in results
+        ) == [
             ("enterprise.query", "", 200),
             ("enterprise.read", "jira", 200),
             ("enterprise.read", "jira", 403),
@@ -3363,26 +4286,58 @@ def test_employee_enterprise_access_uses_current_directory_identity(tmp_path, mo
         ]
 
         diagnostic_path = "/api/hub/admin/enterprise/queries/"
-        assert client.get(diagnostic_path + query_id, headers=bob_headers).status_code == 403
+        assert (
+            client.get(
+                diagnostic_path + query_id,
+                headers=bob_headers,
+            ).status_code
+            == 403
+        )
         report = client.get(diagnostic_path + query_id, headers=admin)
-        assert report.status_code == 200 and "no-store" in report.headers["cache-control"]
+        assert (
+            report.status_code == 200
+            and "no-store" in report.headers["cache-control"]
+        )
         diagnostic = report.json()
         assert diagnostic["query_id"] == query_id
         assert diagnostic["actor_username"] == alice["username"]
-        assert diagnostic["status"] == 200 and diagnostic["phase"] == "completed"
+        assert (
+            diagnostic["status"] == 200 and diagnostic["phase"] == "completed"
+        )
         assert diagnostic["duration_ms"] >= 0
-        assert [(read["service"], read["status"]) for read in diagnostic["reads"]] == [
-            ("jira", 200), ("jira", 403), ("knowledge", 200), ("oa", 200),
+        assert [
+            (read["service"], read["status"]) for read in diagnostic["reads"]
+        ] == [
+            ("jira", 200),
+            ("jira", 403),
+            ("knowledge", 200),
+            ("oa", 200),
         ]
         assert all(read["duration_ms"] >= 0 for read in diagnostic["reads"])
         direct = client.get(diagnostic_path + jira_id, headers=admin).json()
         assert direct["source"] == "jira_console" and direct["status"] == 200
-        assert direct["reads"][0]["status"] == 403 and direct["duration_ms"] >= 0
-        for marker in ("confidential-query-marker", "OPS-9", "alice Jira issue", secret):
+        assert (
+            direct["reads"][0]["status"] == 403 and direct["duration_ms"] >= 0
+        )
+        for marker in (
+            "confidential-query-marker",
+            "OPS-9",
+            "alice Jira issue",
+            secret,
+        ):
             assert marker not in report.text
-        for response, phase in ((timeout, "forward"), (rechecked, "session_recheck")):
-            failed = client.get(diagnostic_path + response.headers[QUERY_ID_HEADER], headers=admin).json()
-            assert failed["status"] == response.status_code and failed["phase"] == phase
+        for response, phase in (
+            (timeout, "forward"),
+            (rechecked, "session_recheck"),
+        ):
+            failed = client.get(
+                diagnostic_path + response.headers[QUERY_ID_HEADER],
+                headers=admin,
+            ).json()
+            assert (
+                failed["status"] == response.status_code
+                and failed["phase"] == phase
+            )
             assert failed["reads"] == []
 
 
@@ -3395,9 +4350,21 @@ def test_admin_can_check_without_enterprise_configuration(admin_client):
     response = client.post(path, headers=_headers(token))
     assert response.status_code == 200
     assert response.json()["query_enabled"] is False
-    assert set(response.json()["checks"]) == {"directory", "knowledge", "jira", "oa"}
-    assert all(check["status"] == "not_configured" for check in response.json()["checks"].values())
-    rejected = client.post(f"/api/{QUERY_PATH}", headers=_headers(token), json={})
+    assert set(response.json()["checks"]) == {
+        "directory",
+        "knowledge",
+        "jira",
+        "oa",
+    }
+    assert all(
+        check["status"] == "not_configured"
+        for check in response.json()["checks"].values()
+    )
+    rejected = client.post(
+        f"/api/{QUERY_PATH}",
+        headers=_headers(token),
+        json={},
+    )
     assert rejected.status_code == 404
     trace = client.get(
         f"/api/hub/admin/enterprise/queries/{rejected.headers[QUERY_ID_HEADER]}",
@@ -3444,35 +4411,100 @@ def test_employee_query_receipts_are_private_and_survive_hub_restart(tmp_path):
 
     with _client(tmp_path) as restarted:
         assert restarted.get(path).status_code == 401
-        assert restarted.post("/api/hub/enterprise/me/check").status_code == 401
+        assert (
+            restarted.post("/api/hub/enterprise/me/check").status_code == 401
+        )
         alice_headers = _headers(alice_token)
-        listing = restarted.get(path, headers=alice_headers, params={"user_id": bob.user_id})
-        assert listing.status_code == 200 and "no-store" in listing.headers["Cache-Control"]
+        listing = restarted.get(
+            path,
+            headers=alice_headers,
+            params={"user_id": bob.user_id},
+        )
+        assert (
+            listing.status_code == 200
+            and "no-store" in listing.headers["Cache-Control"]
+        )
         receipt = restarted.get(f"{path}/{own_id}", headers=alice_headers)
-        assert receipt.status_code == 200 and "no-store" in receipt.headers["Cache-Control"]
+        assert (
+            receipt.status_code == 200
+            and "no-store" in receipt.headers["Cache-Control"]
+        )
         own = listing.json()["items"]
-        assert own == [{"query_id": own_id, "status": 403, "created_at": receipt.json()["created_at"]}]
-        assert receipt.json() == {**own[0], "reads": [{"service": "jira", "status": 403}]}
-        assert restarted.get(path, headers=_headers(bob_token)).json()["items"][0]["query_id"] == colleague_id
-        missing = restarted.get(f"{path}/{uuid.uuid4().hex}", headers=alice_headers)
-        forbidden = restarted.get(f"{path}/{colleague_id}", headers=alice_headers)
+        assert own == [
+            {
+                "query_id": own_id,
+                "status": 403,
+                "created_at": receipt.json()["created_at"],
+            },
+        ]
+        assert receipt.json() == {
+            **own[0],
+            "reads": [{"service": "jira", "status": 403}],
+        }
+        assert (
+            restarted.get(path, headers=_headers(bob_token)).json()["items"][
+                0
+            ]["query_id"]
+            == colleague_id
+        )
+        missing = restarted.get(
+            f"{path}/{uuid.uuid4().hex}",
+            headers=alice_headers,
+        )
+        forbidden = restarted.get(
+            f"{path}/{colleague_id}",
+            headers=alice_headers,
+        )
         assert forbidden.status_code == missing.status_code == 404
         assert forbidden.json() == missing.json()
-        assert restarted.get(f"{path}/{own_id}", headers=admin).status_code == 404
-        assert restarted.get(f"{path}/invalid", headers=alice_headers).status_code == 422
+        assert (
+            restarted.get(f"{path}/{own_id}", headers=admin).status_code == 404
+        )
+        assert (
+            restarted.get(f"{path}/invalid", headers=alice_headers).status_code
+            == 422
+        )
 
         diagnostics_path = "/api/hub/admin/enterprise/queries/"
         assert restarted.get(diagnostics_path + own_id).status_code == 401
-        assert restarted.get(diagnostics_path + own_id, headers=alice_headers).status_code == 403
-        assert restarted.get(diagnostics_path + "invalid", headers=admin).status_code == 422
-        assert restarted.get(diagnostics_path + uuid.uuid4().hex, headers=admin).status_code == 404
-        diagnostic = restarted.get(diagnostics_path + own_id, headers=admin).json()
+        assert (
+            restarted.get(
+                diagnostics_path + own_id,
+                headers=alice_headers,
+            ).status_code
+            == 403
+        )
+        assert (
+            restarted.get(
+                diagnostics_path + "invalid",
+                headers=admin,
+            ).status_code
+            == 422
+        )
+        assert (
+            restarted.get(
+                diagnostics_path + uuid.uuid4().hex,
+                headers=admin,
+            ).status_code
+            == 404
+        )
+        diagnostic = restarted.get(
+            diagnostics_path + own_id,
+            headers=admin,
+        ).json()
         assert diagnostic == {
-            **own[0], "actor_username": "alice", "phase": None, "duration_ms": None,
-            "reads": [{
-                "service": "jira", "status": 403, "duration_ms": None,
-                "created_at": diagnostic["reads"][0]["created_at"],
-            }],
+            **own[0],
+            "actor_username": "alice",
+            "phase": None,
+            "duration_ms": None,
+            "reads": [
+                {
+                    "service": "jira",
+                    "status": 403,
+                    "duration_ms": None,
+                    "created_at": diagnostic["reads"][0]["created_at"],
+                },
+            ],
         }
 
 
@@ -3486,7 +4518,8 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
     key_file = tmp_path / "issuer.pem"
     key_file.write_bytes(
         rsa.generate_private_key(
-            public_exponent=65537, key_size=2048
+            public_exponent=65537,
+            key_size=2048,
         ).private_bytes(
             serialization.Encoding.PEM,
             serialization.PrivateFormat.PKCS8,
@@ -3558,7 +4591,9 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
             if data["state"] == "RECONCILED":
                 data["reconciliation"] = reconciliation_outcomes[request_key]
             if request_key in reconciliation_requests:
-                data["reconciliation_requested_at"] = reconciliation_requests[request_key]
+                data["reconciliation_requested_at"] = reconciliation_requests[
+                    request_key
+                ]
             if uri.startswith("emp://write-requests/timeline?key="):
                 timeline_reads.append(request_key)
                 data["events"] = timeline_events
@@ -3569,12 +4604,18 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
             submission_attempts.append(args)
             if key in missed_submissions:
                 missed_submissions.remove(key)
-                raise httpx.ConnectTimeout("The approval did not reach the gateway")
+                raise httpx.ConnectTimeout(
+                    "The approval did not reach the gateway",
+                )
             assert payloads.setdefault(key, args) == args
-            result = {"structuredContent": {
-                "id": "approval-1", "tool": "process_oa_work_order",
-                "asset": args["asset_id"], "state": states.setdefault(key, "PENDING"),
-            }}
+            result = {
+                "structuredContent": {
+                    "id": "approval-1",
+                    "tool": "process_oa_work_order",
+                    "asset": args["asset_id"],
+                    "state": states.setdefault(key, "PENDING"),
+                },
+            }
         elif call["method"] == "io.enterprisemcp/writeRequests/withdraw":
             params = call["params"]
             key = params["request_key"]
@@ -3590,14 +4631,17 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
                         "tool": "process_oa_work_order",
                         "asset": params["asset_id"],
                         "state": "WITHDRAWN",
-                    }
+                    },
                 }
             else:
                 result = {
                     "isError": True,
                     "structuredContent": {"code": "WRITE_WITHDRAWAL_CONFLICT"},
                 }
-        elif call["method"] == "io.enterprisemcp/writeRequests/requestReconciliation":
+        elif (
+            call["method"]
+            == "io.enterprisemcp/writeRequests/requestReconciliation"
+        ):
             params = call["params"]
             key = params["request_key"]
             assert set(params) == {"name", "request_key", "asset_id", "_meta"}
@@ -3605,23 +4649,38 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
             assert params["asset_id"] == payloads[key]["asset_id"]
             reconciliation_attempts.append(key)
             if states[key] == "UNKNOWN" or key in reconciliation_requests:
-                requested_at = reconciliation_requests.setdefault(key, "2026-12-11T08:30:12Z")
-                result = {"structuredContent": {
-                    "id": "approval-1", "tool": "process_oa_work_order",
-                    "asset": params["asset_id"], "state": states[key],
-                    "reconciliation_requested_at": requested_at, "note": "private note",
-                }}
+                requested_at = reconciliation_requests.setdefault(
+                    key,
+                    "2026-12-11T08:30:12Z",
+                )
+                result = {
+                    "structuredContent": {
+                        "id": "approval-1",
+                        "tool": "process_oa_work_order",
+                        "asset": params["asset_id"],
+                        "state": states[key],
+                        "reconciliation_requested_at": requested_at,
+                        "note": "private note",
+                    },
+                }
             else:
-                result = {"isError": True, "structuredContent": {"code": "WRITE_RECONCILIATION_NOT_NEEDED"}}
+                result = {
+                    "isError": True,
+                    "structuredContent": {
+                        "code": "WRITE_RECONCILIATION_NOT_NEEDED",
+                    },
+                }
         elif (
             call["method"] == "tools/call"
             and call["params"]["name"] == "get_oa_work_order"
         ):
-            result = {"structuredContent": {
-                "asset_id": call["params"]["arguments"]["asset_id"],
-                "status": "PENDING",
-                "version": 4,
-            }}
+            result = {
+                "structuredContent": {
+                    "asset_id": call["params"]["arguments"]["asset_id"],
+                    "status": "PENDING",
+                    "version": 4,
+                },
+            }
         else:
             args = call["params"]["arguments"]
             request_key = args["request_key"]
@@ -3655,12 +4714,22 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
         alice = _headers(_register(client, "alice"))
         _, token = _create_user(client, "bob")
         bob = _headers(token)
-        assert client.post(detail + "/resubmit", headers=alice).status_code == 404
+        assert (
+            client.post(detail + "/resubmit", headers=alice).status_code == 404
+        )
         assert (
             client.post(detail + "/withdraw", headers=alice).status_code == 404
         )
-        assert client.get(detail + "/timeline", headers=alice).status_code == 404
-        assert client.post(detail + "/request-reconciliation", headers=alice).status_code == 404
+        assert (
+            client.get(detail + "/timeline", headers=alice).status_code == 404
+        )
+        assert (
+            client.post(
+                detail + "/request-reconciliation",
+                headers=alice,
+            ).status_code
+            == 404
+        )
         assert (
             client.post(collection, headers=alice, json=command).status_code
             == 502
@@ -3672,10 +4741,12 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
         assert client.get(collection, headers=bob).json()["items"] == []
         before = len(reads)
         foreign = client.post(
-            batches, headers=bob, json={"request_keys": [request_key]}
+            batches,
+            headers=bob,
+            json={"request_keys": [request_key]},
         )
         assert foreign.json() == {
-            "items": [{"request_key": request_key, "state": "UNAVAILABLE"}]
+            "items": [{"request_key": request_key, "state": "UNAVAILABLE"}],
         }
         assert len(reads) == before
         current = client.post(
@@ -3686,11 +4757,13 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
         assert current.status_code == 200
         assert "no-store" in current.headers["Cache-Control"]
         assert current.json() == {
-            "items": [{"request_key": request_key, "state": "PENDING"}]
+            "items": [{"request_key": request_key, "state": "PENDING"}],
         }
         assert reads[before:] == [request_key]
         oversized = client.post(
-            batches, headers=alice, json={"request_keys": [request_key] * 21}
+            batches,
+            headers=alice,
+            json={"request_keys": [request_key] * 21},
         )
         assert oversized.status_code == 422
         assert client.post(detail + "/resume", headers=bob).status_code == 404
@@ -3716,7 +4789,9 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
         )
         assert executed == []
         older = client.get(
-            collection, headers=alice, params={"limit": 1}
+            collection,
+            headers=alice,
+            params={"limit": 1},
         ).json()
         assert older["next_cursor"] is None
         new_key = str(uuid.uuid4())
@@ -3729,12 +4804,16 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
             == 502
         )
         newer = client.get(
-            collection, headers=alice, params={"limit": 1}
+            collection,
+            headers=alice,
+            params={"limit": 1},
         ).json()
         assert [row["request_key"] for row in newer["items"]] == [new_key]
         assert newer["next_cursor"] == new_key
         page = client.get(
-            collection, headers=alice, params={"before": new_key}
+            collection,
+            headers=alice,
+            params={"before": new_key},
         ).json()
         assert [row["request_key"] for row in page["items"]] == [request_key]
         read_failures[new_key] = 502
@@ -3750,46 +4829,91 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
                 {"request_key": new_key, "state": "CHECK_FAILED"},
                 {"request_key": unknown, "state": "UNAVAILABLE"},
                 {"request_key": request_key, "state": "APPROVED"},
-            ]
+            ],
         }
         assert sorted(reads[before:]) == sorted([request_key, new_key])
         follow_up = f"{collection}/follow-up"
-        newest = client.get(follow_up, headers=alice, params={"limit": 1, "order_id": "OA-42"})
+        newest = client.get(
+            follow_up,
+            headers=alice,
+            params={"limit": 1, "order_id": "OA-42"},
+        )
         assert "no-store" in newest.headers["Cache-Control"]
         assert newest.json()["next_cursor"] == new_key
         assert newest.json()["counts"]["unconfirmed"] == 1
-        assert newest.json()["items"] == [{"request_key": new_key, "state": "CHECK_FAILED", "bucket": "unconfirmed"}]
-        prior = client.get(follow_up, headers=alice, params={"before": new_key, "order_id": "OA-42"}).json()
+        assert newest.json()["items"] == [
+            {
+                "request_key": new_key,
+                "state": "CHECK_FAILED",
+                "bucket": "unconfirmed",
+            },
+        ]
+        prior = client.get(
+            follow_up,
+            headers=alice,
+            params={"before": new_key, "order_id": "OA-42"},
+        ).json()
         assert prior["items"][0]["request_key"] == request_key
-        assert prior["items"][0]["order_id"] == "OA-42" and prior["items"][0]["bucket"] == "ready"
-        assert "expires_at" in prior["items"][0] and "deadline" in prior["items"][0]
+        assert (
+            prior["items"][0]["order_id"] == "OA-42"
+            and prior["items"][0]["bucket"] == "ready"
+        )
+        assert (
+            "expires_at" in prior["items"][0]
+            and "deadline" in prior["items"][0]
+        )
         assert "Private approval instruction" not in json.dumps(prior)
         before = len(reads)
-        assert client.get(follow_up, headers=bob, params={"before": new_key}).status_code == 404
-        assert client.get(follow_up, headers=alice, params={"before": new_key, "order_id": "OA-OTHER"}).status_code == 404
+        assert (
+            client.get(
+                follow_up,
+                headers=bob,
+                params={"before": new_key},
+            ).status_code
+            == 404
+        )
+        assert (
+            client.get(
+                follow_up,
+                headers=alice,
+                params={"before": new_key, "order_id": "OA-OTHER"},
+            ).status_code
+            == 404
+        )
         assert client.get(follow_up, headers=bob).json()["items"] == []
         assert len(reads) == before and not executed
         read_failures.clear()
         mismatched_assets.add(new_key)
         states[new_key] = "APPROVED"
         mismatched = client.post(
-            batches, headers=alice, json={"request_keys": [new_key]}
+            batches,
+            headers=alice,
+            json={"request_keys": [new_key]},
         )
         assert mismatched.json()["items"][0]["state"] == "CHECK_FAILED"
         mismatched_assets.clear()
         states[new_key] = "STALE"
         stale = client.post(
-            batches, headers=alice, json={"request_keys": [new_key]}
+            batches,
+            headers=alice,
+            json={"request_keys": [new_key]},
         )
         assert stale.json()["items"] == [
-            {"request_key": new_key, "state": "STALE"}
+            {"request_key": new_key, "state": "STALE"},
         ]
-        assert client.get(f"{collection}/{new_key}", headers=alice).json()[
-            "state"
-        ] == "STALE"
-        assert client.post(
-            f"{collection}/{new_key}/resume", headers=alice
-        ).status_code == 409
+        assert (
+            client.get(f"{collection}/{new_key}", headers=alice).json()[
+                "state"
+            ]
+            == "STALE"
+        )
+        assert (
+            client.post(
+                f"{collection}/{new_key}/resume",
+                headers=alice,
+            ).status_code
+            == 409
+        )
         assert executed == []
     with closing(sqlite3.connect(tmp_path / "control.db")) as db:
         (ciphertext,) = db.execute(
@@ -3813,10 +4937,12 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
         )
         assert executed == [request_key]
         completed_status = restarted.post(
-            batches, headers=alice, json={"request_keys": [request_key]}
+            batches,
+            headers=alice,
+            json={"request_keys": [request_key]},
         )
         assert completed_status.json() == {
-            "items": [{"request_key": request_key, "state": "SUCCEEDED"}]
+            "items": [{"request_key": request_key, "state": "SUCCEEDED"}],
         }
 
     config_file.write_text(
@@ -3826,8 +4952,8 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
                 "oa_endpoint": "https://mcp.example.test/mcp/acme/other-oa/modern",
                 "oa_withdrawal_enabled": True,
                 "oa_timeline_enabled": True,
-            }
-        )
+            },
+        ),
     )
     with _client(tmp_path, enterprise_transport=transport) as changed_service:
         assert (
@@ -3836,7 +4962,9 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
         )
         before = len(reads)
         previous_status = changed_service.post(
-            batches, headers=alice, json={"request_keys": [request_key]}
+            batches,
+            headers=alice,
+            json={"request_keys": [request_key]},
         )
         assert previous_status.json()["items"][0]["state"] == "UNAVAILABLE"
         assert len(reads) == before
@@ -3844,30 +4972,50 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
             changed_service.post(detail + "/resume", headers=alice).status_code
             == 404
         )
-        assert changed_service.post(
-            detail + "/withdraw", headers=alice
-        ).status_code == 404
+        assert (
+            changed_service.post(
+                detail + "/withdraw",
+                headers=alice,
+            ).status_code
+            == 404
+        )
         assert withdrawal_attempts == []
-        assert changed_service.get(
-            detail + "/timeline", headers=alice
-        ).status_code == 404
+        assert (
+            changed_service.get(
+                detail + "/timeline",
+                headers=alice,
+            ).status_code
+            == 404
+        )
         assert timeline_reads == []
 
-    config_file.write_text(json.dumps({
-        **config,
-        "oa_submit_only_enabled": True,
-        "oa_withdrawal_enabled": True,
-        "oa_timeline_enabled": True,
-        "oa_reconciliation_request_enabled": True,
-    }))
+    config_file.write_text(
+        json.dumps(
+            {
+                **config,
+                "oa_submit_only_enabled": True,
+                "oa_withdrawal_enabled": True,
+                "oa_timeline_enabled": True,
+                "oa_reconciliation_request_enabled": True,
+            },
+        ),
+    )
     missed_key = str(uuid.uuid4())
     missed = {**command, "request_key": missed_key}
     missed_submissions.add(missed_key)
     missed_detail = f"{collection}/{missed_key}"
     resubmit = missed_detail + "/resubmit"
     with _client(tmp_path, enterprise_transport=transport) as enabled:
-        assert enabled.get("/api/hub/enterprise", headers=alice).json()["oa_submit_only_enabled"] is True
-        assert enabled.post(collection, headers=alice, json=missed).status_code == 502
+        assert (
+            enabled.get("/api/hub/enterprise", headers=alice).json()[
+                "oa_submit_only_enabled"
+            ]
+            is True
+        )
+        assert (
+            enabled.post(collection, headers=alice, json=missed).status_code
+            == 502
+        )
         assert missed_key not in payloads
         assert enabled.get(missed_detail, headers=alice).status_code == 403
         assert enabled.post(resubmit, headers=bob).status_code == 404
@@ -3876,48 +5024,86 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
     original = {**missed, "asset_id": missed["order_id"]}
     del original["order_id"]
     with _client(tmp_path, enterprise_transport=transport) as recovered:
-        pending = recovered.post(resubmit, headers=alice, json={"comment": "replacement"})
+        pending = recovered.post(
+            resubmit,
+            headers=alice,
+            json={"comment": "replacement"},
+        )
         assert pending.status_code == 200
         assert pending.headers["Cache-Control"] == "private, no-store"
         assert pending.json()["state"] == "PENDING"
         assert recovered.post(resubmit, headers=alice).json() == pending.json()
         states[missed_key] = "APPROVED"
-        assert recovered.post(resubmit, headers=alice).json()["state"] == "APPROVED"
+        assert (
+            recovered.post(resubmit, headers=alice).json()["state"]
+            == "APPROVED"
+        )
         assert executed == [request_key]
         assert submission_attempts == [original] * 4
-        assert recovered.post(missed_detail + "/resume", headers=alice).json() == receipt
+        assert (
+            recovered.post(missed_detail + "/resume", headers=alice).json()
+            == receipt
+        )
         assert executed == [request_key, missed_key]
 
-        assert recovered.post(
-            missed_detail + "/withdraw", headers=alice
-        ).status_code == 409
+        assert (
+            recovered.post(
+                missed_detail + "/withdraw",
+                headers=alice,
+            ).status_code
+            == 409
+        )
         candidate_key = str(uuid.uuid4())
         candidate = f"{collection}/{candidate_key}"
         created = recovered.post(
-            collection, headers=alice, json={**command, "request_key": candidate_key}
+            collection,
+            headers=alice,
+            json={**command, "request_key": candidate_key},
         )
         assert created.json()["state"] == "PENDING"
-        assert recovered.post(
-            candidate + "/withdraw", headers=bob
-        ).status_code == 404
+        assert (
+            recovered.post(
+                candidate + "/withdraw",
+                headers=bob,
+            ).status_code
+            == 404
+        )
         assert withdrawal_attempts == [missed_key]
         withdrawn = recovered.post(
-            candidate + "/withdraw", headers=alice, json={"asset_id": "OA-OTHER"}
+            candidate + "/withdraw",
+            headers=alice,
+            json={"asset_id": "OA-OTHER"},
         )
-        assert withdrawn.status_code == 200 and "no-store" in withdrawn.headers["Cache-Control"]
-        assert withdrawn.json()["state"] == "WITHDRAWN" and withdrawn.json()["asset"] == "OA-42"
-        assert recovered.post(
-            candidate + "/withdraw", headers=alice
-        ).json() == withdrawn.json()
+        assert (
+            withdrawn.status_code == 200
+            and "no-store" in withdrawn.headers["Cache-Control"]
+        )
+        assert (
+            withdrawn.json()["state"] == "WITHDRAWN"
+            and withdrawn.json()["asset"] == "OA-42"
+        )
+        assert (
+            recovered.post(
+                candidate + "/withdraw",
+                headers=alice,
+            ).json()
+            == withdrawn.json()
+        )
         batch = recovered.post(
-            batches, headers=alice, json={"request_keys": [candidate_key]}
+            batches,
+            headers=alice,
+            json={"request_keys": [candidate_key]},
         )
         assert batch.json()["items"] == [
-            {"request_key": candidate_key, "state": "WITHDRAWN"}
+            {"request_key": candidate_key, "state": "WITHDRAWN"},
         ]
-        assert recovered.post(
-            candidate + "/resume", headers=alice
-        ).status_code == 409
+        assert (
+            recovered.post(
+                candidate + "/resume",
+                headers=alice,
+            ).status_code
+            == 409
+        )
         assert executed == [request_key, missed_key]
         timeline_url = candidate + "/timeline"
         assert recovered.get(timeline_url, headers=bob).status_code == 404
@@ -3939,44 +5125,98 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
         assert executed == [request_key, missed_key]
 
         reconciliation_url = missed_detail + "/request-reconciliation"
-        assert recovered.post(reconciliation_url, headers=bob).status_code == 404
+        assert (
+            recovered.post(reconciliation_url, headers=bob).status_code == 404
+        )
         assert reconciliation_attempts == []
-        assert recovered.post(reconciliation_url, headers=alice).status_code == 409
+        assert (
+            recovered.post(reconciliation_url, headers=alice).status_code
+            == 409
+        )
         # The business action happened, but the gateway could not confirm its reply.
         states[missed_key] = "UNKNOWN"
-        requested = recovered.post(reconciliation_url, headers=alice, json={"asset_id": "OA-OTHER"})
+        requested = recovered.post(
+            reconciliation_url,
+            headers=alice,
+            json={"asset_id": "OA-OTHER"},
+        )
         assert requested.status_code == 200
         assert "no-store" in requested.headers["Cache-Control"]
         assert requested.json() == {
-            "id": "approval-1", "state": "UNKNOWN",
-            "reconciliation_requested_at": "2026-12-11T08:30:12Z", "reconciliation": None,
+            "id": "approval-1",
+            "state": "UNKNOWN",
+            "reconciliation_requested_at": "2026-12-11T08:30:12Z",
+            "reconciliation": None,
         }
-        assert recovered.post(reconciliation_url, headers=alice).json() == requested.json()
-        assert recovered.get(missed_detail, headers=alice).json()["reconciliation_requested_at"] == requested.json()["reconciliation_requested_at"]
-        assert recovered.post(missed_detail + "/resume", headers=alice).status_code == 409
+        assert (
+            recovered.post(reconciliation_url, headers=alice).json()
+            == requested.json()
+        )
+        assert (
+            recovered.get(missed_detail, headers=alice).json()[
+                "reconciliation_requested_at"
+            ]
+            == requested.json()["reconciliation_requested_at"]
+        )
+        assert (
+            recovered.post(
+                missed_detail + "/resume",
+                headers=alice,
+            ).status_code
+            == 409
+        )
         assert executed == [request_key, missed_key]
 
         other_key = str(uuid.uuid4())
-        other_order = {**command, "order_id": "OA-99", "request_key": other_key}
-        assert recovered.post(collection, headers=alice, json=other_order).status_code == 200
+        other_order = {
+            **command,
+            "order_id": "OA-99",
+            "request_key": other_key,
+        }
+        assert (
+            recovered.post(
+                collection,
+                headers=alice,
+                json=other_order,
+            ).status_code
+            == 200
+        )
         reads_before = list(reads)
         query = {"order_id": "OA-42", "limit": 1}
-        filtered = recovered.get(collection, headers=alice, params=query).json()
-        assert [row["request_key"] for row in filtered["items"]] == [candidate_key]
+        filtered = recovered.get(
+            collection,
+            headers=alice,
+            params=query,
+        ).json()
+        assert [row["request_key"] for row in filtered["items"]] == [
+            candidate_key,
+        ]
         assert filtered["next_cursor"] == candidate_key
         next_page = recovered.get(
-            collection, headers=alice, params={**query, "before": candidate_key}
+            collection,
+            headers=alice,
+            params={**query, "before": candidate_key},
         ).json()
-        assert [row["request_key"] for row in next_page["items"]] == [missed_key]
+        assert [row["request_key"] for row in next_page["items"]] == [
+            missed_key,
+        ]
         assert recovered.get(
-            collection, headers=alice, params={**query, "before": other_key}
+            collection,
+            headers=alice,
+            params={**query, "before": other_key},
         ).json() == {"items": [], "next_cursor": None}
         assert recovered.get(collection, headers=bob, params=query).json() == {
-            "items": [], "next_cursor": None,
+            "items": [],
+            "next_cursor": None,
         }
-        assert recovered.get(
-            collection, headers=alice, params={"order_id": "OA/%"}
-        ).status_code == 422
+        assert (
+            recovered.get(
+                collection,
+                headers=alice,
+                params={"order_id": "OA/%"},
+            ).status_code
+            == 422
+        )
         assert reads == reads_before
 
         child_key = str(uuid.uuid4())
@@ -3987,33 +5227,64 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
             "expected_version": 4,
             "comment": "New OA approval",
         }
-        assert recovered.post(collection, headers=bob, json=child).status_code == 404
+        assert (
+            recovered.post(collection, headers=bob, json=child).status_code
+            == 404
+        )
         assert reads == reads_before
-        assert recovered.post(collection, headers=alice, json=child).status_code == 409
+        assert (
+            recovered.post(collection, headers=alice, json=child).status_code
+            == 409
+        )
         states[missed_key] = "RECONCILED"
         reconciliation_outcomes[missed_key] = "APPLIED"
-        assert recovered.post(collection, headers=alice, json=child).status_code == 409
+        assert (
+            recovered.post(collection, headers=alice, json=child).status_code
+            == 409
+        )
         reconciliation_outcomes[missed_key] = "NOT_APPLIED"
         for invalid_change in (
-            {"order_id": "OA-99"}, {"action": "RETURN"},
-            {"expected_version": 3}, {"request_key": missed_key},
+            {"order_id": "OA-99"},
+            {"action": "RETURN"},
+            {"expected_version": 3},
+            {"request_key": missed_key},
         ):
-            assert recovered.post(
-                collection, headers=alice, json={**child, **invalid_change}
-            ).status_code == 409
+            assert (
+                recovered.post(
+                    collection,
+                    headers=alice,
+                    json={**child, **invalid_change},
+                ).status_code
+                == 409
+            )
 
         created = recovered.post(collection, headers=alice, json=child)
         assert created.status_code == 200
         assert created.json()["state"] == "PENDING"
         assert "retry_of" not in payloads[child_key]
-        assert recovered.post(collection, headers=alice, json=child).json()["state"] == "PENDING"
+        assert (
+            recovered.post(collection, headers=alice, json=child).json()[
+                "state"
+            ]
+            == "PENDING"
+        )
         for invalid_change in (
-            {"request_key": str(uuid.uuid4())}, {"comment": "Changed content"},
+            {"request_key": str(uuid.uuid4())},
+            {"comment": "Changed content"},
         ):
-            assert recovered.post(
-                collection, headers=alice, json={**child, **invalid_change}
-            ).status_code == 409
-        linked = recovered.get(collection, headers=alice, params={"order_id": "OA-42"}).json()
+            assert (
+                recovered.post(
+                    collection,
+                    headers=alice,
+                    json={**child, **invalid_change},
+                ).status_code
+                == 409
+            )
+        linked = recovered.get(
+            collection,
+            headers=alice,
+            params={"order_id": "OA-42"},
+        ).json()
         rows = {row["request_key"]: row for row in linked["items"]}
         assert rows[missed_key]["successor_key"] == child_key
         assert rows[child_key]["retry_of"] == missed_key
@@ -4024,7 +5295,13 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
         assert metadata.json() == rows[child_key]
         assert "no-store" in metadata.headers["Cache-Control"]
         assert recovered.get(metadata_url, headers=bob).status_code == 404
-        assert recovered.get(f"{collection}/not-a-uuid/metadata", headers=alice).status_code == 422
+        assert (
+            recovered.get(
+                f"{collection}/not-a-uuid/metadata",
+                headers=alice,
+            ).status_code
+            == 422
+        )
         assert reads == reads_before
         receipt_url = f"{collection}/{missed_key}/status-receipt"
         assert recovered.get(receipt_url, headers=bob).status_code == 404
@@ -4032,11 +5309,21 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
         exported = recovered.get(receipt_url, headers=alice)
         assert exported.status_code == 200
         assert "no-store" in exported.headers["Cache-Control"]
-        assert f"oa-status-{missed_key}.json" in exported.headers["Content-Disposition"]
+        assert (
+            f"oa-status-{missed_key}.json"
+            in exported.headers["Content-Disposition"]
+        )
         data = exported.json()
         assert set(data) == {
-            "request_key", "approval_id", "order_id", "action", "expected_version",
-            "state", "observed_at", "expires_at", "reconciliation",
+            "request_key",
+            "approval_id",
+            "order_id",
+            "action",
+            "expected_version",
+            "state",
+            "observed_at",
+            "expires_at",
+            "reconciliation",
         }
         assert data["request_key"] == missed_key
         assert data["state"] == "RECONCILED"
@@ -4047,13 +5334,21 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
         assert recovered.get(bundled_url, headers=alice).status_code == 502
         timeline_events[0]["at"] = "2026-12-11T08:30:10Z"
         bundled = recovered.get(bundled_url, headers=alice)
-        assert bundled.json()["events"] == [{"event": "SUBMITTED", "at": "2026-12-11T08:30:10Z"}]
+        assert bundled.json()["events"] == [
+            {"event": "SUBMITTED", "at": "2026-12-11T08:30:10Z"},
+        ]
         assert "private-review" not in bundled.text
         assert bundled.json()["approval_id"] == exported.json()["approval_id"]
         mismatched_assets.add(missed_key)
         assert recovered.get(receipt_url, headers=alice).status_code == 502
         mismatched_assets.clear()
-        assert recovered.post(f"{collection}/{child_key}/resume", headers=alice).status_code == 409
+        assert (
+            recovered.post(
+                f"{collection}/{child_key}/resume",
+                headers=alice,
+            ).status_code
+            == 409
+        )
         expired_link = {
             **other_order,
             "retry_of": other_key,
@@ -4061,36 +5356,83 @@ def test_oa_request_survives_timeout_and_restart_without_cross_employee_executio
             "expected_version": 4,
             "comment": "Reapply after expiry",
         }
-        assert recovered.post(collection, headers=alice, json=expired_link).status_code == 409
+        assert (
+            recovered.post(
+                collection,
+                headers=alice,
+                json=expired_link,
+            ).status_code
+            == 409
+        )
         states[other_key] = "APPROVED"
-        assert recovered.post(collection, headers=alice, json=expired_link).status_code == 409
+        assert (
+            recovered.post(
+                collection,
+                headers=alice,
+                json=expired_link,
+            ).status_code
+            == 409
+        )
         states[other_key] = "EXPIRED"
         deadline_query = {
-            "request_keys": [other_key, missed_key], "include_deadline": True,
+            "request_keys": [other_key, missed_key],
+            "include_deadline": True,
         }
-        assert recovered.post(batches, headers=alice, json=deadline_query).json() == {
+        assert recovered.post(
+            batches,
+            headers=alice,
+            json=deadline_query,
+        ).json() == {
             "items": [
-                {"request_key": other_key, "state": "EXPIRED", "expires_at": "2026-12-11T10:30:12+00:00"},
+                {
+                    "request_key": other_key,
+                    "state": "EXPIRED",
+                    "expires_at": "2026-12-11T10:30:12+00:00",
+                },
                 {"request_key": missed_key, "state": "RECONCILED"},
-            ]
+            ],
         }
-        assert recovered.post(batches, headers=bob, json=deadline_query).json() == {
+        assert recovered.post(
+            batches,
+            headers=bob,
+            json=deadline_query,
+        ).json() == {
             "items": [
                 {"request_key": other_key, "state": "UNAVAILABLE"},
                 {"request_key": missed_key, "state": "UNAVAILABLE"},
-            ]
+            ],
         }
-        assert recovered.post(f"{collection}/{other_key}/resume", headers=alice).status_code == 409
-        assert recovered.post(collection, headers=bob, json=expired_link).status_code == 404
+        assert (
+            recovered.post(
+                f"{collection}/{other_key}/resume",
+                headers=alice,
+            ).status_code
+            == 409
+        )
+        assert (
+            recovered.post(
+                collection,
+                headers=bob,
+                json=expired_link,
+            ).status_code
+            == 404
+        )
         retried = recovered.post(collection, headers=alice, json=expired_link)
         assert retried.json()["state"] == "PENDING"
-        assert recovered.get(f"{collection}/{other_key}/metadata", headers=alice).json()[
-            "successor_key"
-        ] == expired_link["request_key"]
+        assert (
+            recovered.get(
+                f"{collection}/{other_key}/metadata",
+                headers=alice,
+            ).json()["successor_key"]
+            == expired_link["request_key"]
+        )
         assert executed == [request_key, missed_key]
 
 
-def test_gitlab_read_grants_and_receipts_are_account_scoped(tmp_path, monkeypatch):
+def test_gitlab_read_grants_and_receipts_are_account_scoped(
+    tmp_path,
+    monkeypatch,
+):
     import jwt
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
@@ -4099,21 +5441,29 @@ def test_gitlab_read_grants_and_receipts_are_account_scoped(tmp_path, monkeypatc
 
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     key_file = tmp_path / "gitlab.pem"
-    key_file.write_bytes(key.private_bytes(
-        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption(),
-    ))
+    key_file.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        ),
+    )
     secret = tmp_path / "gitlab.secret"
     secret.write_text("z" * 48)
     config = tmp_path / "gitlab-config.json"
     endpoint = "https://gateway.example.test/mcp/company/gitlab/modern"
-    config.write_text(json.dumps({
-        "issuer": "https://hub.example.test/identity",
-        "instance": "gitlab-smoke",
-        "signing_key_file": str(key_file),
-        "workload_status_secret_file": str(secret),
-        "gitlab_endpoint": endpoint,
-        "gitlab_browse_url": "https://git.example.test/gitlab/",
-    }))
+    config.write_text(
+        json.dumps(
+            {
+                "issuer": "https://hub.example.test/identity",
+                "instance": "gitlab-smoke",
+                "signing_key_file": str(key_file),
+                "workload_status_secret_file": str(secret),
+                "gitlab_endpoint": endpoint,
+                "gitlab_browse_url": "https://git.example.test/gitlab/",
+            },
+        ),
+    )
     monkeypatch.setenv("QWENPAW_HUB_ENTERPRISE_CONFIG_FILE", str(config))
     scopes = {}
     wrong_asset = False
@@ -4121,109 +5471,271 @@ def test_gitlab_read_grants_and_receipts_are_account_scoped(tmp_path, monkeypatc
 
     def gateway(request):
         token = request.headers["Authorization"].removeprefix("Bearer ")
-        claims = jwt.decode(token, key.public_key(), algorithms=["RS256"], audience=endpoint)
+        claims = jwt.decode(
+            token,
+            key.public_key(),
+            algorithms=["RS256"],
+            audience=endpoint,
+        )
         own_project = scopes[claims["client_id"]]
         call = json.loads(request.content)
         if call["method"] == "tools/list":
             if discovery_down:
                 return httpx.Response(503)
-            assert call["params"]["_meta"]["io.enterprisemcp/includeGitLabProjectGrants"]
-            result = {"tools": [{
-                "name": "get_gitlab_project",
-                "_meta": {
-                    "io.enterprisemcp/invocationGranted": True,
-                    "io.enterprisemcp/gitlabProjectGrants": [own_project, "0001", ".."],
-                },
-            }]}
+            assert call["params"]["_meta"][
+                "io.enterprisemcp/includeGitLabProjectGrants"
+            ]
+            result = {
+                "tools": [
+                    {
+                        "name": "get_gitlab_project",
+                        "_meta": {
+                            "io.enterprisemcp/invocationGranted": True,
+                            "io.enterprisemcp/gitlabProjectGrants": [
+                                own_project,
+                                "0001",
+                                "..",
+                            ],
+                        },
+                    },
+                ],
+            }
         else:
             arguments = call["params"]["arguments"]
             if arguments["asset_id"] != own_project:
                 data = {"code": "ASSET_UNAVAILABLE"}
             elif call["params"]["name"] == "get_gitlab_project":
-                data = {"asset_id": own_project if not wrong_asset else "999",
-                        "path": "department/project", "name": "Shared project", "default_branch": "main",
-                        "archived": False, "private": "do not expose"}
+                data = {
+                    "asset_id": own_project if not wrong_asset else "999",
+                    "path": "department/project",
+                    "name": "Shared project",
+                    "default_branch": "main",
+                    "archived": False,
+                    "private": "do not expose",
+                }
             elif call["params"]["name"] == "list_gitlab_pipelines":
-                data = {"asset_id": own_project, "page": arguments["page"], "has_more": False,
-                        "pipelines": [{"id": "111", "status": arguments["status"], "ref": arguments["ref"],
-                                       "updated_at": "2026-12-12T06:30:00Z", "variables": "private"}]}
+                data = {
+                    "asset_id": own_project,
+                    "page": arguments["page"],
+                    "has_more": False,
+                    "pipelines": [
+                        {
+                            "id": "111",
+                            "status": arguments["status"],
+                            "ref": arguments["ref"],
+                            "updated_at": "2026-12-12T06:30:00Z",
+                            "variables": "private",
+                        },
+                    ],
+                }
             elif call["params"]["name"] == "get_gitlab_merge_request":
-                data = {"asset_id": own_project, "iid": arguments["iid"], "title": "Review", "state": "opened",
-                        "updated_at": "2026-12-12T06:30:00Z", "source_branch": "feature/a", "target_branch": "main",
-                        "draft": True, "diff": "private diff"}
+                data = {
+                    "asset_id": own_project,
+                    "iid": arguments["iid"],
+                    "title": "Review",
+                    "state": "opened",
+                    "updated_at": "2026-12-12T06:30:00Z",
+                    "source_branch": "feature/a",
+                    "target_branch": "main",
+                    "draft": True,
+                    "diff": "private diff",
+                }
             else:
                 assert call["params"]["name"] == "list_gitlab_merge_requests"
-                data = {"asset_id": own_project, "page": arguments["page"], "has_more": False,
-                        "merge_requests": [{"iid": "5", "state": arguments["state"], "title": "Review",
-                                            "updated_at": "2026-12-12T06:30:00Z"}]}
+                data = {
+                    "asset_id": own_project,
+                    "page": arguments["page"],
+                    "has_more": False,
+                    "merge_requests": [
+                        {
+                            "iid": "5",
+                            "state": arguments["state"],
+                            "title": "Review",
+                            "updated_at": "2026-12-12T06:30:00Z",
+                        },
+                    ],
+                }
             result = {"structuredContent": data}
-        return httpx.Response(200, json={"jsonrpc": "2.0", "id": call["id"], "result": result})
+        return httpx.Response(
+            200,
+            json={"jsonrpc": "2.0", "id": call["id"], "result": result},
+        )
 
-    with _client(tmp_path, enterprise_transport=httpx.MockTransport(gateway)) as client:
+    with _client(
+        tmp_path,
+        enterprise_transport=httpx.MockTransport(gateway),
+    ) as client:
         alice = _headers(_register(client, "alice"))
         _, bob_token = _create_user(client, "bob")
         bob = _headers(bob_token)
         root = "/api/hub/enterprise"
         for headers, private_project in ((alice, "101"), (bob, "202")):
             settings = client.get(root, headers=headers).json()
-            assert settings["gitlab"] and settings["gitlab_browse_url"].endswith("/gitlab")
+            assert settings["gitlab"] and settings[
+                "gitlab_browse_url"
+            ].endswith("/gitlab")
             scopes[settings["client_id"]] = private_project
         grants = root + "/gitlab/projects"
-        flags = {"summary": True, "merge_requests": False, "merge_detail": False, "pipelines": False}
-        assert client.get(grants, headers=alice).json() == [{"project_id": "101", **flags}]
-        assert client.get(grants, headers=bob).json() == [{"project_id": "202", **flags}]
+        flags = {
+            "summary": True,
+            "merge_requests": False,
+            "merge_detail": False,
+            "pipelines": False,
+        }
+        assert client.get(grants, headers=alice).json() == [
+            {"project_id": "101", **flags},
+        ]
+        assert client.get(grants, headers=bob).json() == [
+            {"project_id": "202", **flags},
+        ]
         result = client.get(grants + "/101", headers=alice)
-        assert "no-store" in result.headers["Cache-Control"] and "private" not in result.json()
+        assert (
+            "no-store" in result.headers["Cache-Control"]
+            and "private" not in result.json()
+        )
         receipt_route = root + "/me/queries/" + result.headers[QUERY_ID_HEADER]
-        assert client.get(receipt_route, headers=alice).json()["reads"] == [{"service": "gitlab", "status": 200}]
+        assert client.get(receipt_route, headers=alice).json()["reads"] == [
+            {"service": "gitlab", "status": 200},
+        ]
         assert client.get(receipt_route, headers=bob).status_code == 404
         assert client.get(grants + "/101", headers=bob).status_code == 403
         assert client.get(grants + "/00101", headers=alice).status_code == 422
         pages = root + "/gitlab/merge-requests"
         query = {"project": "101", "page": 2, "state": "merged"}
-        assert client.post(pages, headers=alice, json=query).json()["merge_requests"][0]["state"] == "merged"
-        assert client.post(pages, headers=alice, json={**query, "page": 101}).status_code == 422
-        assert client.post(pages, headers=alice, json={**query, "token": "not accepted"}).status_code == 422
+        assert (
+            client.post(pages, headers=alice, json=query).json()[
+                "merge_requests"
+            ][0]["state"]
+            == "merged"
+        )
+        assert (
+            client.post(
+                pages,
+                headers=alice,
+                json={**query, "page": 101},
+            ).status_code
+            == 422
+        )
+        assert (
+            client.post(
+                pages,
+                headers=alice,
+                json={**query, "token": "not accepted"},
+            ).status_code
+            == 422
+        )
         detail = client.get(grants + "/101/merge-requests/5", headers=alice)
-        assert detail.json()["source_branch"] == "feature/a" and detail.json()["draft"]
+        assert (
+            detail.json()["source_branch"] == "feature/a"
+            and detail.json()["draft"]
+        )
         assert "private diff" not in detail.text
         pipelines = root + "/gitlab/pipelines"
-        pipeline = client.post(pipelines, headers=alice, json={"project": "101", "status": "failed", "ref": "main"})
-        assert pipeline.status_code == 200 and pipeline.json()["pipelines"][0]["status"] == "failed"
+        pipeline = client.post(
+            pipelines,
+            headers=alice,
+            json={"project": "101", "status": "failed", "ref": "main"},
+        )
+        assert (
+            pipeline.status_code == 200
+            and pipeline.json()["pipelines"][0]["status"] == "failed"
+        )
         assert "variables" not in pipeline.text
-        assert client.post(pipelines, headers=alice, json={"project": "101", "ref": "../"}).status_code == 422
+        assert (
+            client.post(
+                pipelines,
+                headers=alice,
+                json={"project": "101", "ref": "../"},
+            ).status_code
+            == 422
+        )
         store = root + "/gitlab/favorites"
         for _ in range(2):
             assert client.put(store + "/101", headers=alice).status_code == 204
         assert client.put(store + "/101", headers=bob).status_code == 403
         assert client.get(store, headers=bob).json() == {"items": []}
         saved = client.get(store, headers=alice).json()["items"]
-        assert len(saved) == 1 and set(saved[0]) == {"project_id", "created_at", "status"}
+        assert len(saved) == 1 and set(saved[0]) == {
+            "project_id",
+            "created_at",
+            "status",
+        }
         discovery_down = True
-        assert client.get(store, headers=alice).json()["items"] == [{**saved[0], "status": "unconfirmed"}]
+        assert client.get(store, headers=alice).json()["items"] == [
+            {**saved[0], "status": "unconfirmed"},
+        ]
         discovery_down = False
-        assert client.post(store + "/101/open", headers=alice).json() == {"project_id": "101", **flags}
+        assert client.post(store + "/101/open", headers=alice).json() == {
+            "project_id": "101",
+            **flags,
+        }
         assert client.post(store + "/101/open", headers=bob).status_code == 404
         assert client.delete(store + "/101", headers=bob).status_code == 404
         assert client.delete(store + "/101", headers=alice).status_code == 204
         assert client.get(store, headers=alice).json() == {"items": []}
         export = root + "/me/query-receipts/export"
-        ids = [detail.headers[QUERY_ID_HEADER], pipeline.headers[QUERY_ID_HEADER]]
-        attachment = client.post(export, headers=alice, json={"query_ids": [*ids, ids[0]]})
-        assert attachment.status_code == 200 and "no-store" in attachment.headers["Cache-Control"]
+        ids = [
+            detail.headers[QUERY_ID_HEADER],
+            pipeline.headers[QUERY_ID_HEADER],
+        ]
+        attachment = client.post(
+            export,
+            headers=alice,
+            json={"query_ids": [*ids, ids[0]]},
+        )
+        assert (
+            attachment.status_code == 200
+            and "no-store" in attachment.headers["Cache-Control"]
+        )
         assert "attachment" in attachment.headers["Content-Disposition"]
         assert attachment.json()["format"] == "qwenpaw.enterprise.receipts.v1"
         assert [row["query_id"] for row in attachment.json()["items"]] == ids
-        assert "feature/a" not in attachment.text and "actor_username" not in attachment.text
-        foreign = client.get(grants + "/202", headers=bob).headers[QUERY_ID_HEADER]
-        assert client.post(export, headers=alice, json={"query_ids": [ids[0], foreign]}).status_code == 404
-        assert client.post(export, headers=alice, json={"query_ids": [ids[0]] * 11}).status_code == 422
-        assert client.post(export, headers=alice, json={"query_ids": []}).status_code == 422
+        assert (
+            "feature/a" not in attachment.text
+            and "actor_username" not in attachment.text
+        )
+        foreign = client.get(grants + "/202", headers=bob).headers[
+            QUERY_ID_HEADER
+        ]
+        assert (
+            client.post(
+                export,
+                headers=alice,
+                json={"query_ids": [ids[0], foreign]},
+            ).status_code
+            == 404
+        )
+        assert (
+            client.post(
+                export,
+                headers=alice,
+                json={"query_ids": [ids[0]] * 11},
+            ).status_code
+            == 422
+        )
+        assert (
+            client.post(
+                export,
+                headers=alice,
+                json={"query_ids": []},
+            ).status_code
+            == 422
+        )
         wrong_asset = True
         assert client.get(grants + "/101", headers=alice).status_code == 502
-        filters = {"source": "gitlab_console", "service": "gitlab", "read_errors": True}
-        history = client.get(root + "/me/query-history", headers=alice, params=filters).json()
-        assert [(row["status"], row["failed_reads"]) for row in history["items"]] == [(502, 1)]
+        filters = {
+            "source": "gitlab_console",
+            "service": "gitlab",
+            "read_errors": True,
+        }
+        history = client.get(
+            root + "/me/query-history",
+            headers=alice,
+            params=filters,
+        ).json()
+        assert [
+            (row["status"], row["failed_reads"]) for row in history["items"]
+        ] == [(502, 1)]
 
 
 def test_gitlab_favorite_limit_and_service_scope(tmp_path):
@@ -4304,19 +5816,25 @@ def test_enterprise_support_case_lifecycle_linking_and_privacy(tmp_path):
         assert client.post(root, json=body).status_code == 401
         assert (
             client.post(
-                root, headers=employee, json={**body, "query_id": other_query}
+                root,
+                headers=employee,
+                json={**body, "query_id": other_query},
             ).status_code
             == 404
         )
         assert (
             client.post(
-                root, headers=employee, json={**body, "service": "jira"}
+                root,
+                headers=employee,
+                json={**body, "service": "jira"},
             ).status_code
             == 422
         )
         assert (
             client.post(
-                root, headers=employee, json={**body, "comment": "private"}
+                root,
+                headers=employee,
+                json={**body, "comment": "private"},
             ).status_code
             == 422
         )
@@ -4335,7 +5853,9 @@ def test_enterprise_support_case_lifecycle_linking_and_privacy(tmp_path):
         )
         assert (
             client.post(
-                root, headers=employee, json={**body, "reason": "other"}
+                root,
+                headers=employee,
+                json={**body, "reason": "other"},
             ).status_code
             == 409
         )
@@ -4354,7 +5874,7 @@ def test_enterprise_support_case_lifecycle_linking_and_privacy(tmp_path):
         )
         attached = client.get(f"{inbox}/{key}/receipt", headers=admin).json()
         assert attached["query_id"] == own_query and attached["reads"] == [
-            {"service": "gitlab", "status": 403}
+            {"service": "gitlab", "status": 403},
         ]
         assert "private" not in attached and "actor_username" not in attached
 
@@ -4367,7 +5887,11 @@ def test_enterprise_support_case_lifecycle_linking_and_privacy(tmp_path):
 
         assert (
             action(
-                root, employee, 1, "resolve", resolution="closed"
+                root,
+                employee,
+                1,
+                "resolve",
+                resolution="closed",
             ).status_code
             == 422
         )
@@ -4379,7 +5903,9 @@ def test_enterprise_support_case_lifecycle_linking_and_privacy(tmp_path):
         assert action(inbox, admin, 1, "claim").status_code == 409
         assert (
             client.get(
-                inbox, headers=admin, params={"assignment": "mine"}
+                inbox,
+                headers=admin,
+                params={"assignment": "mine"},
             ).json()["items"][0]["case_id"]
             == key
         )
@@ -4406,7 +5932,7 @@ def test_enterprise_support_case_lifecycle_linking_and_privacy(tmp_path):
         )
         state = bundle.json()["case"]
         assert [row["revision"] for row in state["events"]] == list(
-            range(1, 8)
+            range(1, 8),
         )
         assert [row["action"] for row in state["events"]] == [
             "create",
@@ -4452,13 +5978,15 @@ def test_enterprise_support_case_lifecycle_linking_and_privacy(tmp_path):
                     root,
                     headers=employee,
                     params={**filters, "before": cursor},
-                ).json()["items"]
+                ).json()["items"],
             )
             == 1
         )
         assert (
             client.get(
-                root, headers=outsider, params={**filters, "before": cursor}
+                root,
+                headers=outsider,
+                params={**filters, "before": cursor},
             ).status_code
             == 404
         )
@@ -4489,17 +6017,21 @@ def test_enterprise_support_case_lifecycle_linking_and_privacy(tmp_path):
         )
         assert report["mean_resolution_minutes"] is None
         assert key not in json.dumps(report) and "alice" not in json.dumps(
-            report
+            report,
         )
 
         utc_day = created.json()["created_at"][:10]
         same_day = client.get(
-            root, headers=employee, params={"since": utc_day, "until": utc_day}
+            root,
+            headers=employee,
+            params={"since": utc_day, "until": utc_day},
         )
         assert key in {row["case_id"] for row in same_day.json()["items"]}
         assert (
             client.get(
-                root, headers=employee, params={"limit": 51}
+                root,
+                headers=employee,
+                params={"limit": 51},
             ).status_code
             == 422
         )
@@ -4538,7 +6070,8 @@ def test_enterprise_support_case_lifecycle_linking_and_privacy(tmp_path):
 
 
 def test_enterprise_access_snapshots_keep_two_safe_employee_reports(
-    tmp_path, monkeypatch
+    tmp_path,
+    monkeypatch,
 ):
     from qwenpaw.hub import enterprise_operations
 
@@ -4568,7 +6101,7 @@ def test_enterprise_access_snapshots_keep_two_safe_employee_reports(
                     "gitlab": {"status": "partial", "project_count": 3},
                 },
             },
-        ]
+        ],
     )
 
     async def check(_, __):
@@ -4613,7 +6146,7 @@ def test_enterprise_access_snapshots_keep_two_safe_employee_reports(
         with closing(sqlite3.connect(tmp_path / "control.db")) as db:
             assert (
                 db.execute(
-                    "SELECT COUNT(*) FROM hub_enterprise_check_snapshots"
+                    "SELECT COUNT(*) FROM hub_enterprise_check_snapshots",
                 ).fetchone()[0]
                 == 2
             )
@@ -4636,7 +6169,8 @@ def test_support_case_atomic_claim_and_disabled_handler_reassignment(tmp_path):
     with _client(tmp_path) as client:
         auth = client.app.state.auth_service
         owner = auth.create_user(
-            username="caller", password="support-test-pass"
+            username="caller",
+            password="support-test-pass",
         )
         admin_one = auth.create_user(
             username="handler1",
@@ -4679,7 +6213,9 @@ def test_support_case_atomic_claim_and_disabled_handler_reassignment(tmp_path):
                 standby.user_id,
                 str(key),
                 AdminCaseUpdate(
-                    action="resolve", revision=2, resolution="restored"
+                    action="resolve",
+                    revision=2,
+                    resolution="restored",
                 ),
             )
         assert error.value.status_code == 409
@@ -4708,7 +6244,9 @@ def test_support_case_atomic_claim_and_disabled_handler_reassignment(tmp_path):
             standby.user_id,
             str(key),
             AdminCaseUpdate(
-                action="resolve", revision=3, resolution="restored"
+                action="resolve",
+                revision=3,
+                resolution="restored",
             ),
         )
         report = store.report(7, datetime.now(timezone.utc))
@@ -4742,7 +6280,8 @@ def test_support_followup_handoff_and_inboxes(tmp_path):
             role="admin",
         )
         _, secondary_token = auth.authenticate(
-            "support-secondary", "safe-password"
+            "support-secondary",
+            "safe-password",
         )
         recipient = _headers(secondary_token)
 
@@ -4759,14 +6298,21 @@ def test_support_followup_handoff_and_inboxes(tmp_path):
             client.get(queue + "/assignees", headers=alice).status_code == 403
         )
         assert client.get(
-            queue + "/assignees", headers=operator, params={"q": "SECONDARY"}
+            queue + "/assignees",
+            headers=operator,
+            params={"q": "SECONDARY"},
         ).json() == {
             "items": [
-                {"user_id": secondary.user_id, "username": "support-secondary"}
+                {
+                    "user_id": secondary.user_id,
+                    "username": "support-secondary",
+                },
             ],
         }
         assert client.get(
-            queue + "/assignees", headers=operator, params={"q": "%"}
+            queue + "/assignees",
+            headers=operator,
+            params={"q": "%"},
         ).json() == {"items": []}
         assert (
             client.post(
@@ -4783,76 +6329,123 @@ def test_support_followup_handoff_and_inboxes(tmp_path):
         assert change(queue, operator, 1, "claim").status_code == 200
         assert (
             change(
-                queue, operator, 2, "request_followup", prompt="bad"
+                queue,
+                operator,
+                2,
+                "request_followup",
+                prompt="bad",
             ).status_code
             == 422
         )
         assert change(
-            queue, operator, 2, "request_followup", prompt="retry_query"
+            queue,
+            operator,
+            2,
+            "request_followup",
+            prompt="retry_query",
         ).json()["needs_reply"]
         assert (
             change(
-                queue, operator, 3, "request_followup", prompt="check_access"
+                queue,
+                operator,
+                3,
+                "request_followup",
+                prompt="check_access",
             ).status_code
             == 409
         )
         assert (
             change(
-                cases, outsider, 3, "answer_followup", answer="confirmed"
+                cases,
+                outsider,
+                3,
+                "answer_followup",
+                answer="confirmed",
             ).status_code
             == 404
         )
         assert (
             change(
-                queue, recipient, 3, "handoff", assignee_id=secondary.user_id
+                queue,
+                recipient,
+                3,
+                "handoff",
+                assignee_id=secondary.user_id,
             ).status_code
             == 409
         )
         assert (
             change(
-                queue, operator, 3, "handoff", assignee_id=bob.user_id
+                queue,
+                operator,
+                3,
+                "handoff",
+                assignee_id=bob.user_id,
             ).status_code
             == 422
         )
         assert (
             change(
-                queue, operator, 2, "handoff", assignee_id=secondary.user_id
+                queue,
+                operator,
+                2,
+                "handoff",
+                assignee_id=secondary.user_id,
             ).status_code
             == 409
         )
         auth.update_user(secondary.user_id, disabled=True)
         assert (
             change(
-                queue, operator, 3, "handoff", assignee_id=secondary.user_id
+                queue,
+                operator,
+                3,
+                "handoff",
+                assignee_id=secondary.user_id,
             ).status_code
             == 422
         )
         auth.update_user(secondary.user_id, disabled=False)
         _, refreshed_secondary = auth.authenticate(
-            "support-secondary", "safe-password"
+            "support-secondary",
+            "safe-password",
         )
         recipient = _headers(refreshed_secondary)
         assert (
             change(
-                queue, operator, 3, "handoff", assignee_id=secondary.user_id
+                queue,
+                operator,
+                3,
+                "handoff",
+                assignee_id=secondary.user_id,
             ).status_code
             == 200
         )
         assert (
             change(
-                queue, operator, 4, "resolve", resolution="restored"
+                queue,
+                operator,
+                4,
+                "resolve",
+                resolution="restored",
             ).status_code
             == 409
         )
         assert (
             change(
-                cases, alice, 3, "answer_followup", answer="still_affected"
+                cases,
+                alice,
+                3,
+                "answer_followup",
+                answer="still_affected",
             ).status_code
             == 409
         )
         assert (
             client.get(
-                cases, headers=alice, params={"needs_reply": True}
+                cases,
+                headers=alice,
+                params={"needs_reply": True},
             ).json()["items"][0]["case_id"]
             == key
         )
@@ -4866,19 +6459,29 @@ def test_support_followup_handoff_and_inboxes(tmp_path):
         )
         assert (
             client.get(
-                cases, headers=alice, params={"needs_reply": False}
+                cases,
+                headers=alice,
+                params={"needs_reply": False},
             ).json()["items"]
             == []
         )
         assert (
             change(
-                cases, alice, 4, "answer_followup", answer="still_affected"
+                cases,
+                alice,
+                4,
+                "answer_followup",
+                answer="still_affected",
             ).status_code
             == 200
         )
         assert (
             change(
-                cases, alice, 5, "answer_followup", answer="confirmed"
+                cases,
+                alice,
+                5,
+                "answer_followup",
+                answer="confirmed",
             ).status_code
             == 409
         )
@@ -4890,13 +6493,19 @@ def test_support_followup_handoff_and_inboxes(tmp_path):
         )
         assert (
             client.get(
-                cases, headers=alice, params={"needs_reply": True}
+                cases,
+                headers=alice,
+                params={"needs_reply": True},
             ).json()["items"]
             == []
         )
         assert (
             change(
-                queue, recipient, 5, "request_followup", prompt="check_access"
+                queue,
+                recipient,
+                5,
+                "request_followup",
+                prompt="check_access",
             ).status_code
             == 200
         )
@@ -4921,19 +6530,29 @@ def test_support_followup_handoff_and_inboxes(tmp_path):
         )
         assert (
             change(
-                queue, recipient, 8, "resolve", resolution="restored"
+                queue,
+                recipient,
+                8,
+                "resolve",
+                resolution="restored",
             ).status_code
             == 200
         )
         assert (
             change(
-                cases, alice, 9, "answer_followup", answer="confirmed"
+                cases,
+                alice,
+                9,
+                "answer_followup",
+                answer="confirmed",
             ).status_code
             == 409
         )
 
         page = client.get(
-            inbox, headers=alice, params={"limit": 2, "unread_only": True}
+            inbox,
+            headers=alice,
+            params={"limit": 2, "unread_only": True},
         )
         assert page.headers["Cache-Control"] == "private, no-store"
         first = page.json()
@@ -4944,7 +6563,8 @@ def test_support_followup_handoff_and_inboxes(tmp_path):
         ]
         new_ids = [row["notification_id"] for row in first["items"]]
         administrator_items = client.get(
-            admin_inbox, headers=recipient
+            admin_inbox,
+            headers=recipient,
         ).json()["items"]
         assert [row["action"] for row in administrator_items] == [
             "answer_followup",
@@ -4954,7 +6574,9 @@ def test_support_followup_handoff_and_inboxes(tmp_path):
         hidden = administrator_items[0]["notification_id"]
         assert (
             client.get(
-                inbox, headers=alice, params={"before": hidden}
+                inbox,
+                headers=alice,
+                params={"before": hidden},
             ).status_code
             == 404
         )
@@ -4968,30 +6590,40 @@ def test_support_followup_handoff_and_inboxes(tmp_path):
         )
         assert (
             client.post(
-                inbox + "/read", headers=outsider, json={"ids": new_ids}
+                inbox + "/read",
+                headers=outsider,
+                json={"ids": new_ids},
             ).status_code
             == 404
         )
         assert (
             client.post(
-                inbox + "/read", headers=alice, json={"ids": [str(new_ids[0])]}
+                inbox + "/read",
+                headers=alice,
+                json={"ids": [str(new_ids[0])]},
             ).status_code
             == 422
         )
         assert (
             client.post(
-                inbox + "/read", headers=alice, json={"ids": []}
+                inbox + "/read",
+                headers=alice,
+                json={"ids": []},
             ).status_code
             == 422
         )
         assert client.post(
-            inbox + "/read", headers=alice, json={"ids": new_ids + new_ids}
+            inbox + "/read",
+            headers=alice,
+            json={"ids": new_ids + new_ids},
         ).json() == {
             "updated": 2,
             "unread": 5,
         }
         assert client.post(
-            inbox + "/read", headers=alice, json={"ids": new_ids}
+            inbox + "/read",
+            headers=alice,
+            json={"ids": new_ids},
         ).json() == {"updated": 0, "unread": 5}
         older = client.get(
             inbox,
@@ -5009,7 +6641,8 @@ def test_support_followup_handoff_and_inboxes(tmp_path):
         assert export["events"][4]["answer"] == "still_affected"
         assert "support-secondary" not in json.dumps(export)
         report = client.get(
-            queue + "/summary/download", headers=recipient
+            queue + "/summary/download",
+            headers=recipient,
         ).json()
         assert report["workflow"] == {
             "requested": 3,
@@ -5020,7 +6653,7 @@ def test_support_followup_handoff_and_inboxes(tmp_path):
             "handoffs": 1,
         }
         assert key not in json.dumps(
-            report
+            report,
         ) and "support-secondary" not in json.dumps(report)
         auth.update_user(secondary.user_id, role="user")
         _, new_token = auth.authenticate("support-secondary", "safe-password")
@@ -5200,7 +6833,8 @@ def test_support_upgrade_preserves_legacy_cases(tmp_path):
 
 
 def test_support_pending_reply_queue_ages_and_paginates_within_owner(
-    tmp_path, monkeypatch
+    tmp_path,
+    monkeypatch,
 ):
     from qwenpaw.hub import support_cases
 
@@ -5296,7 +6930,9 @@ def test_support_pending_reply_queue_ages_and_paginates_within_owner(
         assert cursor is None
         assert (
             client.get(
-                cases, headers=owner, params={**selection, "before": foreign}
+                cases,
+                headers=owner,
+                params={**selection, "before": foreign},
             ).status_code
             == 404
         )
@@ -5364,7 +7000,9 @@ def test_support_pending_reply_queue_ages_and_paginates_within_owner(
         assert answered["reply_requested_at"] is None
         assert (
             client.get(
-                cases, headers=owner, params={**selection, "before": oldest}
+                cases,
+                headers=owner,
+                params={**selection, "before": oldest},
             ).status_code
             == 404
         )
@@ -5377,7 +7015,8 @@ def test_support_pending_reply_queue_ages_and_paginates_within_owner(
 
 
 def test_support_reminders_are_scoped_atomic_and_throttled(
-    tmp_path, monkeypatch
+    tmp_path,
+    monkeypatch,
 ):
     from qwenpaw.hub import support_cases
 
@@ -5387,7 +7026,7 @@ def test_support_reminders_are_scoped_atomic_and_throttled(
     reminders = admin + "/reminders"
     # Advance a synthetic clock without sleeping. The real report time is after all fixtures.
     started = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(
-        days=4
+        days=4,
     )
     now = started
     monkeypatch.setattr(support_cases, "utc_now", lambda: now.isoformat())
@@ -5403,7 +7042,8 @@ def test_support_reminders_are_scoped_atomic_and_throttled(
             role="admin",
         )
         _, operator_token = auth.authenticate(
-            "second-operator", "fixture-password"
+            "second-operator",
+            "fixture-password",
         )
         second = _headers(operator_token)
         a, b, c = (str(uuid.uuid4()) for _ in range(3))
@@ -5422,7 +7062,7 @@ def test_support_reminders_are_scoped_atomic_and_throttled(
                 json={
                     "items": [
                         {"case_id": key, "revision": rev} for key, rev in items
-                    ]
+                    ],
                 },
             )
 
@@ -5464,13 +7104,16 @@ def test_support_reminders_are_scoped_atomic_and_throttled(
         assert send(first, (a, 3), (a, 4)).status_code == 422
         assert (
             send(
-                first, *((str(uuid.uuid4()), 3) for _ in range(11))
+                first,
+                *((str(uuid.uuid4()), 3) for _ in range(11)),
             ).status_code
             == 422
         )
         assert (
             client.get(
-                employee, headers=alice, params={"reminder_ready": True}
+                employee,
+                headers=alice,
+                params={"reminder_ready": True},
             ).status_code
             == 422
         )
@@ -5533,13 +7176,17 @@ def test_support_reminders_are_scoped_atomic_and_throttled(
         mark_read = {"ids": [matching[0]["notification_id"]]}
         assert (
             client.post(
-                notices + "/read", headers=bob, json=mark_read
+                notices + "/read",
+                headers=bob,
+                json=mark_read,
             ).status_code
             == 404
         )
         assert (
             client.post(
-                notices + "/read", headers=alice, json=mark_read
+                notices + "/read",
+                headers=alice,
+                json=mark_read,
             ).json()["updated"]
             == 1
         )
@@ -5589,14 +7236,24 @@ def test_support_reminders_are_scoped_atomic_and_throttled(
         }
         assert (
             change(
-                employee, a, alice, "answer_followup", 7, answer="confirmed"
+                employee,
+                a,
+                alice,
+                "answer_followup",
+                7,
+                answer="confirmed",
             ).status_code
             == 200
         )
         assert send(second, (a, 8)).status_code == 409
         assert (
             change(
-                admin, a, second, "request_followup", 8, prompt="retry_query"
+                admin,
+                a,
+                second,
+                "request_followup",
+                8,
+                prompt="retry_query",
             ).status_code
             == 200
         )
@@ -5645,7 +7302,8 @@ def test_support_reminders_are_scoped_atomic_and_throttled(
 
 
 def test_support_reminder_batch_rolls_back_and_serializes_retries(
-    tmp_path, monkeypatch
+    tmp_path,
+    monkeypatch,
 ):
     from concurrent.futures import ThreadPoolExecutor
 
@@ -5687,7 +7345,7 @@ def test_support_reminder_batch_rolls_back_and_serializes_retries(
         monkeypatch.setattr(support_cases, "utc_now", lambda: future)
         store = SupportCaseStore(tmp_path / "control.db")
         payload = ReminderBatch.model_validate(
-            {"items": [{"case_id": key, "revision": 3} for key in keys]}
+            {"items": [{"case_id": key, "revision": 3} for key in keys]},
         )
         notify = support_cases.notify
 
@@ -5704,7 +7362,8 @@ def test_support_reminder_batch_rolls_back_and_serializes_retries(
             store.detail(actor, key, admin=True)["revision"] for key in keys
         ] == [3, 3]
         inbox = client.get(
-            "/api/hub/enterprise/me/support-inbox", headers=person
+            "/api/hub/enterprise/me/support-inbox",
+            headers=person,
         ).json()["items"]
         assert all(item["action"] != "remind_followup" for item in inbox)
 
@@ -5754,7 +7413,9 @@ def test_support_views_are_private_versioned_and_apply_current_filters(
         assert client.get(admin_views, headers=alice).status_code == 403
         assert (
             client.put(
-                f"{admin_views}/{key}", headers=alice, json=inputs
+                f"{admin_views}/{key}",
+                headers=alice,
+                json=inputs,
             ).status_code
             == 403
         )
@@ -5770,14 +7431,18 @@ def test_support_views_are_private_versioned_and_apply_current_filters(
         assert client.put(endpoint, headers=alice, json=retry).json() == view
         assert (
             client.put(
-                endpoint, headers=alice, json={**inputs, "name": "Other"}
+                endpoint,
+                headers=alice,
+                json={**inputs, "name": "Other"},
             ).status_code
             == 409
         )
         assert client.get(personal_views, headers=bob).json() == {"items": []}
         assert (
             client.put(
-                endpoint, headers=bob, json={**inputs, "revision": 1}
+                endpoint,
+                headers=bob,
+                json={**inputs, "revision": 1},
             ).status_code
             == 404
         )
@@ -5831,12 +7496,14 @@ def test_support_views_are_private_versioned_and_apply_current_filters(
         }
         assert (
             client.put(
-                f"{admin_views}/{key}", headers=operator, json=admin_scope
+                f"{admin_views}/{key}",
+                headers=operator,
+                json=admin_scope,
             ).status_code
             == 200
         )
         assert client.get(personal_views, headers=operator).json() == {
-            "items": []
+            "items": [],
         }
         assert (
             client.put(
@@ -5910,7 +7577,9 @@ def test_support_views_are_private_versioned_and_apply_current_filters(
         )
         assert (
             client.put(
-                endpoint, headers=alice, json={**inputs, "revision": 1}
+                endpoint,
+                headers=alice,
+                json={**inputs, "revision": 1},
             ).status_code
             == 409
         )
@@ -5921,14 +7590,14 @@ def test_support_views_are_private_versioned_and_apply_current_filters(
 
     with _client(tmp_path) as client:
         assert client.get(personal_views, headers=alice).json()["items"] == [
-            changed
+            changed,
         ]
         assert (
             client.delete(endpoint + "?revision=2", headers=alice).status_code
             == 204
         )
         assert client.get(personal_views, headers=alice).json() == {
-            "items": []
+            "items": [],
         }
         assert (
             client.get(admin_views, headers=operator).json()["items"][0][
@@ -5946,7 +7615,9 @@ def test_support_view_quota_and_names_serialize_concurrent_creates(tmp_path):
     with _client(tmp_path) as client:
         auth = client.app.state.auth_service
         owner = auth.create_user(
-            username="view-quota-owner", password="safe-password", role="admin"
+            username="view-quota-owner",
+            password="safe-password",
+            role="admin",
         )
         store = SupportViewStore(tmp_path / "control.db")
         first = [(str(uuid.uuid4()), f"Queue {index}") for index in range(11)]
@@ -5956,7 +7627,12 @@ def test_support_view_quota_and_names_serialize_concurrent_creates(tmp_path):
         def attempt(name):
             try:
                 return store.save(
-                    owner.user_id, "admin", str(uuid.uuid4()), name, 0, {}
+                    owner.user_id,
+                    "admin",
+                    str(uuid.uuid4()),
+                    name,
+                    0,
+                    {},
                 )["revision"]
             except HTTPException as error:
                 return error.status_code
@@ -5970,7 +7646,12 @@ def test_support_view_quota_and_names_serialize_concurrent_creates(tmp_path):
         assert attempt("Queue 0") == 409
         assert (
             store.save(
-                owner.user_id, "employee", first[0][0], first[0][1], 0, {}
+                owner.user_id,
+                "employee",
+                first[0][0],
+                first[0][1],
+                0,
+                {},
             )["revision"]
             == 1
         )

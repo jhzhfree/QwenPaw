@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Use an enterprise OpenID Provider to authenticate an AD account."""
 
 from __future__ import annotations
@@ -55,7 +56,7 @@ def _https_url(value: str) -> str:
         or parsed.fragment
     ):
         raise ValueError(
-            "Use an absolute HTTPS URL without credentials, query or fragment."
+            "Use an absolute HTTPS URL without credentials, query or fragment.",
         )
     return value
 
@@ -79,7 +80,10 @@ class OidcSettings(BaseModel):
     ca_file: Path | None = None
 
     @field_validator(
-        "issuer", "authorization_endpoint", "token_endpoint", "jwks_uri"
+        "issuer",
+        "authorization_endpoint",
+        "token_endpoint",
+        "jwks_uri",
     )
     @classmethod
     def validate_endpoint(cls, value: str) -> str:
@@ -147,7 +151,8 @@ class OidcLogin:
         if not secret:
             raise ValueError("OIDC client secret is empty.")
         self._client_auth = httpx.BasicAuth(
-            quote_plus(settings.client_id), quote_plus(secret)
+            quote_plus(settings.client_id),
+            quote_plus(secret),
         )
         self._tls = ssl.create_default_context(cafile=settings.ca_file)
         self._transport = transport
@@ -169,11 +174,11 @@ class OidcLogin:
                 or not ActiveDirectory.session_checks_enabled()
             ):
                 raise ValueError(
-                    "OIDC login requires HTTPS and online AD verification."
+                    "OIDC login requires HTTPS and online AD verification.",
                 )
             ActiveDirectory.validate_public_configuration()
             settings = OidcSettings.model_validate_json(
-                _read_file(Path(path), 16 * 1024)
+                _read_file(Path(path), 16 * 1024),
             )
             return cls(settings, public_base_url, transport)
         except (OSError, ValueError, TypeError):
@@ -219,14 +224,19 @@ class OidcLogin:
                 "nonce": flow.nonce,
                 "code_challenge": challenge,
                 "code_challenge_method": "S256",
-            }
+            },
         )
-        return self._put(
-            flow
-        ), f"{self.settings.authorization_endpoint}?{query}"
+        return (
+            self._put(
+                flow,
+            ),
+            f"{self.settings.authorization_endpoint}?{query}",
+        )
 
     def take_authorization(
-        self, cookie: str, state: str
+        self,
+        cookie: str,
+        state: str,
     ) -> Authorization | None:
         flow = self._flows.get(cookie)
         if (
@@ -254,7 +264,7 @@ class OidcLogin:
                 directory_guid=guid,
                 destination=flow.destination,
                 expires_at=time.monotonic() + HANDOFF_SECONDS,
-            )
+            ),
         )
 
     def finish(self, cookie: str) -> Handoff | None:
@@ -325,7 +335,10 @@ class OidcLogin:
         )
 
     def _verify(
-        self, token: str, flow: Authorization, jwks: list[dict]
+        self,
+        token: str,
+        flow: Authorization,
+        jwks: list[dict],
     ) -> UUID:
         try:
             header = jwt.get_unverified_header(token)
@@ -353,7 +366,7 @@ class OidcLogin:
                 issuer=self.settings.issuer,
                 audience=self.settings.client_id,
                 options={
-                    "require": ["iss", "aud", "iat", "exp", "sub", "nonce"]
+                    "require": ["iss", "aud", "iat", "exp", "sub", "nonce"],
                 },
             )
             audience = claims["aud"]

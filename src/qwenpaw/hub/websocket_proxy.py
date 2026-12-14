@@ -95,7 +95,9 @@ async def relay_websocket(
         max_size=max_size,
     ) as upstream:
         await client.accept(subprotocol=upstream.subprotocol)
-        remaining = expires_at - time.time() if expires_at is not None else None
+        remaining = (
+            expires_at - time.time() if expires_at is not None else None
+        )
         if remaining is not None and remaining <= 0:
             await client.close(code=4401, reason="Session expired")
             return

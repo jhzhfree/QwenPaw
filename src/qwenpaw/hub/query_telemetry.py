@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Minimal, employee-owned telemetry for enterprise reads."""
 
 from __future__ import annotations
@@ -19,8 +20,19 @@ if TYPE_CHECKING:
     from .operations import HubOperationsStore
     from .project_skills import SkillChoice
 
-CONSOLE_QUERY_SOURCES = ("knowledge_console", "jira_console", "oa_console", "gitlab_console")
-QuerySource = Literal["assistant", "knowledge_console", "jira_console", "oa_console", "gitlab_console"]
+CONSOLE_QUERY_SOURCES = (
+    "knowledge_console",
+    "jira_console",
+    "oa_console",
+    "gitlab_console",
+)
+QuerySource = Literal[
+    "assistant",
+    "knowledge_console",
+    "jira_console",
+    "oa_console",
+    "gitlab_console",
+]
 ReadService = Literal["knowledge", "jira", "oa", "gitlab"]
 _Result = TypeVar("_Result")
 _logger = logging.getLogger(__name__)
@@ -84,7 +96,11 @@ async def record_console_read(
         result = await operation()
         status = read_status = 200
         if isinstance(result, dict) and result.get("code"):
-            if result["code"] in ("ASSET_UNAVAILABLE", "CAPABILITY_UNAVAILABLE", "FORBIDDEN"):
+            if result["code"] in (
+                "ASSET_UNAVAILABLE",
+                "CAPABILITY_UNAVAILABLE",
+                "FORBIDDEN",
+            ):
                 read_status = 403
             else:
                 read_status = 502
@@ -100,8 +116,18 @@ async def record_console_read(
         elapsed = round((time.monotonic() - started) * 1000)
         if status != 422:
             await audit_enterprise_query(
-                operations, user, query_id, read_status, service=service, duration_ms=elapsed,
+                operations,
+                user,
+                query_id,
+                read_status,
+                service=service,
+                duration_ms=elapsed,
             )
         await audit_enterprise_query(
-            operations, user, query_id, status, source=f"{service}_console", duration_ms=elapsed,
+            operations,
+            user,
+            query_id,
+            status,
+            source=f"{service}_console",
+            duration_ms=elapsed,
         )

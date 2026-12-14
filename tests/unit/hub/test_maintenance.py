@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Enterprise release checks and offline control-plane recovery."""
 
 import hashlib
@@ -25,12 +26,13 @@ from qwenpaw.hub.registry import RuntimeRegistry
 
 
 def test_enterprise_preflight_requires_readiness_and_hides_secrets(
-    tmp_path, monkeypatch
+    tmp_path,
+    monkeypatch,
 ):
     secret = "super-private-fixture-marker"
     config = tmp_path / "hub.yaml"
     config.write_text(
-        "version: 1\ncontrol_plane:\n  public_base_url: https://hub.example.test\n"
+        "version: 1\ncontrol_plane:\n  public_base_url: https://hub.example.test\n",
     )
     key = tmp_path / "key.pem"
     key.write_bytes(
@@ -41,7 +43,7 @@ def test_enterprise_preflight_requires_readiness_and_hides_secrets(
             serialization.Encoding.PEM,
             serialization.PrivateFormat.PKCS8,
             serialization.NoEncryption(),
-        )
+        ),
     )
     password = tmp_path / "reader"
     password.write_text(secret)
@@ -64,7 +66,8 @@ def test_enterprise_preflight_requires_readiness_and_hides_secrets(
     monkeypatch.setenv("QWENPAW_HUB_DIR", str(root))
     monkeypatch.setenv("QWENPAW_HUB_AD_URL", "ldaps://dc.example.test")
     monkeypatch.setenv(
-        "QWENPAW_HUB_AD_ADMIN_GROUP_DN", "CN=Admins,DC=example,DC=test"
+        "QWENPAW_HUB_AD_ADMIN_GROUP_DN",
+        "CN=Admins,DC=example,DC=test",
     )
     monkeypatch.setenv("QWENPAW_HUB_AD_BASE_DN", "DC=example,DC=test")
     monkeypatch.setenv("QWENPAW_HUB_AD_READER_UPN", "reader@example.test")
@@ -102,14 +105,14 @@ def test_enterprise_preflight_requires_readiness_and_hides_secrets(
             base_url="https://model.example.test",
             quota_scope="test",
             api_key=secret,
-        )
+        ),
     )
     model = catalog.save_model(
         ModelBody(
             connection_id=connection["id"],
             upstream_model="test",
             name="Approved",
-        )
+        ),
     )
     access.write_text(json.dumps({**setup, "chat_model_id": model["id"]}))
     monkeypatch.setattr(ActiveDirectory, "probe_session_reader", lambda: None)
@@ -129,7 +132,8 @@ def test_enterprise_preflight_requires_readiness_and_hides_secrets(
 
 
 def test_control_recovery_preserves_data_and_rotates_access(
-    tmp_path, monkeypatch
+    tmp_path,
+    monkeypatch,
 ):
     root = tmp_path / "source"
     database = root / "control.db"
@@ -156,7 +160,7 @@ def test_control_recovery_preserves_data_and_rotates_access(
             secret_dir=runtime_dir / "secrets",
             backup_dir=runtime_dir / "backups",
             log_file=runtime_dir / "logs/app.log",
-        )
+        ),
     )
     source_catalog = ModelCatalog(GovernanceStore(database), source_vault)
     model_token = source_catalog.issue_token(record)
@@ -176,7 +180,8 @@ def test_control_recovery_preserves_data_and_rotates_access(
         "comment": "encrypted fixture comment",
     }
     assert OARequestStore(database, standalone_cipher, "oa").save(
-        employee.user_id, request
+        employee.user_id,
+        request,
     )
 
     runner = CliRunner()
@@ -196,12 +201,14 @@ def test_control_recovery_preserves_data_and_rotates_access(
         == 0
     )
     recovered = runner.invoke(
-        hub_maintenance, ["restore", str(snapshot), str(restore)]
+        hub_maintenance,
+        ["restore", str(snapshot), str(restore)],
     )
     assert recovered.exit_code == 0, recovered.output
     assert (
         runner.invoke(
-            hub_maintenance, ["restore", str(snapshot), str(root)]
+            hub_maintenance,
+            ["restore", str(snapshot), str(root)],
         ).exit_code
         != 0
     )
@@ -210,17 +217,20 @@ def test_control_recovery_preserves_data_and_rotates_access(
 
     restored_database = restore / "control.db"
     restored_vault = TenantCredentialVault(
-        restored_database, restore / key_path
+        restored_database,
+        restore / key_path,
     )
     restored_auth = HubAuthService(restored_database, restored_vault)
     assert restored_auth.verify_token(user_token) is None
     _, new_token = restored_auth.authenticate(
-        "owner", "fixture-secret-password"
+        "owner",
+        "fixture-secret-password",
     )
     assert restored_auth.verify_token(new_token).user_id == employee.user_id
     with pytest.raises(PermissionError):
         ModelCatalog(
-            GovernanceStore(restored_database), restored_vault
+            GovernanceStore(restored_database),
+            restored_vault,
         ).authenticate(model_token)
     assert (
         restored_vault.get_or_create_runtime_secret(
@@ -240,7 +250,9 @@ def test_control_recovery_preserves_data_and_rotates_access(
     assert restored_record.pid is None and restored_record.port == 0
     assert restored_record.working_dir == restore / "runtimes/person/working"
     restored_requests = OARequestStore(
-        restored_database, standalone_cipher, "oa"
+        restored_database,
+        standalone_cipher,
+        "oa",
     )
     assert (
         restored_requests.get(employee.user_id, request["request_key"])
@@ -257,13 +269,14 @@ def test_control_recovery_preserves_data_and_rotates_access(
     manifest_path = snapshot / "manifest.json"
     manifest = json.loads(manifest_path.read_text())
     manifest["sha256"]["vault.key"] = hashlib.sha256(
-        key.read_bytes()
+        key.read_bytes(),
     ).hexdigest()
     manifest_path.write_text(json.dumps(manifest))
     failed_root = tmp_path / "failed"
     assert (
         runner.invoke(
-            hub_maintenance, ["restore", str(snapshot), str(failed_root)]
+            hub_maintenance,
+            ["restore", str(snapshot), str(failed_root)],
         ).exit_code
         != 0
     )

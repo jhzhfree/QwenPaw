@@ -1,12 +1,22 @@
+# -*- coding: utf-8 -*-
 """Public Hub contract for the two GitLab read capabilities."""
 
 from typing import Annotated, Literal
 
 from fastapi import HTTPException
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    ValidationError,
+)
 
 PROJECT_ID_PATTERN = r"^[1-9][0-9]{0,17}$"
-PROJECT_PATH_PATTERN = r"^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)+$"
+PROJECT_PATH_PATTERN = (
+    r"^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)+$"
+)
 PROJECT_TOOL = "get_gitlab_project"
 MERGE_REQUEST_TOOL = "list_gitlab_merge_requests"
 MERGE_DETAIL_TOOL = "get_gitlab_merge_request"
@@ -17,11 +27,23 @@ GITLAB_TOOL_FLAGS = {
     "merge_detail": MERGE_DETAIL_TOOL,
     "pipelines": PIPELINE_TOOL,
 }
-GitLabProjectId = Annotated[str, StringConstraints(pattern=PROJECT_ID_PATTERN, max_length=18)]
+GitLabProjectId = Annotated[
+    str,
+    StringConstraints(pattern=PROJECT_ID_PATTERN, max_length=18),
+]
 GitLabState = Literal["opened", "closed", "merged", "all"]
 PipelineStatus = Literal[
-    "created", "waiting_for_resource", "preparing", "pending", "running",
-    "success", "failed", "canceled", "skipped", "manual", "scheduled",
+    "created",
+    "waiting_for_resource",
+    "preparing",
+    "pending",
+    "running",
+    "success",
+    "failed",
+    "canceled",
+    "skipped",
+    "manual",
+    "scheduled",
 ]
 
 
@@ -43,7 +65,11 @@ class GitLabMergeDetailQuery(GitLabProjectQuery):
 class GitLabPipelineQuery(GitLabProjectQuery):
     page: int = Field(default=1, strict=True, ge=1, le=100)
     status: PipelineStatus | None = None
-    ref: str | None = Field(default=None, max_length=255, pattern=r"^[A-Za-z0-9_][A-Za-z0-9_./-]{0,254}$")
+    ref: str | None = Field(
+        default=None,
+        max_length=255,
+        pattern=r"^[A-Za-z0-9_][A-Za-z0-9_./-]{0,254}$",
+    )
 
 
 class GitLabProjectSummary(BaseModel):
@@ -90,7 +116,11 @@ class GitLabPipelinePage(BaseModel):
 
 
 def parse_result(model, data: dict, project: str):
-    if data.get("code") in ("ASSET_UNAVAILABLE", "CAPABILITY_UNAVAILABLE", "FORBIDDEN"):
+    if data.get("code") in (
+        "ASSET_UNAVAILABLE",
+        "CAPABILITY_UNAVAILABLE",
+        "FORBIDDEN",
+    ):
         raise HTTPException(403, "GitLab project unavailable")
     if data.get("code"):
         raise HTTPException(502, "GitLab service unavailable")

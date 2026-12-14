@@ -80,12 +80,12 @@ def initialize_hub_database(database_path: Path) -> None:
             connection.execute(index)
         if "retry_of" not in _table_columns(connection, "hub_oa_requests"):
             connection.execute(
-                "ALTER TABLE hub_oa_requests ADD COLUMN retry_of TEXT"
+                "ALTER TABLE hub_oa_requests ADD COLUMN retry_of TEXT",
             )
         connection.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_oa_requests_retry "
             "ON hub_oa_requests(owner_user_id, service_scope, retry_of) "
-            "WHERE retry_of IS NOT NULL"
+            "WHERE retry_of IS NOT NULL",
         )
         migrated = migrate_hub_settings(connection, utc_now())
         connection.execute(
@@ -191,11 +191,14 @@ def _table_columns(
 
 
 def _has_global_username_constraint(connection: sqlite3.Connection) -> bool:
-    return connection.execute(
-        "SELECT 1 FROM pragma_index_list('hub_users') AS idx "
-        "JOIN pragma_index_info(idx.name) AS col "
-        "WHERE idx.origin = 'u' AND col.name = 'username'",
-    ).fetchone() is not None
+    return (
+        connection.execute(
+            "SELECT 1 FROM pragma_index_list('hub_users') AS idx "
+            "JOIN pragma_index_info(idx.name) AS col "
+            "WHERE idx.origin = 'u' AND col.name = 'username'",
+        ).fetchone()
+        is not None
+    )
 
 
 def _migrate_usernames(connection: sqlite3.Connection) -> None:
@@ -987,8 +990,15 @@ _REQUIRED_COLUMNS = {
         "revision",
     },
     "hub_oa_requests": {
-        "sequence", "owner_user_id", "service_scope", "request_key",
-        "order_id", "action", "expected_version", "encrypted_payload", "created_at",
+        "sequence",
+        "owner_user_id",
+        "service_scope",
+        "request_key",
+        "order_id",
+        "action",
+        "expected_version",
+        "encrypted_payload",
+        "created_at",
     },
     "hub_enterprise_projects": {
         "project_id", "name", "active", "revision", "policy_epoch",
