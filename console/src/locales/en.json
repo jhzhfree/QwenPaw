@@ -5037,7 +5037,16 @@
         "package_reference": "Production artifact",
         "backup_reference": "Backup receipt",
         "test_report": "Test report",
-        "test_environment": "Test environment"
+        "test_environment": "Test environment",
+        "unit_tests_reference": "Unit test pipeline receipt",
+        "test_deployment_reference": "Test deployment pipeline receipt"
+      },
+      "gitlabEvidence": {
+        "label": "Use a GitLab receipt",
+        "manual": "Enter evidence manually or select a verified GitLab receipt",
+        "noMatches": "No matching GitLab receipts for this stage",
+        "verified": "Verified by GitLab",
+        "approval": "Gateway approval"
       },
       "stages": {
         "requirements": "Define requirements",

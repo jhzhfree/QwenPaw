@@ -12,6 +12,7 @@ from .auth import HubAuthService, HubUser
 from .database import connect_hub_database, utc_now
 from .delivery_workflow import (
     COMMIT_STAGES,
+    GITLAB_EVIDENCE_MODES,
     REFERENCE_STAGES,
     WORKFLOWS,
     RolesUpdate,
@@ -131,9 +132,18 @@ def _reset_stages(
 
 
 class DeliveryStore:
-    def __init__(self, projects: ProjectStore, auth: HubAuthService):
+    def __init__(
+        self,
+        projects: ProjectStore,
+        auth: HubAuthService,
+        *,
+        gitlab_execution: bool = False,
+        gitlab_browse_url: str | None = None,
+    ):
         self.projects = projects
         self.auth = auth
+        self.gitlab_execution = gitlab_execution
+        self.gitlab_browse_url = gitlab_browse_url
 
     def _connect(self) -> sqlite3.Connection:
         return connect_hub_database(self.projects.database)
@@ -341,6 +351,7 @@ class DeliveryStore:
                     "completed_by": stage["completed_by"],
                     "result": _result(stage) or None,
                     "evidence_fields": _evidence_fields(item["kind"], key),
+                    "gitlab_evidence_mode": self._gitlab_evidence_mode(item, key),
                     "actions": actions,
                 }
             )
@@ -532,7 +543,7 @@ class DeliveryStore:
     @staticmethod
     def _release_evidence(item: sqlite3.Row, stages: dict[str, sqlite3.Row]) -> dict:
         package = _result(stages["package"])
-        return {
+        release = {
             "repository": item["repository"],
             "target": item["target"],
             "commit": package.get("commit"),
@@ -543,6 +554,14 @@ class DeliveryStore:
             "test_environment": _result(stages["test_environment"]).get("target"),
             "executor_id": stages["production"]["assignee_id"],
         }
+        for key, field in (
+            ("unit_tests", "unit_tests_reference"),
+            ("test_environment", "test_deployment_reference"),
+        ):
+            evidence = _result(stages[key])
+            if evidence.get("gitlab"):
+                release[field] = evidence["reference"]
+        return release
 
     def _review_matches(
         self,
@@ -730,7 +749,14 @@ class DeliveryStore:
                     assert (
                         result is not None
                     )  # StageChange requires a result for completion.
+                    receipt = None
+                    if body.gitlab_run_id is not None:
+                        result, receipt = self._gitlab_result(
+                            db, item, key, actor, body.gitlab_run_id, result.summary
+                        )
                     event = self._validate_result(db, item, stages, key, result, actor)
+                    if receipt is not None:
+                        event["gitlab"] = receipt
                     grant = roles[role]
                     if key == "release_approval":
                         grant = f"{grant}:{actor.token_version}"
@@ -756,6 +782,67 @@ class DeliveryStore:
                 change_work=True,
             )
             return self._detail(db, self._work(db, project, work), actor, roles)
+
+    def _gitlab_evidence_mode(self, item: sqlite3.Row, key: str) -> str | None:
+        if self.gitlab_execution and item["kind"] == "delivery":
+            return GITLAB_EVIDENCE_MODES.get(key)
+        return None
+
+    def _gitlab_result(
+        self,
+        db: sqlite3.Connection,
+        item: sqlite3.Row,
+        key: str,
+        actor: HubUser,
+        run_id: str,
+        summary: str,
+    ) -> tuple[StageResult, dict]:
+        mode = self._gitlab_evidence_mode(item, key)
+        if mode is None:
+            raise HTTPException(422, "This stage does not accept GitLab receipts")
+        run = db.execute(
+            "SELECT t.asset_id, t.repository_path, t.approval_id, t.evidence_json, t.updated_at "
+            "FROM hub_delivery_test_runs AS t JOIN hub_delivery_subtasks AS s USING(subtask_id) "
+            "WHERE t.run_id = ? AND s.work_id = ? AND t.mode = ? AND t.state = 'succeeded' "
+            "AND t.repository_path IS NOT NULL AND t.approval_id IS NOT NULL",
+            (run_id, item["work_id"], mode),
+        ).fetchone()
+        if run is None or item["repository"] not in (
+            run["asset_id"],
+            run["repository_path"],
+        ):
+            raise HTTPException(
+                409, "Select a successful GitLab receipt for this task and stage"
+            )
+        grant = self.projects._grant(
+            self.projects._visible(db, actor.user_id, item["project_id"])
+        )
+        if not grant.resources.allows("gitlab", run["asset_id"]):
+            raise HTTPException(
+                403, "This task no longer grants access to the GitLab repository"
+            )
+
+        evidence = json.loads(run["evidence_json"])
+        commit = evidence["commit"]
+        pipeline = evidence.get("pipeline_id")
+        repository = run["repository_path"]
+        route = f"-/pipelines/{pipeline}" if mode == "verify" else f"-/commit/{commit}"
+        reference = f"{repository}/{route}"
+        if self.gitlab_browse_url:
+            reference = f"{self.gitlab_browse_url.rstrip('/')}/{reference}"
+        return StageResult(
+            summary=summary,
+            reference=reference,
+            commit=commit,
+            target=evidence["environment"] if key == "test_environment" else None,
+        ), {
+            "run_id": run_id,
+            "asset_id": run["asset_id"],
+            "approval_id": run["approval_id"],
+            "branch": evidence["branch"],
+            "pipeline_id": pipeline,
+            "verified_at": run["updated_at"],
+        }
 
     def _validate_result(
         self,
@@ -816,12 +903,18 @@ class DeliveryStore:
                     403,
                     "The release requires an approver independent of development, packaging and deployment",
                 )
+            project = self.projects._visible(db, actor.user_id, item["project_id"])
+            resources = self.projects._grant(project).resources
+            for stage_key in GITLAB_EVIDENCE_MODES:
+                receipt = _result(stages[stage_key]).get("gitlab")
+                if receipt and not resources.allows("gitlab", receipt["asset_id"]):
+                    raise HTTPException(
+                        403, "A linked GitLab receipt is outside the current project scope"
+                    )
             value = {
                 "summary": result.summary,
                 "release": self._release_evidence(item, stages),
-                "project_policy": self.projects._visible(
-                    db, actor.user_id, item["project_id"]
-                )["policy_epoch"],
+                "project_policy": project["policy_epoch"],
             }
         if key == "production" and result.sha256 != _result(stages["package"]).get(
             "sha256"

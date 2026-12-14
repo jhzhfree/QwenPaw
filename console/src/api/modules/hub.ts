@@ -193,6 +193,14 @@ export interface DeliveryEvidence {
   sha256?: string;
   target?: string;
   release?: DeliveryRelease;
+  gitlab?: {
+    run_id: string;
+    asset_id: string;
+    approval_id: string;
+    branch: string;
+    pipeline_id: string | null;
+    verified_at: string;
+  };
 }
 
 export interface DeliveryRelease {
@@ -205,6 +213,8 @@ export interface DeliveryRelease {
   test_report: string | null;
   test_environment: string | null;
   executor_id: string | null;
+  unit_tests_reference?: string;
+  test_deployment_reference?: string;
 }
 
 export interface DeliveryStage {
@@ -218,6 +228,7 @@ export interface DeliveryStage {
   ready: boolean;
   actions: DeliveryAction[];
   evidence_fields: DeliveryEvidenceField[];
+  gitlab_evidence_mode?: DeliveryTestMode | null;
 }
 
 export interface DeliverySubtask {
@@ -277,6 +288,8 @@ export interface DeliveryEvent {
   detail: {
     assignee_id?: string | null;
     reset?: string[];
+    reference?: string;
+    gitlab?: DeliveryEvidence["gitlab"];
     mentions?: Pick<DeliveryMember, "user_id" | "username">[];
     mentions_bot?: boolean;
     agents?: DeliverySpecialistRole[];
@@ -1158,7 +1171,13 @@ export const hubApi = {
     request<DeliveryDetail>(`${projectDeliveryPath(project)}/work`, { method: "POST", body: JSON.stringify(input) }),
   advanceDeliveryStage: (
     project: string, work: string, stage: string,
-    input: { revision: number; action: DeliveryAction; assignee_id?: string | null; result?: Omit<DeliveryEvidence, "release"> },
+    input: {
+      revision: number;
+      action: DeliveryAction;
+      assignee_id?: string | null;
+      result?: Omit<DeliveryEvidence, "release" | "gitlab">;
+      gitlab_run_id?: string;
+    },
   ) => request<DeliveryDetail>(`${deliveryWorkPath(project, work)}/stages/${encodeURIComponent(stage)}`, {
     method: "POST", body: JSON.stringify(input),
   }),

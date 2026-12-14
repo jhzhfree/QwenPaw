@@ -113,6 +113,11 @@ function GroupMessage({
   const assignee = event.detail.assignee_id;
 
   if (activity) {
+    const receipt = event.detail.gitlab;
+    const reference = event.detail.reference;
+    const receiptLabel = receipt?.pipeline_id
+      ? `${t("hub.delivery.gitlabEvidence.verified")} · #${receipt.pipeline_id}`
+      : t("hub.delivery.gitlabEvidence.verified");
     return (
       <div
         style={{
@@ -141,6 +146,21 @@ function GroupMessage({
         {text && (
           <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
             {text}
+          </div>
+        )}
+        {receipt && (
+          <div>
+            {reference?.startsWith("https://") ? (
+              <Typography.Link
+                href={reference}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {receiptLabel}
+              </Typography.Link>
+            ) : (
+              <Tag>{receiptLabel}</Tag>
+            )}
           </div>
         )}
         {!!event.detail.reset?.length && (

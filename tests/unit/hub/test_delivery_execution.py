@@ -10,6 +10,7 @@ import jwt
 from qwenpaw.hub import delivery_execution
 from tests.unit.hub.test_control_app import _client, _create_user, _headers, _register
 from tests.unit.hub.test_delivery_subtasks import _answer
+from tests.unit.hub.test_delivery_workbench import _assign, _change, _finish
 from tests.unit.hub.test_enterprise_projects import (
     ADMIN,
     EMPLOYEE,
@@ -185,7 +186,7 @@ def test_commit_verify_failure_and_revocation_in_the_task_group(
         }
         identities = {name: _create_user(client, name) for name in names}
         headers = {name: _headers(identity[1]) for name, identity in identities.items()}
-        project, _ = _project(
+        project, project_input = _project(
             client,
             admin,
             *(user for user, _ in identities.values()),
@@ -211,7 +212,8 @@ def test_commit_verify_failure_and_revocation_in_the_task_group(
             ).raise_for_status()
 
         configure_roles(names)
-        work = f"{EMPLOYEE}/{p}/delivery/work"
+        base = f"{EMPLOYEE}/{p}/delivery"
+        work = f"{base}/work"
         item_input = {
             "kind": "delivery",
             "title": "Change default rates",
@@ -367,3 +369,187 @@ def test_commit_verify_failure_and_revocation_in_the_task_group(
         untouched = client.get(group, headers=headers["lead"]).raise_for_status().json()
         assert untouched["revision"] == item["revision"]
         assert not any(stage["state"] == "done" for stage in untouched["stages"])
+
+        def claim(work_item, stage, owner):
+            return _assign(
+                client, base, work_item, stage, headers["lead"], identities[owner][0]
+            )
+
+        def attach(work_item, stage, run_id, *, status=200, who="dev", **fields):
+            return _change(
+                client,
+                base,
+                work_item,
+                stage,
+                "complete",
+                headers[who],
+                expect=status,
+                gitlab_run_id=run_id,
+                result={"summary": "Verified GitLab delivery", **fields},
+            )
+
+        def prepare_implementation(work_item):
+            work_item = claim(work_item, "requirements", "pm")
+            work_item = _change(
+                client, base, work_item, "requirements", "start", headers["pm"]
+            )
+            attach(work_item, "requirements", change_id, status=422, who="pm")
+            work_item = _change(
+                client,
+                base,
+                work_item,
+                "requirements",
+                "complete",
+                headers["pm"],
+                result={"summary": "Requirement accepted"},
+            )
+            work_item = claim(work_item, "implementation", "dev")
+            return _change(
+                client, base, work_item, "implementation", "start", headers["dev"]
+            )
+
+        other = prepare_implementation(other)
+        attach(other, "implementation", change_id, status=409)
+        item = prepare_implementation(item)
+        attach(item, "implementation", change_id, status=403, who="lead")
+        attach(item, "implementation", change_id, status=422, commit="f" * 40)
+        attach(item, "implementation", verified["run_id"], status=409)
+        item = attach(item, "implementation", change_id)
+        stages = {stage["key"]: stage for stage in item["stages"]}
+        assert stages["implementation"]["result"]["commit"] == COMMIT
+        assert (
+            stages["implementation"]["result"]["gitlab"]["approval_id"]
+            == commit["approval_id"]
+        )
+        assert stages["unit_tests"]["gitlab_evidence_mode"] == "verify"
+
+        item = claim(item, "unit_tests", "dev")
+        item = _change(client, base, item, "unit_tests", "start", headers["dev"])
+        attach(item, "unit_tests", failure["run_id"], status=409)
+        attach(item, "unit_tests", change_id, status=409)
+        item = attach(item, "unit_tests", verified["run_id"])
+        item = claim(item, "test_environment", "dev")
+        item = _change(client, base, item, "test_environment", "start", headers["dev"])
+        removed = (
+            client.put(
+                f"{ADMIN}/{p}",
+                headers=admin,
+                json={
+                    **project_input,
+                    "revision": project["revision"],
+                    "resources": {},
+                },
+            )
+            .raise_for_status()
+            .json()
+        )
+        attach(item, "test_environment", verified["run_id"], status=403)
+        restored_project = (
+            client.put(
+                f"{ADMIN}/{p}",
+                headers=admin,
+                json={**project_input, "revision": removed["revision"]},
+            )
+            .raise_for_status()
+            .json()
+        )
+        item = attach(item, "test_environment", verified["run_id"])
+        stages = {stage["key"]: stage for stage in item["stages"]}
+        assert stages["test_environment"]["result"]["target"] == "test"
+        assert stages["test_environment"]["result"]["gitlab"]["pipeline_id"] == "300"
+        assert (
+            stages["baseline"]["state"]
+            == stages["release_approval"]["state"]
+            == "waiting"
+        )
+        pipeline_url = "https://git.example.test/acme/pricing/-/pipelines/300"
+        assert item["release"]["unit_tests_reference"] == pipeline_url
+        assert item["release"]["test_deployment_reference"] == pipeline_url
+        events = (
+            client.get(f"{group}/events", headers=headers["lead"])
+            .raise_for_status()
+            .json()["items"]
+        )
+        assert any(
+            event["kind"] == "complete"
+            and event["stage_key"] == "test_environment"
+            and event["detail"]["gitlab"]["run_id"] == verified["run_id"]
+            for event in events
+        )
+
+        configure_roles(names)
+        for stage, owner, fields in (
+            ("test_cases", "tester", {"reference": "qa-cases-1"}),
+            ("baseline", "tester", {"reference": "qa-baseline-1", "commit": COMMIT}),
+            ("test_report", "tester", {"reference": "qa-report-1", "commit": COMMIT}),
+            (
+                "package",
+                "dev",
+                {"reference": "artifact-1", "commit": COMMIT, "sha256": "a" * 64},
+            ),
+            ("backup", "dev", {"reference": "backup-1", "target": "production"}),
+        ):
+            item = claim(item, stage, owner)
+            item = _finish(client, base, item, stage, headers[owner], **fields)
+        item = claim(item, "production", "dev")
+        item = claim(item, "release_approval", "lead")
+        item = _change(client, base, item, "release_approval", "start", headers["lead"])
+        removed = (
+            client.put(
+                f"{ADMIN}/{p}",
+                headers=admin,
+                json={
+                    **project_input,
+                    "revision": restored_project["revision"],
+                    "resources": {},
+                },
+            )
+            .raise_for_status()
+            .json()
+        )
+        _change(
+            client,
+            base,
+            item,
+            "release_approval",
+            "complete",
+            headers["lead"],
+            expect=403,
+            result={"summary": "Approve these exact receipts"},
+        )
+        client.put(
+            f"{ADMIN}/{p}",
+            headers=admin,
+            json={**project_input, "revision": removed["revision"]},
+        ).raise_for_status()
+        item = _change(
+            client,
+            base,
+            item,
+            "release_approval",
+            "complete",
+            headers["lead"],
+            result={"summary": "Approve these exact receipts"},
+        )
+        approval = next(
+            stage for stage in item["stages"] if stage["key"] == "release_approval"
+        )
+        assert (
+            approval["result"]["release"]["test_deployment_reference"] == pipeline_url
+        )
+
+        item = _change(
+            client,
+            base,
+            item,
+            "implementation",
+            "rework",
+            headers["lead"],
+            result={"summary": "Reimplement with a newer commit"},
+        )
+        assert "unit_tests_reference" not in item["release"]
+        item = _finish(
+            client, base, item, "implementation", headers["dev"], commit="f" * 40
+        )
+        item = _change(client, base, item, "unit_tests", "start", headers["dev"])
+        attach(item, "unit_tests", verified["run_id"], status=409)

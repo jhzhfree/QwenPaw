@@ -367,7 +367,11 @@ def create_hub_app(  # pylint: disable=too-many-statements
             skills=skills,
         )
         if enterprise.settings.project_delivery_enabled and enterprise.settings.chat_model_id is not None:
-            delivery = DeliveryStore(projects, hub_auth)
+            delivery = DeliveryStore(
+                projects, hub_auth,
+                gitlab_execution=enterprise.settings.project_delivery_gitlab_execution_enabled,
+                gitlab_browse_url=enterprise.gitlab_browse_url,
+            )
             subtasks = DeliverySubtasks(delivery, model_gateway, enterprise.settings.chat_model_id)
             if enterprise.settings.project_delivery_gitlab_execution_enabled:
                 execution_key = credential_vault.get_or_create_system_secret(DELIVERY_EXECUTION_CIPHER)

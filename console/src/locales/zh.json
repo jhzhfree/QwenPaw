@@ -4862,7 +4862,16 @@
         "package_reference": "生产制品证据",
         "backup_reference": "备份回执",
         "test_report": "测试报告",
-        "test_environment": "测试环境"
+        "test_environment": "测试环境",
+        "unit_tests_reference": "单测流水线回执",
+        "test_deployment_reference": "测试部署流水线回执"
+      },
+      "gitlabEvidence": {
+        "label": "引用 GitLab 回执",
+        "manual": "手工登记，或选择已核验的 GitLab 回执",
+        "noMatches": "当前阶段没有匹配的 GitLab 回执",
+        "verified": "GitLab 已核验",
+        "approval": "网关审批"
       },
       "stages": {
         "requirements": "确认定制需求",

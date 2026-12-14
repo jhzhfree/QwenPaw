@@ -96,6 +96,7 @@ class StageChange(BaseModel):
     action: Action
     assignee_id: UserId | None = None
     result: StageResult | None = None
+    gitlab_run_id: UserId | None = None
 
     @model_validator(mode="after")
     def action_input(self):
@@ -103,6 +104,12 @@ class StageChange(BaseModel):
             raise ValueError("Only assignment specifies an assignee")
         if (self.result is not None) != (self.action not in ("assign", "start")):
             raise ValueError("This action requires a result or reason")
+        if self.gitlab_run_id is not None and (
+            self.action != "complete"
+            or self.result is None
+            or self.result.model_dump(exclude_none=True).keys() != {"summary"}
+        ):
+            raise ValueError("Completing from a GitLab receipt accepts only a summary")
         return self
 
 
@@ -220,3 +227,9 @@ COMMIT_STAGES = frozenset(
         "production",
     }
 )
+
+GITLAB_EVIDENCE_MODES = {
+    "implementation": "change",
+    "unit_tests": "verify",
+    "test_environment": "verify",
+}

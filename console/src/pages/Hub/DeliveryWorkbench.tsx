@@ -329,6 +329,7 @@ function StageDialog({
   work,
   project,
   access,
+  gitlabAssets,
   onCancel,
   onSaved,
 }: {
@@ -336,12 +337,16 @@ function StageDialog({
   work: DeliveryDetail;
   project: string;
   access: DeliveryBoardPage;
+  gitlabAssets: string[];
   onCancel: () => void;
   onSaved: (work: DeliveryDetail) => void;
 }) {
   const { t } = useTranslation();
   const [form] = Form.useForm<
-    Omit<DeliveryEvidence, "release"> & { assignee_id?: string }
+    Omit<DeliveryEvidence, "release" | "gitlab"> & {
+      assignee_id?: string;
+      gitlab_run_id?: string;
+    }
   >();
   const expectedRevision = useRef(work.revision).current;
   const save = useSave();
@@ -358,6 +363,31 @@ function StageDialog({
   const fields = action === "complete" ? stage.evidence_fields : [];
   const approval = action === "complete" && stage.key === "release_approval";
   const label = t(stageActionLabel(action, stage, work.kind === "delivery"));
+  const gitlabMode =
+    action === "complete" && gitlabAssets.length
+      ? stage.gitlab_evidence_mode
+      : null;
+  const selectedRunId = Form.useWatch("gitlab_run_id", form);
+  const loadRuns = useCallback(
+    () =>
+      gitlabMode
+        ? hubApi.deliveryTestRuns(project, work.work_id)
+        : Promise.resolve({ items: [] }),
+    [gitlabMode, project, work.work_id],
+  );
+  const gitlabRuns = useData(loadRuns);
+  const eligibleRuns =
+    gitlabRuns.data?.items.filter(
+      (run) =>
+        run.mode === gitlabMode &&
+        run.state === "succeeded" &&
+        gitlabAssets.includes(run.asset_id) &&
+        !!run.evidence.commit &&
+        (gitlabMode === "change" || run.evidence.commit === source) &&
+        (stage.key !== "test_environment" ||
+          run.evidence.environment !== work.target),
+    ) ?? [];
+  const selectedRun = eligibleRuns.find((run) => run.run_id === selectedRunId);
   const patterns = {
     reference: undefined,
     commit: /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/,
@@ -402,6 +432,8 @@ function StageDialog({
                 "backup_reference",
                 "test_report",
                 "test_environment",
+                "unit_tests_reference",
+                "test_deployment_reference",
               ] as const
             ).flatMap((key) =>
               release[key]
@@ -446,11 +478,13 @@ function StageDialog({
         }}
         onFinish={(values) =>
           void save.run(async () => {
-            const result: Omit<DeliveryEvidence, "release"> | undefined =
+            const result:
+              | Omit<DeliveryEvidence, "release" | "gitlab">
+              | undefined =
               action === "assign" || action === "start"
                 ? undefined
                 : { summary: values.summary.trim() };
-            if (result) {
+            if (result && !values.gitlab_run_id) {
               for (const field of fields) {
                 const value = values[field]?.trim();
                 if (value) result[field] = value;
@@ -469,6 +503,7 @@ function StageDialog({
                       ? values.assignee_id ?? null
                       : undefined,
                   result,
+                  gitlab_run_id: values.gitlab_run_id,
                 },
               ),
             );
@@ -496,6 +531,39 @@ function StageDialog({
           </Typography.Paragraph>
         ) : (
           <>
+            {gitlabMode && (
+              <>
+                {gitlabRuns.error && (
+                  <Alert type="warning" message={gitlabRuns.error} />
+                )}
+                <Form.Item
+                  name="gitlab_run_id"
+                  label={t("hub.delivery.gitlabEvidence.label")}
+                >
+                  <Select
+                    allowClear
+                    loading={!gitlabRuns.data && !gitlabRuns.error}
+                    placeholder={t("hub.delivery.gitlabEvidence.manual")}
+                    notFoundContent={t("hub.delivery.gitlabEvidence.noMatches")}
+                    options={eligibleRuns.map((run) => ({
+                      value: run.run_id,
+                      label: run.evidence.pipeline_id
+                        ? `#${run.evidence.pipeline_id} · ${
+                            run.evidence.environment
+                          } · ${run.evidence.commit?.slice(0, 12)}`
+                        : `${run.evidence.commit?.slice(0, 12)} · ${
+                            run.file_path ?? run.evidence.branch
+                          }`,
+                    }))}
+                  />
+                </Form.Item>
+                {selectedRun && (
+                  <Typography.Text copyable>
+                    {selectedRun.evidence.commit}
+                  </Typography.Text>
+                )}
+              </>
+            )}
             <Form.Item
               name="summary"
               label={t("hub.delivery.summary")}
@@ -503,26 +571,31 @@ function StageDialog({
             >
               <Input.TextArea maxLength={4000} rows={3} />
             </Form.Item>
-            {fields.map((field) => (
-              <Form.Item
-                key={field}
-                name={field}
-                label={t(`hub.delivery.evidence.${field}`)}
-                rules={[
-                  { required: true, whitespace: true },
-                  {
-                    pattern: patterns[field],
-                    message: t("hub.delivery.invalidEvidence"),
-                  },
-                ]}
-              >
-                <Input
-                  maxLength={
-                    field === "reference" ? 600 : field === "target" ? 128 : 64
-                  }
-                />
-              </Form.Item>
-            ))}
+            {!selectedRunId &&
+              fields.map((field) => (
+                <Form.Item
+                  key={field}
+                  name={field}
+                  label={t(`hub.delivery.evidence.${field}`)}
+                  rules={[
+                    { required: true, whitespace: true },
+                    {
+                      pattern: patterns[field],
+                      message: t("hub.delivery.invalidEvidence"),
+                    },
+                  ]}
+                >
+                  <Input
+                    maxLength={
+                      field === "reference"
+                        ? 600
+                        : field === "target"
+                        ? 128
+                        : 64
+                    }
+                  />
+                </Form.Item>
+              ))}
           </>
         )}
       </Form>
@@ -594,6 +667,17 @@ function StageCard({
         {result && (
           <>
             <Typography.Text style={wrapped}>{result.summary}</Typography.Text>
+            {result.gitlab && (
+              <Space wrap>
+                <Tag color="green">
+                  {t("hub.delivery.gitlabEvidence.verified")}
+                </Tag>
+                <Typography.Text copyable={{ text: result.gitlab.approval_id }}>
+                  {t("hub.delivery.gitlabEvidence.approval")} ·{" "}
+                  {result.gitlab.approval_id}
+                </Typography.Text>
+              </Space>
+            )}
             <Descriptions
               size="small"
               column={1}
@@ -606,11 +690,22 @@ function StageCard({
                       {
                         key,
                         label: t(`hub.delivery.evidence.${key}`),
-                        children: (
-                          <Typography.Text style={wrapped} copyable>
-                            {value}
-                          </Typography.Text>
-                        ),
+                        children:
+                          key === "reference" &&
+                          result.gitlab &&
+                          value.startsWith("https://") ? (
+                            <Typography.Link
+                              href={value}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              {value}
+                            </Typography.Link>
+                          ) : (
+                            <Typography.Text style={wrapped} copyable>
+                              {value}
+                            </Typography.Text>
+                          ),
                       },
                     ]
                   : [];
@@ -720,9 +815,11 @@ function WorkDetail({
                   active={tab === "group"}
                   refresh={reload + version}
                   onMentionsRead={updated}
-                  testDelivery={gitlabExecution && work.kind === "delivery"
-                    ? { assets: gitlabAssets, roles: access.roles }
-                    : undefined}
+                  testDelivery={
+                    gitlabExecution && work.kind === "delivery"
+                      ? { assets: gitlabAssets, roles: access.roles }
+                      : undefined
+                  }
                 />
               ),
             },
@@ -761,6 +858,7 @@ function WorkDetail({
           work={work}
           project={project}
           access={access}
+          gitlabAssets={gitlabAssets}
           onCancel={() => setEdit(undefined)}
           onSaved={(next) => {
             detail.setData((current) =>

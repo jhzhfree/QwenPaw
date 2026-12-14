@@ -33,9 +33,12 @@
 2. 研发或领导打开 **研发交付 → 任务群 → GitLab 测试交付**，选择 **提交测试分支变更**，填写仓库、允许修改的文件、起始行和变更要求。任务的仓库字段支持完整路径或 GitLab 数字 ID。模型读取最多 10 行，提交申请携带一个文件内的替换内容。替换区间最多 10 行，替换内容最多 256 个 UTF-16 码元。
 3. 网关审核人在 **跨服务审批 → 待审核** 按群内审批编号打开记录，核对 GitLab 项目、文件、基准提交和变更内容。获批后机器人提交到独立测试分支，把分支及提交 SHA 同步到群。
 4. 测试或领导在同一入口选择 **运行单测并部署测试环境**，选择群里已完成的那笔代码提交，发起第二笔网关审批。获批后触发该提交的 GitLab 流水线。群里显示单测、测试部署作业、实际部署环境、失败代码和 GitLab 制品链接。制品保存在 GitLab，下载沿用 GitLab 权限。
-5. 流水线在两个作业均成功且 GitLab 有相同提交及部署作业的成功记录时完成。将流水线及测试报告引用填入交付阶段，独立测试和生产上线继续沿用工作台审批。
+5. 流水线在两个作业均成功且 GitLab 有相同提交及部署作业的成功记录时完成。阶段负责人进入 **交付阶段**，点击 **完成** 后选择 **引用 GitLab 回执**。实现阶段选择提交回执，单测和测试部署选择与实现阶段相同 SHA 的流水线回执。Hub 从回执填写提交、流水线和测试环境，并保留网关审批号。仍可手工登记其他系统的工程证据。
+6. 测试人员继续登记独立的基线验收和测试报告。生产审核时可看到有来源的单测和测试部署流水线，并与制品、备份和目标一起核对。
 
 Hub 在后台使用发起人员工身份，复核项目成员、岗位和仓库授权。企业网关再次校验工具、GitLab 资产和审批。对同一次申请重复提交原请求编号会返回同一记录。结果待核实时可用群里的审批编号在企业网关对账。
+
+引用时 Hub 再次检查阶段负责人、任务、仓库、当前项目授权和阶段版本。配置 `gitlab_browse_url` 后，可从群里的阶段完成消息打开原始回执。阶段返工会清除当前绑定的回执及依赖结果，历史活动仍可追溯。实现阶段登记新的提交后，需要使用该提交的流水线回执。项目取消 GitLab 仓库授权后，已引用的回执会在新的发布审批中被拦截。
 
 ## 岗位流程与验收产物
 
@@ -99,7 +102,7 @@ sequenceDiagram
 | `/admin/enterprise/projects/{project_id}/delivery/team` | `GET` / `PUT` | 读取、按版本更新成员岗位。 |
 | `/enterprise/projects/{project_id}/delivery/work` | `GET` / `POST` | 查看项目任务或指派给本人的未完成任务，或创建任务。创建可附 `request_id`。 |
 | `/enterprise/projects/{project_id}/delivery/work/{work_id}` | `GET` | 查看任务、阶段依赖、负责人、证据及允许操作。 |
-| `/enterprise/projects/{project_id}/delivery/work/{work_id}/stages/{stage_key}` | `POST` | 使用 `revision` 指派、开始、阻塞、完成、返工或重开审批。 |
+| `/enterprise/projects/{project_id}/delivery/work/{work_id}/stages/{stage_key}` | `POST` | 使用 `revision` 指派、开始、阻塞、完成、返工或重开审批。支持 GitLab 回执的阶段在完成时可传 `gitlab_run_id`，此时结果只提交说明，技术证据由 Hub 核对并填写。 |
 | `/enterprise/projects/{project_id}/delivery/work/{work_id}/events` | `GET` | 从同一群历史读取消息、机器人回复及阶段变动。`before` 翻页读取旧消息，`after` 增量读取。 |
 | `/enterprise/projects/{project_id}/delivery/work/{work_id}/messages` | `POST` | 支持讨论、提问、反馈和引用回复。用 `mentions` 指定同群成员，用 `notify_bot` 唤起任务机器人，用 `agents` 调用岗位智能体，项目领导可用 `delegate` 下达子任务。智能体调用通过 `request_id` 幂等重试。 |
 | `/enterprise/projects/{project_id}/delivery/work/{work_id}/group/subtasks` | `GET` | 查阅同群最近的子任务及状态。群聊保留各次更新和岗位交付产出。 |
