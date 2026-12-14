@@ -4885,6 +4885,75 @@
         "lead_review": "领导复核"
       }
     },
+    "deliveryTestRuns": {
+      "title": "GitLab 测试交付",
+      "mode": "执行动作",
+      "asset": "项目授权的 GitLab 仓库编号",
+      "file": "源码路径",
+      "firstLine": "起始行（最多读取 10 行）",
+      "source": "群内已提交的变更",
+      "noSource": "等待本任务的代码提交完成",
+      "instruction": "工作指令",
+      "submit": "提交执行请求",
+      "noAsset": "当前项目还没有绑定可用的 GitLab 仓库",
+      "empty": "本任务暂无测试交付记录",
+      "approval": "网关审批",
+      "pipeline": "流水线",
+      "unit": "单测",
+      "deploy": "测试部署",
+      "artifacts": "GitLab 制品",
+      "reviewHelp": "研发智能体在选定的源码窗口内生成变更。测试智能体使用群内已提交的版本。每次执行都需要企业网关审批。",
+      "modes": {
+        "change": "提交测试分支变更",
+        "verify": "运行单测并部署测试环境"
+      },
+      "states": {
+        "preparing": "智能体准备中",
+        "submit": "正在提交审批",
+        "approval": "网关审批与执行",
+        "pipeline": "测试流水线执行中",
+        "succeeded": "已完成",
+        "failed": "执行失败",
+        "blocked": "已阻塞"
+      },
+      "approvals": {
+        "PENDING": "待审核",
+        "APPROVED": "已批准",
+        "EXECUTING": "执行中"
+      },
+      "jobs": {
+        "created": "已创建",
+        "pending": "等待运行",
+        "running": "运行中",
+        "success": "成功",
+        "failed": "失败",
+        "canceled": "已取消",
+        "manual": "需手动操作",
+        "skipped": "已跳过",
+        "scheduled": "已计划",
+        "preparing": "准备中",
+        "waiting_for_resource": "等待资源"
+      },
+      "reasons": {
+        "script_failure": "作业脚本返回失败。请查看 GitLab 作业日志或报告。",
+        "test_deployment_unconfirmed": "GitLab 未确认该提交已部署到登记的测试环境。",
+        "gateway_unavailable": "企业网关暂不可用，系统会自动重试查询。",
+        "access_changed": "人员、岗位或仓库授权已变更，已停止推进。",
+        "invalid_result": "无法在指定窗口生成有效变更，请检查仓库、文件、行范围和指令。",
+        "model_unavailable": "当前人员没有可用的研发模型。",
+        "model_error": "智能体准备失败，请检查企业服务和模型状态。",
+        "timeout": "智能体准备超时。",
+        "approval_unknown": "写入结果待核实。请在企业网关核对外部结果。",
+        "approval_reconciled": "网关已记录人工核对结果。",
+        "approval_rejected": "网关审核拒绝。",
+        "approval_expired": "网关审批已到期。",
+        "approval_stale": "网关授权或发布版本已变更。",
+        "approval_withdrawn": "网关审批已撤回。",
+        "execution_timeout": "测试交付等待超时。",
+        "interrupted": "服务中断，执行已停止。",
+        "invalid_gateway_receipt": "企业网关回执与原请求不一致。"
+      }
+    },
     "deliveryAgents": {
       "delegate": "下达子任务",
       "dispatch": "拆分并分派",

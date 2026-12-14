@@ -640,6 +640,27 @@ CREATE INDEX IF NOT EXISTS idx_delivery_subtasks_work
 CREATE INDEX IF NOT EXISTS idx_delivery_subtasks_pending_assignee
     ON hub_delivery_subtasks(assignee_id, work_id) WHERE state <> 'delivered';
 
+CREATE TABLE IF NOT EXISTS hub_delivery_test_runs (
+    run_id TEXT PRIMARY KEY,
+    subtask_id TEXT NOT NULL UNIQUE REFERENCES hub_delivery_subtasks(subtask_id) ON DELETE CASCADE,
+    mode TEXT NOT NULL CHECK(mode IN ('change','verify')),
+    asset_id TEXT NOT NULL,
+    request_hash TEXT NOT NULL,
+    source_run TEXT REFERENCES hub_delivery_test_runs(run_id),
+    file_path TEXT,
+    first_line INTEGER,
+    state TEXT NOT NULL,
+    approval_id TEXT,
+    repository_path TEXT,
+    payload BLOB,
+    evidence_json TEXT NOT NULL DEFAULT '{{}}' CHECK(json_valid(evidence_json)),
+    reason TEXT,
+    next_check INTEGER NOT NULL DEFAULT 0,
+    deadline INTEGER,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_delivery_test_runs_state ON hub_delivery_test_runs(state, next_check);
+
 CREATE TABLE IF NOT EXISTS hub_enterprise_project_sessions (
     session_id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES hub_enterprise_projects(project_id),
@@ -998,6 +1019,11 @@ _REQUIRED_COLUMNS = {
         "assignee_id", "requested_by", "membership_epoch", "policy_epoch", "token_version",
         "grants_json", "model_id", "state", "claim_id", "lease_until", "model_request_id",
         "result_json", "reason", "created_at", "updated_at",
+    },
+    "hub_delivery_test_runs": {
+        "run_id", "subtask_id", "mode", "asset_id", "request_hash", "source_run", "file_path",
+        "first_line", "state", "approval_id", "repository_path", "payload", "evidence_json", "reason",
+        "next_check", "deadline", "updated_at",
     },
     "hub_enterprise_project_sessions": {
         "session_id", "project_id", "owner_user_id", "membership_epoch",

@@ -24,6 +24,7 @@ import {
   type DeliveryEvent,
   type DeliveryMember,
   type DeliveryMessageKind,
+  type DeliveryRole,
   type DeliverySpecialistRole,
 } from "../../api/modules/hub";
 import { ApiError } from "../../api/request";
@@ -33,6 +34,7 @@ import {
   SubtaskList,
   SubtaskStatus,
 } from "./DeliverySpecialists";
+import DeliveryTestRuns, { TestRunReceipt } from "./DeliveryTestRuns";
 
 const BOT = "delivery-task-bot";
 const specialistRoles: DeliverySpecialistRole[] = [
@@ -51,6 +53,7 @@ const CHAT_MESSAGES = [
   "bot",
   "bot_reminder",
   "subtask",
+  "test_run",
 ];
 
 function errorText(error: unknown) {
@@ -221,6 +224,7 @@ function GroupMessage({
               <SubtaskStatus task={subtask} members={members} />
             </div>
           )}
+          {event.detail.test_run && <TestRunReceipt run={event.detail.test_run} />}
           {text && <div style={{ whiteSpace: "pre-wrap" }}>{text}</div>}
           {event.detail.subtask_counts && (
             <Space wrap size={[5, 2]}>
@@ -267,6 +271,7 @@ export default function DeliveryTaskChat({
   active,
   refresh,
   onMentionsRead,
+  testDelivery,
 }: {
   project: string;
   work: string;
@@ -276,6 +281,7 @@ export default function DeliveryTaskChat({
   active: boolean;
   refresh: number;
   onMentionsRead: () => void;
+  testDelivery?: { assets: string[]; roles: DeliveryRole[] };
 }) {
   const { t } = useTranslation();
   const { token } = theme.useToken();
@@ -291,6 +297,7 @@ export default function DeliveryTaskChat({
   const [showMentions, setShowMentions] = useState(false);
   const [delegating, setDelegating] = useState(false);
   const [viewSubtasks, setViewSubtasks] = useState(false);
+  const [viewTestRuns, setViewTestRuns] = useState(false);
   const [reply, setReply] = useState<DeliveryEvent>();
   const newest = useRef<number>();
   const read = useRef(0);
@@ -590,6 +597,11 @@ export default function DeliveryTaskChat({
             <Button size="small" onClick={() => setViewSubtasks(true)}>
               {t("hub.deliveryAgents.tasks")}
             </Button>
+            {testDelivery && (
+              <Button size="small" onClick={() => setViewTestRuns(true)}>
+                {t("hub.deliveryTestRuns.title")}
+              </Button>
+            )}
             <Button
               size="small"
               aria-label={t("hub.deliveryChat.mention")}
@@ -686,6 +698,18 @@ export default function DeliveryTaskChat({
               members={members}
               refresh={history.items.length}
               onClose={() => setViewSubtasks(false)}
+            />
+          )}
+          {testDelivery && viewTestRuns && (
+            <DeliveryTestRuns
+              project={project}
+              work={work}
+              assets={testDelivery.assets}
+              roles={testDelivery.roles}
+              refresh={newest.current ?? 0}
+              newRequestId={requestId}
+              onClose={() => setViewTestRuns(false)}
+              onStarted={() => setReload((value) => value + 1)}
             />
           )}
           {reply && (

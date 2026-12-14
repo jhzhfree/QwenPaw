@@ -11,6 +11,7 @@ from starlette.concurrency import run_in_threadpool
 
 from ..enterprise_chat import QUERY_ID_PATTERN
 from .auth import HubUser
+from .delivery_execution import TestRunRequest
 from .delivery_groups import MAX_FILE_BYTES, DeliveryGroups
 from .delivery_workflow import (
     MessageSequence,
@@ -107,6 +108,22 @@ def delivery_router(groups: DeliveryGroups, require_user, require_admin) -> APIR
         if groups.subtasks is None:
             raise HTTPException(503, "Delivery specialists are unavailable")
         return groups.subtasks.list(project_id, work_id, user)
+
+    def test_executor():
+        if groups.subtasks is None or groups.subtasks.executions is None:
+            raise HTTPException(404, "GitLab test delivery is disabled")
+        return groups.subtasks.executions
+
+    @router.get(group + "/test-runs")
+    def test_runs(project_id: ProjectId, work_id: ProjectId, user: HubUser = Depends(require_user)):
+        return test_executor().list(project_id, work_id, user)
+
+    @router.post(group + "/test-runs", status_code=202)
+    def start_test_run(
+        project_id: ProjectId, work_id: ProjectId, body: TestRunRequest,
+        user: HubUser = Depends(require_user),
+    ):
+        return test_executor().start(project_id, work_id, body, user)
 
     @router.put(group + "/read", status_code=204)
     def mark_read(

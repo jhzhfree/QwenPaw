@@ -25,7 +25,17 @@
 3. 群成员也可点击输入框上方的 **@**，选择产品、研发或测试智能体并发送问题，或者发送 `@测试智能体 补充回归用例`。这类调用独立处理，适用于咨询某个岗位或复核当前工作的成果。
 4. 群里自动同步待执行、执行中、阻塞和交付状态。展开 **查看交付产出** 可阅读智能体给出的草稿，点击 **子任务** 查看最近的任务编号、岗位、负责人和状态。
 
-智能体使用企业配置的受管模型，按发起人和组织的模型额度计费。模型收到当前任务目标、明确发给它的要求及前序岗位草稿。项目授权、账号或岗位失效时，已排队的调用会停止，执行中的结果也要通过复核才能发布。Hub 重启后保留待执行队列，中断的运行到期后显示阻塞，领导可在群内重新下达。岗位产出由负责人复核，交付阶段的测试通过、发布审批及外部系统写入沿用各自既有入口和权限。
+智能体使用企业配置的受管模型，按发起人和组织的模型额度计费。模型收到当前任务目标、明确发给它的要求及前序岗位草稿。项目授权、账号或岗位失效时，已排队的调用会停止，执行中的结果也要通过复核才能发布。Hub 重启后保留待执行队列，中断的运行到期后显示阻塞，领导可在群内重新下达。岗位产出由负责人复核，交付阶段的测试验收和生产发布使用既有审批。
+
+### 群内提交代码与验证测试部署
+
+1. 管理员按 [enterprise-mcp 的 GitLab 测试交付手册](https://github.com/jhzhfree/enterprise-mcp/blob/feature/qwenpaw-enterprise-delivery/docs/gitlab-test-delivery.md) 配置测试适配器、流水线和四项工具，沿用现有 GitLab MCP 地址的项目概要工具。在项目工作区登记允许的 GitLab 数字 ID，然后在 Hub 企业 JSON 中设置 `"project_delivery_gitlab_execution_enabled": true` 并重启。可配置 `gitlab_browse_url`，让群内制品链接跳到 GitLab 下载。
+2. 研发或领导打开 **研发交付 → 任务群 → GitLab 测试交付**，选择 **提交测试分支变更**，填写仓库、允许修改的文件、起始行和变更要求。任务的仓库字段支持完整路径或 GitLab 数字 ID。模型读取最多 10 行，提交申请携带一个文件内的替换内容。替换区间最多 10 行，替换内容最多 256 个 UTF-16 码元。
+3. 网关审核人在 **跨服务审批 → 待审核** 按群内审批编号打开记录，核对 GitLab 项目、文件、基准提交和变更内容。获批后机器人提交到独立测试分支，把分支及提交 SHA 同步到群。
+4. 测试或领导在同一入口选择 **运行单测并部署测试环境**，选择群里已完成的那笔代码提交，发起第二笔网关审批。获批后触发该提交的 GitLab 流水线。群里显示单测、测试部署作业、实际部署环境、失败代码和 GitLab 制品链接。制品保存在 GitLab，下载沿用 GitLab 权限。
+5. 流水线在两个作业均成功且 GitLab 有相同提交及部署作业的成功记录时完成。将流水线及测试报告引用填入交付阶段，独立测试和生产上线继续沿用工作台审批。
+
+Hub 在后台使用发起人员工身份，复核项目成员、岗位和仓库授权。企业网关再次校验工具、GitLab 资产和审批。对同一次申请重复提交原请求编号会返回同一记录。结果待核实时可用群里的审批编号在企业网关对账。
 
 ## 岗位流程与验收产物
 
@@ -93,6 +103,7 @@ sequenceDiagram
 | `/enterprise/projects/{project_id}/delivery/work/{work_id}/events` | `GET` | 从同一群历史读取消息、机器人回复及阶段变动。`before` 翻页读取旧消息，`after` 增量读取。 |
 | `/enterprise/projects/{project_id}/delivery/work/{work_id}/messages` | `POST` | 支持讨论、提问、反馈和引用回复。用 `mentions` 指定同群成员，用 `notify_bot` 唤起任务机器人，用 `agents` 调用岗位智能体，项目领导可用 `delegate` 下达子任务。智能体调用通过 `request_id` 幂等重试。 |
 | `/enterprise/projects/{project_id}/delivery/work/{work_id}/group/subtasks` | `GET` | 查阅同群最近的子任务及状态。群聊保留各次更新和岗位交付产出。 |
+| `/enterprise/projects/{project_id}/delivery/work/{work_id}/group/test-runs` | `GET` / `POST` | 列出或发起测试交付。传递 `request_id`、`mode`、`asset_id`、`instruction`，选定源码窗口或本任务的提交记录。 |
 | `/enterprise/projects/{project_id}/delivery/work/{work_id}/group/files` | `POST` | 发送附件，文件内容使用 `application/octet-stream`，通过 `filename` 传文件名。 |
 | `/enterprise/projects/{project_id}/delivery/work/{work_id}/group/files/{sequence}` | `GET` | 以消息序号下载同一群的附件。 |
 | `/enterprise/projects/{project_id}/delivery/work/{work_id}/group/read` | `PUT` | 使用 `through` 登记已读至哪个序号，旧请求重试不会把已读位置倒退。 |
@@ -108,7 +119,7 @@ sequenceDiagram
 | 市场调研、产品规划与讨论 | 产品任务保存调研来源、阶段结论、规划和讨论。项目空间可用已授权知识库。产品可以通过已配置网页搜索的个人智能体辅助外部资料调研。 | 配置企业批准的研究来源及引用策略，按数据时点审阅外部资料和模型草拟结果。 |
 | 领导发起、跨岗推动与查询 | 任务下达、项目岗位分工、负责人待办、进度、阻塞、问答及改进意见。 | OA、企业微信等通知接入按项目和当前受众授权投递。智能体执行内置技能时绑定具体任务、岗位、最小账号权限和可审计回执。 |
 
-接入 Jenkins、GitLab CI、GitHub Actions、测试环境、生产发布或备份服务时，可在 enterprise-mcp 为每类系统注册专用适配器。读取沿用当前员工授权。受批准的写入使用专用执行身份，凭据由执行侧保管。触发、查询和回执可用 `project_id`、`work_id`、阶段、提交、制品摘要、目标及执行请求编号关联。超时后按原请求编号对账，核实外部状态再推进阶段。当前工作台的人工登记适用于企业现有流水线，自动触发、自动取证、外部通知和自动回退仍需完成适配及联调。
+GitLab CI 可按本手册执行测试交付。后续接入 Jenkins、GitHub Actions、生产发布或备份服务时，可在 enterprise-mcp 注册相应适配器。读取沿用员工授权。受批准的写入使用专用执行身份，凭据由执行侧保管。触发、查询和回执可用 `project_id`、`work_id`、阶段、提交、制品摘要、目标及执行请求编号关联。超时后按原请求编号对账，核实外部状态再推进阶段。人工登记也适用于其他企业流水线。
 
 ### 接入外部执行系统的顺序
 

@@ -104,6 +104,7 @@ from .delivery_groups import DeliveryGroups
 from .delivery_routes import delivery_router
 from .delivery_store import DeliveryStore
 from .delivery_subtasks import DeliverySubtasks
+from .delivery_execution import DELIVERY_EXECUTION_CIPHER, DeliveryExecutions
 from .enterprise import EnterpriseAccess, enterprise_router
 from .enterprise_chat import (
     enterprise_chat_router,
@@ -367,9 +368,11 @@ def create_hub_app(  # pylint: disable=too-many-statements
         )
         if enterprise.settings.project_delivery_enabled and enterprise.settings.chat_model_id is not None:
             delivery = DeliveryStore(projects, hub_auth)
-            delivery_groups = DeliveryGroups(
-                delivery, DeliverySubtasks(delivery, model_gateway, enterprise.settings.chat_model_id),
-            )
+            subtasks = DeliverySubtasks(delivery, model_gateway, enterprise.settings.chat_model_id)
+            if enterprise.settings.project_delivery_gitlab_execution_enabled:
+                execution_key = credential_vault.get_or_create_system_secret(DELIVERY_EXECUTION_CIPHER)
+                subtasks.executions = DeliveryExecutions(subtasks, enterprise, Fernet(execution_key.encode()))
+            delivery_groups = DeliveryGroups(delivery, subtasks)
         if enterprise.settings.project_history_enabled:
             history_days = enterprise.settings.project_history_retention_days
             history_key = credential_vault.get_or_create_system_secret(
@@ -433,6 +436,8 @@ def create_hub_app(  # pylint: disable=too-many-statements
             ))
             if delivery_groups.subtasks is not None:
                 background.append(asyncio.create_task(delivery_groups.subtasks.watch()))
+                if delivery_groups.subtasks.executions is not None:
+                    background.append(asyncio.create_task(delivery_groups.subtasks.executions.watch()))
         try:
             await run_in_threadpool(model_gateway.recover)
             model_networks.clear()

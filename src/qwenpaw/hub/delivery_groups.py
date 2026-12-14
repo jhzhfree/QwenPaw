@@ -31,6 +31,7 @@ _REPLY_KINDS = frozenset(
         "bot",
         "bot_reminder",
         "subtask",
+        "test_run",
     }
 )
 _BOT_PREFIXES = ("@任务机器人", "@task bot", "@taskbot")

@@ -231,9 +231,44 @@ export interface DeliverySubtask {
   updated_at: string;
 }
 
+export type DeliveryTestMode = "change" | "verify";
+export interface DeliveryTestRunInput {
+  request_id: string;
+  mode: DeliveryTestMode;
+  asset_id: string;
+  instruction: string;
+  file_path?: string;
+  first_line?: number;
+  source_run?: string;
+}
+
+export interface DeliveryTestRun {
+  run_id: string;
+  subtask_id: string;
+  mode: DeliveryTestMode;
+  asset_id: string;
+  source_run: string | null;
+  file_path: string | null;
+  first_line: number | null;
+  state: "preparing" | "submit" | "approval" | "pipeline" | "succeeded" | "failed" | "blocked";
+  approval_id: string | null;
+  reason: string | null;
+  updated_at: string;
+  evidence: {
+    approval_state?: string;
+    branch?: string;
+    commit?: string;
+    pipeline_id?: string;
+    unit_state?: string;
+    deploy_state?: string;
+    environment?: string;
+    artifacts?: { name: string; job_id: string; url?: string }[];
+  };
+}
+
 export interface DeliveryEvent {
   revision: number;
-  kind: "created" | "file" | "bot" | "bot_reminder" | "subtask" | DeliveryMessageKind | DeliveryAction;
+  kind: "created" | "file" | "bot" | "bot_reminder" | "subtask" | "test_run" | DeliveryMessageKind | DeliveryAction;
   actor_id: string;
   actor_name: string;
   stage_key: string | null;
@@ -247,6 +282,7 @@ export interface DeliveryEvent {
     agents?: DeliverySpecialistRole[];
     delegated?: boolean;
     subtask?: DeliverySubtask;
+    test_run?: DeliveryTestRun;
     subtask_counts?: Partial<Record<DeliverySubtask["state"], number>>;
     deliverable?: string | null;
     command?: "status" | "blocked" | "report" | "report_full" | "help";
@@ -1093,6 +1129,7 @@ export const hubApi = {
       project_history_retention_days?: number;
       project_skills_enabled?: boolean;
       project_delivery_enabled?: boolean;
+      project_delivery_gitlab_execution_enabled?: boolean;
       client_id: string;
       issuer: string;
     }>("/hub/enterprise"),
@@ -1140,6 +1177,12 @@ export const hubApi = {
   }),
   deliverySubtasks: (project: string, work: string) =>
     request<{ items: DeliverySubtask[] }>(`${deliveryWorkPath(project, work)}/group/subtasks`),
+  deliveryTestRuns: (project: string, work: string, signal?: AbortSignal) =>
+    request<{ items: DeliveryTestRun[] }>(`${deliveryWorkPath(project, work)}/group/test-runs`, { signal }),
+  startDeliveryTestRun: (project: string, work: string, input: DeliveryTestRunInput) =>
+    request<DeliveryTestRun>(`${deliveryWorkPath(project, work)}/group/test-runs`, {
+      method: "POST", body: JSON.stringify(input),
+    }),
   readDeliveryGroup: (project: string, work: string, through: number) =>
     request<void>(`${deliveryWorkPath(project, work)}/group/read`, {
       method: "PUT", body: JSON.stringify({ through }),

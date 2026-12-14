@@ -646,6 +646,7 @@ function WorkDetail({
   updated,
   reload,
   gitlabAssets,
+  gitlabExecution,
 }: {
   project: string;
   id: string;
@@ -653,6 +654,7 @@ function WorkDetail({
   updated: () => void;
   reload: number;
   gitlabAssets: string[];
+  gitlabExecution?: boolean;
 }) {
   const { t } = useTranslation();
   const [version, setVersion] = useState(0);
@@ -718,6 +720,9 @@ function WorkDetail({
                   active={tab === "group"}
                   refresh={reload + version}
                   onMentionsRead={updated}
+                  testDelivery={gitlabExecution && work.kind === "delivery"
+                    ? { assets: gitlabAssets, roles: access.roles }
+                    : undefined}
                 />
               ),
             },
@@ -773,9 +778,11 @@ function WorkDetail({
 function ProjectBoard({
   project,
   gitlabAssets,
+  gitlabExecution,
 }: {
   project: string;
   gitlabAssets: string[];
+  gitlabExecution?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const [reload, setReload] = useState(0);
@@ -908,6 +915,7 @@ function ProjectBoard({
                 updated={updated}
                 reload={reload}
                 gitlabAssets={gitlabAssets}
+                gitlabExecution={gitlabExecution}
               />
             </Drawer>
           )}
@@ -934,9 +942,11 @@ function ProjectBoard({
 export default function DeliveryWorkbench({
   admin,
   gitlabEnabled,
+  gitlabExecution,
 }: {
   admin: boolean;
   gitlabEnabled?: boolean;
+  gitlabExecution?: boolean;
 }) {
   const { t } = useTranslation();
   const load = useCallback(() => hubApi.enterpriseProjects(), []);
@@ -982,6 +992,7 @@ export default function DeliveryWorkbench({
           key={active}
           project={active}
           gitlabAssets={gitlabAssets}
+          gitlabExecution={gitlabExecution}
         />
       )}
     </Space>

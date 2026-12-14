@@ -437,6 +437,12 @@ def _reset_control(database: Path, old_root: Path, new_root: Path) -> None:
                 "claim_id = NULL, lease_until = NULL, updated_at = ? WHERE state IN ('queued', 'running')",
                 (now,),
             )
+        if _has_table(db, "hub_delivery_test_runs"):
+            db.execute(
+                "UPDATE hub_delivery_test_runs SET state = 'blocked', reason = 'interrupted', "
+                "payload = NULL, updated_at = ? WHERE state IN ('preparing', 'submit', 'approval', 'pipeline')",
+                (now,),
+            )
         if _has_table(db, "hub_enterprise_projects"):
             # A snapshot may predate a policy change or employee revocation.
             db.execute(

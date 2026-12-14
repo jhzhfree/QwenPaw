@@ -3150,7 +3150,8 @@ export default function EnterprisePanel({
                 key: "delivery",
                 label: t("hub.delivery.title"),
                 destroyOnHidden: true,
-                children: <DeliveryWorkbench admin={admin} gitlabEnabled={settings.gitlab} />,
+                children: <DeliveryWorkbench admin={admin} gitlabEnabled={settings.gitlab}
+                  gitlabExecution={settings.project_delivery_gitlab_execution_enabled} />,
               }]
             : []),
           {

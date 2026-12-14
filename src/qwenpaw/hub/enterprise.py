@@ -129,6 +129,7 @@ class EnterpriseSettings(BaseModel):
     project_history_enabled: bool = Field(default=False, strict=True)
     project_skills_enabled: bool = Field(default=False, strict=True)
     project_delivery_enabled: bool = Field(default=False, strict=True)
+    project_delivery_gitlab_execution_enabled: bool = Field(default=False, strict=True)
     project_delivery_block_reminder_hours: int = Field(default=24, ge=1, le=720, strict=True)
     project_history_retention_days: int = Field(default=30, ge=1, le=90, strict=True)
 
@@ -144,6 +145,8 @@ class EnterpriseSettings(BaseModel):
             raise ValueError("Project skills require project workspaces")
         if self.project_delivery_enabled and not self.project_workspaces_enabled:
             raise ValueError("Project delivery requires project workspaces")
+        if self.project_delivery_gitlab_execution_enabled and (not self.project_delivery_enabled or not self.gitlab_endpoint):
+            raise ValueError("Test delivery requires project delivery and a GitLab MCP endpoint")
         return self
 
 
@@ -1182,6 +1185,7 @@ def enterprise_router(
             "project_history_enabled": access.settings.project_history_enabled,
             "project_skills_enabled": access.settings.project_skills_enabled,
             "project_delivery_enabled": access.settings.project_delivery_enabled,
+            "project_delivery_gitlab_execution_enabled": access.settings.project_delivery_gitlab_execution_enabled,
             "project_history_retention_days": access.settings.project_history_retention_days,
             "client_id": _client_id(session.user),
             "issuer": access.issuer,

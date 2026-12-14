@@ -7,7 +7,7 @@ import json
 import logging
 import sqlite3
 from datetime import datetime, timedelta, timezone
-from typing import Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -26,6 +26,9 @@ from .delivery_authority import current_subtask_authority
 from .delivery_store import DeliveryStore, _mentions, _roles, _stages, _team
 from .delivery_workflow import WorkMessage
 from .model_service.gateway import ModelGateway
+
+if TYPE_CHECKING:
+    from .delivery_execution import DeliveryExecutions
 
 _ROLE_TASKS = {
     "product": "Turn the request into a brief with scope, non-goals, acceptance criteria and decisions for stakeholders.",
@@ -64,6 +67,7 @@ class DeliverySubtasks:
         self.delivery = delivery
         self.gateway = gateway
         self.model_id = model_id
+        self.executions: DeliveryExecutions | None = None
 
     @staticmethod
     def selected_roles(body: WorkMessage) -> list[str]:
@@ -78,7 +82,7 @@ class DeliverySubtasks:
         actor: HubUser,
         roles: dict[str, str],
         sequence: int,
-    ) -> None:
+    ) -> list[str]:
         work = item["work_id"]
         project = item["project_id"]
         selected = self.selected_roles(body)
@@ -97,6 +101,7 @@ class DeliverySubtasks:
         )
         stages = list(_stages(db, work).values())
         predecessor = None
+        submitted = []
         for role in selected:
             eligible = [
                 member["user_id"] for member in member_roles if role in member["roles"]
@@ -134,7 +139,9 @@ class DeliverySubtasks:
                 ),
             ).fetchone()
             self._record(db, job, project)
+            submitted.append(job["subtask_id"])
             predecessor = job["subtask_id"] if body.delegate else None
+        return submitted
 
     @staticmethod
     def _public(job) -> dict:
@@ -202,6 +209,8 @@ class DeliverySubtasks:
             ),
         ).fetchone()
         self._record(db, row, project, result)
+        if reason is not None and self.executions is not None:
+            self.executions.preparation_blocked(db, row, reason)
 
     def claim(self) -> dict | None:
         # The write transaction makes claim and the in-group running receipt atomic.
@@ -271,7 +280,10 @@ class DeliverySubtasks:
                 result, reason = None, "access_changed"
             elif current["lease_until"] <= utc_now():
                 result, reason = None, "interrupted"
-            if result is not None:
+            if result is not None and not (
+                self.executions is not None
+                and self.executions.is_verification(db, current)
+            ):
                 try:
                     self.gateway.catalog.resolve(
                         task["requested_by"], task["model_id"], db
@@ -291,7 +303,15 @@ class DeliverySubtasks:
                 reason = "access_changed"
             else:
                 async with asyncio.timeout(_MODEL_TIMEOUT):
-                    result = await self._ask(task)
+                    execution = (
+                        await run_in_threadpool(self.executions.get, task["subtask_id"])
+                        if self.executions is not None
+                        else None
+                    )
+                    if execution is not None:
+                        result = await self.executions.prepare(task, execution)
+                    else:
+                        result = await self._ask(task)
                 user = await run_in_threadpool(
                     self.delivery.auth.current_workload_user, task["requested_by"]
                 )
@@ -330,6 +350,19 @@ class DeliverySubtasks:
             "run tests or made a deployment. Return only a JSON object with state (delivered or blocked), a brief summary, "
             "and deliverable (plain text, required for delivered, at most 6000 characters)."
         )
+        context = {
+            "task": task["title"],
+            "brief": task["brief"],
+            "request": task["instruction"],
+            "prior_stage_draft": json.loads(task["prior_result"])
+            if task["prior_result"]
+            else None,
+        }
+        return SpecialistOutput.model_validate_json(
+            await self.model_text(task, instructions, context),
+        )
+
+    async def model_text(self, task: dict, instructions: str, context: dict) -> str:
         response = await self.gateway.call(
             {
                 "user_id": task["requested_by"],
@@ -345,17 +378,7 @@ class DeliverySubtasks:
                     {"role": "system", "content": instructions},
                     {
                         "role": "user",
-                        "content": json.dumps(
-                            {
-                                "task": task["title"],
-                                "brief": task["brief"],
-                                "request": task["instruction"],
-                                "prior_stage_draft": json.loads(task["prior_result"])
-                                if task["prior_result"]
-                                else None,
-                            },
-                            ensure_ascii=False,
-                        ),
+                        "content": json.dumps(context, ensure_ascii=False),
                     },
                 ],
             },
@@ -366,7 +389,7 @@ class DeliverySubtasks:
         text = json.loads(response.body)["choices"][0]["message"]["content"].strip()
         if text.startswith("```") and text.endswith("```"):
             text = text.partition("\n")[2][:-3].strip()
-        return SpecialistOutput.model_validate_json(text)
+        return text
 
     async def watch(self) -> None:
         while True:
