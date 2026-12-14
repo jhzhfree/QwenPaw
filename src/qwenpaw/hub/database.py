@@ -575,6 +575,38 @@ CREATE TABLE IF NOT EXISTS hub_delivery_events (
     PRIMARY KEY(work_id, revision),
     FOREIGN KEY(work_id, reply_to) REFERENCES hub_delivery_events(work_id, revision)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_delivery_group_request
+    ON hub_delivery_events(work_id, actor_id, json_extract(detail_json, '$.request_id'))
+    WHERE json_extract(detail_json, '$.request_id') IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_delivery_group_block
+    ON hub_delivery_events(work_id, stage_key, revision DESC) WHERE kind = 'block';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_delivery_group_reminder
+    ON hub_delivery_events(work_id, json_extract(detail_json, '$.block_revision'))
+    WHERE kind = 'bot_reminder';
+
+CREATE TABLE IF NOT EXISTS hub_delivery_group_files (
+    work_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    filename TEXT NOT NULL,
+    content BLOB NOT NULL,
+    PRIMARY KEY(work_id, revision),
+    FOREIGN KEY(work_id, revision) REFERENCES hub_delivery_events(work_id, revision) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS hub_delivery_group_mentions (
+    work_id TEXT NOT NULL,
+    user_id TEXT NOT NULL REFERENCES hub_users(user_id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL,
+    PRIMARY KEY(work_id, user_id, revision),
+    FOREIGN KEY(work_id, revision) REFERENCES hub_delivery_events(work_id, revision) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS hub_delivery_group_reads (
+    work_id TEXT NOT NULL REFERENCES hub_delivery_work(work_id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES hub_users(user_id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL CHECK(revision > 0),
+    PRIMARY KEY(work_id, user_id)
+);
 
 CREATE TABLE IF NOT EXISTS hub_enterprise_project_sessions (
     session_id TEXT PRIMARY KEY,
@@ -926,6 +958,9 @@ _REQUIRED_COLUMNS = {
         "work_id", "revision", "kind", "actor_id", "actor_name", "stage_key",
         "reply_to", "text", "detail_json", "created_at",
     },
+    "hub_delivery_group_files": {"work_id", "revision", "filename", "content"},
+    "hub_delivery_group_mentions": {"work_id", "user_id", "revision"},
+    "hub_delivery_group_reads": {"work_id", "user_id", "revision"},
     "hub_enterprise_project_sessions": {
         "session_id", "project_id", "owner_user_id", "membership_epoch",
         "policy_epoch", "agent_id", "title", "created_at",

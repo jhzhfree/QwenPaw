@@ -1,5 +1,6 @@
 import { clearAuthToken, getApiToken, getApiUrl } from "../config";
 import { responseErrorMessage } from "../error";
+import { ApiError } from "../request";
 import { addRouterBasename } from "../../utils/navigationMode";
 
 export interface HubUser {
@@ -172,6 +173,7 @@ export interface DeliveryWorkItem {
   total_steps: number;
   done_steps: number;
   blocked_steps: number;
+  unread_mentions?: number;
 }
 
 export interface DeliveryInput {
@@ -219,19 +221,30 @@ export interface DeliveryStage {
 
 export interface DeliveryEvent {
   revision: number;
-  kind: "created" | DeliveryMessageKind | DeliveryAction;
+  kind: "created" | "file" | "bot" | "bot_reminder" | DeliveryMessageKind | DeliveryAction;
   actor_id: string;
   actor_name: string;
   stage_key: string | null;
   reply_to: number | null;
   text: string | null;
-  detail: { assignee_id?: string | null; reset?: string[] };
+  detail: {
+    assignee_id?: string | null;
+    reset?: string[];
+    mentions?: Pick<DeliveryMember, "user_id" | "username">[];
+    mentions_bot?: boolean;
+    command?: "status" | "blocked" | "report" | "report_full" | "help";
+    done?: number;
+    total?: number;
+    blocked?: string[];
+  };
+  attachment?: { name: string; size: number };
   created_at: string;
 }
 
 export interface DeliveryEvents {
   items: DeliveryEvent[];
   next_before: number | null;
+  more_after?: boolean;
 }
 
 export interface DeliveryDetail {
@@ -947,6 +960,7 @@ async function request<T>(
   path: string,
   init?: RequestInit,
   onHeaders?: (headers: Headers) => void,
+  read?: (response: Response) => Promise<T>,
 ): Promise<T> {
   const token = getApiToken();
   const response = await fetch(getApiUrl(path), {
@@ -963,10 +977,11 @@ async function request<T>(
     window.location.assign(
       addRouterBasename(window.location.pathname, "/login"),
     );
-    throw new Error("Authentication expired");
+    throw new ApiError(401, "Authentication expired");
   }
   if (!response.ok) {
-    throw new Error(
+    throw new ApiError(
+      response.status,
       await responseErrorMessage(
         response,
         `Request failed with ${response.status}`,
@@ -974,7 +989,7 @@ async function request<T>(
     );
   }
   if (response.status === 204) return undefined as T;
-  return response.json();
+  return read ? read(response) : response.json();
 }
 
 function listPath<T extends HubListParams>(path: string, params: T): string {
@@ -1095,11 +1110,28 @@ export const hubApi = {
   }),
   deliveryEvents: (project: string, work: string, before?: number) =>
     request<DeliveryEvents>(`${deliveryWorkPath(project, work)}/events${before === undefined ? "" : `?before=${before}`}`),
+  deliveryNewEvents: (project: string, work: string, after: number, signal?: AbortSignal) =>
+    request<DeliveryEvents>(`${deliveryWorkPath(project, work)}/events?after=${after}`, { signal }),
   sendDeliveryMessage: (
-    project: string, work: string, input: { kind: DeliveryMessageKind; text: string; reply_to?: number },
+    project: string, work: string, input: {
+      kind: DeliveryMessageKind; text: string; reply_to?: number;
+      mentions?: string[]; notify_bot?: boolean; request_id?: string;
+    },
   ) => request<void>(`${deliveryWorkPath(project, work)}/messages`, {
     method: "POST", body: JSON.stringify(input),
   }),
+  readDeliveryGroup: (project: string, work: string, through: number) =>
+    request<void>(`${deliveryWorkPath(project, work)}/group/read`, {
+      method: "PUT", body: JSON.stringify({ through }),
+    }),
+  uploadDeliveryFile: (project: string, work: string, file: File, id: string) => {
+    const query = new URLSearchParams({ filename: file.name, request_id: id });
+    return request<void>(`${deliveryWorkPath(project, work)}/group/files?${query}`, {
+      method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file,
+    });
+  },
+  downloadDeliveryFile: (project: string, work: string, sequence: number) =>
+    request<Blob>(`${deliveryWorkPath(project, work)}/group/files/${sequence}`, undefined, undefined, (response) => response.blob()),
   adminEnterpriseProjects: () =>
     request<{ items: HubAdminProject[] }>(adminProjectPath),
   saveEnterpriseProject: (projectId: string | undefined, input: HubProjectUpdate) =>

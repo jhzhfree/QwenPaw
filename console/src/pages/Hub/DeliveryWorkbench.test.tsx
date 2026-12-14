@@ -22,12 +22,14 @@ vi.mock("../../api/modules/hub", () => ({
     deliveryWork: vi.fn(),
     deliveryDetail: vi.fn(),
     deliveryEvents: vi.fn(),
+    deliveryNewEvents: vi.fn(),
+    readDeliveryGroup: vi.fn(),
     advanceDeliveryStage: vi.fn(),
     sendDeliveryMessage: vi.fn(),
   },
 }));
 
-it("starts assigned work and replies to the leader on the same task", async () => {
+it("opens a task group, starts an assigned stage, mentions the leader and reads a bot report", async () => {
   const timestamp = "2026-12-14T00:00:00Z";
   vi.mocked(hubApi.enterpriseProjects).mockResolvedValue({
     items: [
@@ -65,7 +67,10 @@ it("starts assigned work and replies to the leader on the same task", async () =
     revision: 8,
     release: null,
     approval_needs_review: false,
-    team: [{ user_id: "engineer", username: "Wei", roles: ["engineering"] }],
+    team: [
+      { user_id: "engineer", username: "Wei", roles: ["engineering"] },
+      { user_id: "lead", username: "Chen", roles: ["leader"] },
+    ],
     stages: [
       {
         key: "coordinate_engineering",
@@ -97,6 +102,26 @@ it("starts assigned work and replies to the leader on the same task", async () =
     items: [question],
     next_before: null,
   });
+  const report: DeliveryEvent = {
+    revision: 10,
+    kind: "bot",
+    actor_id: "delivery-task-bot",
+    actor_name: "Task Bot",
+    stage_key: null,
+    reply_to: 9,
+    text: null,
+    detail: { command: "report", done: 1, total: 4 },
+    attachment: { name: "task-progress.json", size: 200 },
+    created_at: timestamp,
+  };
+  let reportReady = false;
+  vi.mocked(hubApi.deliveryNewEvents).mockImplementation(
+    async (_project, _work, after) => ({
+      items: reportReady && after < report.revision ? [report] : [],
+      next_before: null,
+    }),
+  );
+  vi.mocked(hubApi.readDeliveryGroup).mockResolvedValue(undefined);
   vi.mocked(hubApi.advanceDeliveryStage).mockImplementation(async () => {
     work = {
       ...work,
@@ -107,13 +132,21 @@ it("starts assigned work and replies to the leader on the same task", async () =
     };
     return work;
   });
-  vi.mocked(hubApi.sendDeliveryMessage).mockResolvedValue(undefined);
+  vi.mocked(hubApi.sendDeliveryMessage).mockImplementation(
+    async (_project, _work, input) => {
+      if (input.text === "/report" && input.notify_bot) reportReady = true;
+    },
+  );
 
   render(<DeliveryWorkbench admin={false} />);
   fireEvent.click(
     await screen.findByRole("button", { name: "Supplier review" }),
   );
   expect(await screen.findByText("Review new filters")).toBeInTheDocument();
+  expect(
+    await screen.findByText("Is the filter testable?"),
+  ).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("tab", { name: "hub.deliveryChat.stages" }));
   fireEvent.click(
     screen.getByRole("button", { name: "hub.delivery.actions.start" }),
   );
@@ -136,9 +169,17 @@ it("starts assigned work and replies to the leader on the same task", async () =
   expect(
     await screen.findByText("hub.delivery.states.active"),
   ).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("tab", { name: "hub.deliveryChat.title" }));
   fireEvent.click(
     screen.getByRole("button", { name: "hub.delivery.events.reply" }),
   );
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.deliveryChat.mention" }),
+  );
+  fireEvent.mouseDown(
+    screen.getByRole("combobox", { name: "hub.deliveryChat.mention" }),
+  );
+  fireEvent.click(await screen.findByText("@Chen"));
   fireEvent.change(
     screen.getByRole("textbox", { name: "hub.delivery.message" }),
     { target: { value: "Ready in staging" } },
@@ -148,7 +189,26 @@ it("starts assigned work and replies to the leader on the same task", async () =
     expect(hubApi.sendDeliveryMessage).toHaveBeenCalledWith(
       "supplier",
       "work-2",
-      { kind: "reply", text: "Ready in staging", reply_to: 8 },
+      {
+        kind: "reply",
+        text: "Ready in staging",
+        reply_to: 8,
+        mentions: ["lead"],
+        notify_bot: false,
+        request_id: expect.stringMatching(/^[0-9a-f]{32}$/),
+      },
     ),
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.deliveryChat.report" }),
+  );
+  expect(
+    await screen.findByRole("button", { name: "hub.deliveryChat.download" }),
+  ).toBeInTheDocument();
+  expect(hubApi.deliveryNewEvents).toHaveBeenCalledWith(
+    "supplier",
+    "work-2",
+    8,
+    expect.any(AbortSignal),
   );
 });

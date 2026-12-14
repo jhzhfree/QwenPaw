@@ -3971,6 +3971,30 @@
         "lead_review": "責任者のレビュー"
       }
     },
+    "deliveryChat": {
+      "title": "タスクグループ",
+      "stages": "作業工程",
+      "botName": "タスクボット",
+      "botBadge": "ボット",
+      "mention": "メンバーまたはボットをメンション",
+      "attach": "ファイルを送信",
+      "fileLimit": "空でない 2 MiB 以下のファイルを選択してください。",
+      "download": "{{name}} をダウンロード",
+      "status": "進捗を確認",
+      "blocked": "ブロックを確認",
+      "report": "レポートを作成",
+      "noBlocked": "なし",
+      "mentions": "未読のメンション {{count}} 件",
+      "empty": "グループメッセージはまだありません",
+      "bot": {
+        "status": "{{total}} 工程中 {{done}} 工程が完了。ブロック中: {{stages}}。",
+        "blocked": "現在ブロック中の工程: {{stages}}。",
+        "report": "進捗レポートを作成しました。{{total}} 工程中 {{done}} 工程が完了しています。",
+        "report_full": "{{total}} 工程中 {{done}} 工程が完了。ファイルの上限に達したため、レポートを送信できません。",
+        "help": "タスクボットをメンションして status、blocked、report を送信するか、入力欄上の操作を選択してください。",
+        "reminder": "「{{stage}}」は引き続きブロック中です。状況や必要な支援を共有してください。"
+      }
+    },
     "deliveryRepository": {
       "title": "開発状況・GitLab",
       "scope": "タスクのリポジトリ {{repository}}。プロジェクトで許可されたマージリクエストとパイプラインを確認します。",

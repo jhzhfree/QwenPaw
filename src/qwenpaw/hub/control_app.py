@@ -100,6 +100,7 @@ from .bootstrap import get_hub_root
 from .config import HubConfig, HubConfigStore
 from .credentials import TenantCredentialVault
 from .delivery_gitlab import delivery_gitlab_router
+from .delivery_groups import DeliveryGroups
 from .delivery_routes import delivery_router
 from .delivery_store import DeliveryStore
 from .enterprise import EnterpriseAccess, enterprise_router
@@ -343,6 +344,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
         runtime_service.root_dir,
     )
     projects = None
+    delivery_groups = None
     skills = None
     history = None
     history_days = None
@@ -362,6 +364,8 @@ def create_hub_app(  # pylint: disable=too-many-statements
             Fernet(project_key.encode()),
             skills=skills,
         )
+        if enterprise.settings.project_delivery_enabled:
+            delivery_groups = DeliveryGroups(DeliveryStore(projects, hub_auth))
         if enterprise.settings.project_history_enabled:
             history_days = enterprise.settings.project_history_retention_days
             history_key = credential_vault.get_or_create_system_secret(
@@ -419,6 +423,10 @@ def create_hub_app(  # pylint: disable=too-many-statements
                 watch_history_retention(operations.database_path, history_days),
             ),
         ]
+        if delivery_groups is not None and enterprise is not None:
+            background.append(asyncio.create_task(
+                delivery_groups.watch(enterprise.settings.project_delivery_block_reminder_hours),
+            ))
         try:
             await run_in_threadpool(model_gateway.recover)
             model_networks.clear()
@@ -1954,15 +1962,12 @@ def create_hub_app(  # pylint: disable=too-many-statements
     )
     if projects is not None:
         app.include_router(project_router(projects, require_user, require_admin))
-        if enterprise is not None and enterprise.settings.project_delivery_enabled:
-            delivery = DeliveryStore(projects, hub_auth)
+    if delivery_groups is not None and enterprise is not None:
+        app.include_router(delivery_router(delivery_groups, require_user, require_admin))
+        if "gitlab" in enterprise.endpoints:
             app.include_router(
-                delivery_router(delivery, require_user, require_admin),
+                delivery_gitlab_router(delivery_groups.delivery, enterprise, require_session),
             )
-            if "gitlab" in enterprise.endpoints:
-                app.include_router(
-                    delivery_gitlab_router(delivery, enterprise, require_session),
-                )
     if skills is not None:
         app.include_router(project_skill_router(skills, require_admin))
     if history is not None and enterprise is not None:

@@ -129,6 +129,7 @@ class EnterpriseSettings(BaseModel):
     project_history_enabled: bool = Field(default=False, strict=True)
     project_skills_enabled: bool = Field(default=False, strict=True)
     project_delivery_enabled: bool = Field(default=False, strict=True)
+    project_delivery_block_reminder_hours: int = Field(default=24, ge=1, le=720, strict=True)
     project_history_retention_days: int = Field(default=30, ge=1, le=90, strict=True)
 
     @model_validator(mode="after")

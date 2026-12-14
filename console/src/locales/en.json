@@ -5060,6 +5060,30 @@
         "lead_review": "Leadership review"
       }
     },
+    "deliveryChat": {
+      "title": "Task group",
+      "stages": "Delivery stages",
+      "botName": "Task Bot",
+      "botBadge": "Bot",
+      "mention": "Mention a member or the bot",
+      "attach": "Send file",
+      "fileLimit": "Choose a nonempty file up to 2 MiB.",
+      "download": "Download {{name}}",
+      "status": "Ask for progress",
+      "blocked": "Check blockers",
+      "report": "Generate report",
+      "noBlocked": "None",
+      "mentions": "{{count}} unread mentions",
+      "empty": "No group messages yet",
+      "bot": {
+        "status": "{{done}} of {{total}} stages done. Blockers: {{stages}}.",
+        "blocked": "Currently blocked: {{stages}}.",
+        "report": "The progress report is ready. {{done}} of {{total}} stages are done.",
+        "report_full": "{{done}} of {{total}} stages done. The group has reached its file limit, so the report file could not be sent.",
+        "help": "Mention Task Bot with “status”, “blocked”, or “report”, or select an action above the message box.",
+        "reminder": "{{stage}} is still blocked. Share an update or say what help you need."
+      }
+    },
     "deliveryRepository": {
       "title": "Development activity · GitLab",
       "scope": "Task repository {{repository}}. Look up merge requests and pipelines within your current project access.",

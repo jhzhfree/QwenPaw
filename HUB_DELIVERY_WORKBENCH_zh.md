@@ -8,7 +8,15 @@
 2. 管理员从 **Hub → 企业应用 → 项目工作区 → 管理项目和权限** 发布项目，加入要参与的员工。需要读 GitLab 进度时，在项目中登记允许的 GitLab 数字项目 ID，给相应员工开通网关项目、项目概要和相应读取工具权限。[项目工作区配置](HUB_PROJECT_WORKSPACES_zh.md)
 3. 从 **企业应用 → 研发交付 → 配置项目岗位** 选择项目，给已有员工授予领导、产品、研发或测试角色。岗位作用域是项目。同一人在不同项目可承担不同工作，配置管理员可单独承担授权维护职责。
 4. 员工从 **企业应用 → 研发交付** 选择项目和任务。领导可下达四类任务并指定阶段负责人。未指派的阶段也可由匹配岗位的项目成员领取。阶段满足前置条件后开始，完成时填写结果，遇到问题可标记阻塞或发起返工。勾选 **指派给我的未完成任务** 查看自己的任务队列。
-5. 打开任务可查看进度、负责人和活动。通过讨论、提问、改进意见、回复组织协作。需要模型协助时，可同时使用项目工作区中有授权的知识库、个人智能体和项目技能，把经复核的结果登记在对应阶段。[项目共享技能](HUB_PROJECT_SKILLS_zh.md)
+5. 打开任务默认进入关联的 **任务群**。在 **交付阶段** 查看和更新进度、负责人及证据。需要模型协助时，可同时使用项目工作区中有授权的知识库、个人智能体和项目技能，把经复核的结果登记在对应阶段。[项目共享技能](HUB_PROJECT_SKILLS_zh.md)
+
+## 任务群与任务机器人
+
+- 发布任务时自动关联一个群。既有任务沿用原讨论、提问、改进意见、回复和阶段记录。群成员是当前项目中具有交付岗位的活跃员工，群内所有成员都可发言，和是否负责本任务的阶段无关。每次读取、发言、上传及下载都核对当前权限。
+- 点击输入框上方的 **@** 选择群成员。被提及的员工在工作台任务列表看到未读提醒，打开消息后更新已读位置。群内按时间顺序显示消息，自动拉取更新，也可引用原消息回复。
+- 群成员可**发送文件**，单个文件最多 2 MiB，单个任务群累计最多 20 MiB。附件和聊天记录一起留存。下载需要登录并拥有同一任务群的权限。
+- 点击 **问进度**、**查阻塞**或**生成报告**，也可发送例如 `@任务机器人 看下进度`。机器人从当前任务记录读取状态，回复已完成阶段、阻塞项，或发送 JSON 进度报告。报告包含阶段、状态和负责人。群内同时显示指派、开始、阻塞、返工和完成等阶段变动。
+- 持续阻塞默认达到 24 小时后，机器人在群内提示，并 @ 当前仍有岗位权限的负责人。企业 JSON 可设置 `project_delivery_block_reminder_hours`，取值 1 至 720。每次阻塞最多提醒一次，阶段重新开始后再发生阻塞会独立计时。提醒面向 Hub 任务群，外部消息和流水线触发由企业适配器接入。
 
 ## 岗位流程与验收产物
 
@@ -73,8 +81,11 @@ sequenceDiagram
 | `/enterprise/projects/{project_id}/delivery/work` | `GET` / `POST` | 查看项目任务或指派给本人的未完成任务，或创建任务。创建可附 `request_id`。 |
 | `/enterprise/projects/{project_id}/delivery/work/{work_id}` | `GET` | 查看任务、阶段依赖、负责人、证据及允许操作。 |
 | `/enterprise/projects/{project_id}/delivery/work/{work_id}/stages/{stage_key}` | `POST` | 使用 `revision` 指派、开始、阻塞、完成、返工或重开审批。 |
-| `/enterprise/projects/{project_id}/delivery/work/{work_id}/events` | `GET` | 读取活动和讨论，使用 `before` 向前翻页。 |
-| `/enterprise/projects/{project_id}/delivery/work/{work_id}/messages` | `POST` | 讨论、提问、反馈或引用同任务消息回复。 |
+| `/enterprise/projects/{project_id}/delivery/work/{work_id}/events` | `GET` | 从同一群历史读取消息、机器人回复及阶段变动。`before` 翻页读取旧消息，`after` 增量读取。 |
+| `/enterprise/projects/{project_id}/delivery/work/{work_id}/messages` | `POST` | 支持讨论、提问、反馈和引用回复。用 `mentions` 指定同群成员，用 `notify_bot` 唤起机器人，用 `request_id` 重试。聊天序号独立于阶段变更所用的任务版本。 |
+| `/enterprise/projects/{project_id}/delivery/work/{work_id}/group/files` | `POST` | 发送附件，文件内容使用 `application/octet-stream`，通过 `filename` 传文件名。 |
+| `/enterprise/projects/{project_id}/delivery/work/{work_id}/group/files/{sequence}` | `GET` | 以消息序号下载同一群的附件。 |
+| `/enterprise/projects/{project_id}/delivery/work/{work_id}/group/read` | `PUT` | 使用 `through` 登记已读至哪个序号，旧请求重试不会把已读位置倒退。 |
 | `/enterprise/projects/{project_id}/delivery/work/{work_id}/gitlab/{asset_id}` | `GET` | 按 `view` 读取最近的合并请求或流水线，返回实际查询时间及企业查询回执。 |
 
 ## 产品边界与后续接入

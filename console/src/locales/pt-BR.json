@@ -4284,6 +4284,30 @@
         "lead_review": "Revisão da liderança"
       }
     },
+    "deliveryChat": {
+      "title": "Grupo da tarefa",
+      "stages": "Etapas da entrega",
+      "botName": "Bot da tarefa",
+      "botBadge": "Bot",
+      "mention": "Mencionar integrante ou bot",
+      "attach": "Enviar arquivo",
+      "fileLimit": "Selecione um arquivo não vazio de até 2 MiB.",
+      "download": "Baixar {{name}}",
+      "status": "Consultar progresso",
+      "blocked": "Ver bloqueios",
+      "report": "Gerar relatório",
+      "noBlocked": "Nenhum",
+      "mentions": "{{count}} menções não lidas",
+      "empty": "Ainda não há mensagens no grupo",
+      "bot": {
+        "status": "{{done}} de {{total}} etapas concluídas. Bloqueios: {{stages}}.",
+        "blocked": "Etapas bloqueadas: {{stages}}.",
+        "report": "O relatório está pronto. {{done}} de {{total}} etapas concluídas.",
+        "report_full": "{{done}} de {{total}} etapas concluídas. O grupo atingiu o limite de arquivos.",
+        "help": "Mencione o bot com status, blocked ou report, ou use um botão acima da caixa de mensagem.",
+        "reminder": "{{stage}} ainda está bloqueada. Compartilhe uma atualização ou informe a ajuda necessária."
+      }
+    },
     "deliveryRepository": {
       "title": "Atividade de desenvolvimento · GitLab",
       "scope": "Repositório da tarefa {{repository}}. Consulte merge requests e pipelines dentro do seu acesso ao projeto.",

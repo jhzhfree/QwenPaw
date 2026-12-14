@@ -4885,6 +4885,30 @@
         "lead_review": "领导复核"
       }
     },
+    "deliveryChat": {
+      "title": "任务群",
+      "stages": "交付阶段",
+      "botName": "任务机器人",
+      "botBadge": "机器人",
+      "mention": "@ 群成员或机器人",
+      "attach": "发送文件",
+      "fileLimit": "请选择非空且不超过 2 MiB 的文件。",
+      "download": "下载 {{name}}",
+      "status": "问进度",
+      "blocked": "查阻塞",
+      "report": "生成报告",
+      "noBlocked": "暂无",
+      "mentions": "{{count}} 条 @ 提醒",
+      "empty": "还没有群消息",
+      "bot": {
+        "status": "已完成 {{done}} / {{total}} 个阶段。当前阻塞：{{stages}}。",
+        "blocked": "当前阻塞阶段：{{stages}}。",
+        "report": "已生成当前任务的进度报告。已完成 {{done}} / {{total}} 个阶段。",
+        "report_full": "已完成 {{done}} / {{total}} 个阶段。任务群的文件空间已满，暂时无法发送报告。",
+        "help": "可 @ 任务机器人发送「进度」「阻塞」或「报告」，也可以点击输入框上方的快捷操作。",
+        "reminder": "「{{stage}}」仍处于阻塞，请更新进展或说明需要的协助。"
+      }
+    },
     "deliveryRepository": {
       "title": "研发进度 · GitLab",
       "scope": "任务仓库 {{repository}}。使用当前员工账号查询项目已授权的合并请求和流水线。",

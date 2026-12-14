@@ -762,6 +762,30 @@
         "lead_review": "Tinjauan pimpinan"
       }
     },
+    "deliveryChat": {
+      "title": "Grup tugas",
+      "stages": "Tahapan pengerjaan",
+      "botName": "Bot Tugas",
+      "botBadge": "Bot",
+      "mention": "Sebut anggota atau bot",
+      "attach": "Kirim berkas",
+      "fileLimit": "Pilih berkas yang tidak kosong hingga 2 MiB.",
+      "download": "Unduh {{name}}",
+      "status": "Tanya progres",
+      "blocked": "Periksa hambatan",
+      "report": "Buat laporan",
+      "noBlocked": "Tidak ada",
+      "mentions": "{{count}} sebutan belum dibaca",
+      "empty": "Belum ada pesan grup",
+      "bot": {
+        "status": "{{done}} dari {{total}} tahap selesai. Hambatan: {{stages}}.",
+        "blocked": "Tahap yang terhambat: {{stages}}.",
+        "report": "Laporan progres siap. {{done}} dari {{total}} tahap selesai.",
+        "report_full": "{{done}} dari {{total}} tahap selesai. Grup telah mencapai batas penyimpanan berkas.",
+        "help": "Sebut bot dengan status, blocked, atau report, atau gunakan tombol di atas kotak pesan.",
+        "reminder": "{{stage}} masih terhambat. Bagikan perkembangan atau bantuan yang dibutuhkan."
+      }
+    },
     "deliveryRepository": {
       "title": "Aktivitas pengembangan · GitLab",
       "scope": "Repositori tugas {{repository}}. Lihat merge request dan pipeline sesuai akses proyek Anda.",

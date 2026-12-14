@@ -36,6 +36,7 @@ Alias = Annotated[
     str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
 ]
 Revision = Annotated[int, Field(strict=True, ge=0, le=2_147_483_647)]
+MessageSequence = Annotated[int, Field(strict=True, ge=1, le=2_147_483_647)]
 
 
 class RoleAssignment(BaseModel):
@@ -109,7 +110,10 @@ class WorkMessage(BaseModel):
 
     kind: MessageKind
     text: Summary
-    reply_to: Annotated[int, Field(strict=True, ge=1, le=2_147_483_647)] | None = None
+    reply_to: MessageSequence | None = None
+    mentions: list[UserId] = Field(default_factory=list, max_length=20)
+    notify_bot: bool = Field(default=False, strict=True)
+    request_id: UserId | None = None
 
     @model_validator(mode="after")
     def reply_reference(self):

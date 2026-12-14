@@ -18,11 +18,10 @@ from .delivery_workflow import (
     StageChange,
     StageResult,
     WorkCreate,
-    WorkMessage,
 )
 from .enterprise_projects import ProjectStore
 
-_DISCUSSION = frozenset({"discussion", "question", "feedback", "reply"})
+GROUP_BOT_ID = "delivery-task-bot"
 
 
 def _roles(db: sqlite3.Connection, project: str, user: str) -> dict[str, str]:
@@ -245,13 +244,18 @@ class DeliveryStore:
             rows = db.execute(
                 "SELECT w.work_id, w.title, w.kind, w.updated_at, "
                 "COUNT(s.stage_key) AS total_steps, SUM(s.state = 'done') AS done_steps, "
-                "SUM(s.state = 'blocked') AS blocked_steps "
+                "SUM(s.state = 'blocked') AS blocked_steps, "
+                "(SELECT COUNT(*) FROM hub_delivery_group_mentions AS mention "
+                "WHERE mention.work_id = w.work_id AND mention.user_id = ? AND mention.revision > "
+                "COALESCE((SELECT seen.revision FROM hub_delivery_group_reads AS seen "
+                "WHERE seen.work_id = w.work_id AND seen.user_id = mention.user_id), 0)) AS unread_mentions "
                 "FROM hub_delivery_work AS w JOIN hub_delivery_stages AS s USING(work_id) "
                 "WHERE w.project_id = ? AND (? = 0 OR EXISTS (SELECT 1 FROM hub_delivery_stages AS m "
                 "WHERE m.work_id = w.work_id AND m.assignee_id = ? AND m.state <> 'done' "
                 "AND m.role IN (SELECT value FROM json_each(?)))) "
-                "GROUP BY w.work_id ORDER BY w.updated_at DESC, w.work_id DESC LIMIT 31 OFFSET ?",
+                "GROUP BY w.work_id ORDER BY unread_mentions DESC, w.updated_at DESC, w.work_id DESC LIMIT 31 OFFSET ?",
                 (
+                    actor.user_id,
                     project,
                     int(mine),
                     actor.user_id,
@@ -347,62 +351,94 @@ class DeliveryStore:
             return self._detail(db, self._work(db, project, work), actor, roles)
 
     def activity(
-        self, project: str, work: str, actor: HubUser, before: int | None
+        self,
+        project: str,
+        work: str,
+        actor: HubUser,
+        before: int | None,
+        after: int | None = None,
     ) -> dict:
         with self._connect() as db:
             db.execute("BEGIN")
             self._require_roles(db, project, actor)
             self._work(db, project, work)
-            rows = db.execute(
-                "SELECT revision, kind, actor_id, actor_name, stage_key, reply_to, text, detail_json, created_at "
-                "FROM hub_delivery_events WHERE work_id = ? AND (? IS NULL OR revision < ?) "
-                "ORDER BY revision DESC LIMIT 41",
-                (work, before, before),
-            ).fetchall()
+            query = (
+                "SELECT e.revision, e.kind, e.actor_id, e.actor_name, e.stage_key, e.reply_to, e.text, "
+                "e.detail_json, e.created_at, f.filename, length(f.content) AS size "
+                "FROM hub_delivery_events AS e LEFT JOIN hub_delivery_group_files AS f USING(work_id, revision) "
+                "WHERE e.work_id = ? "
+            )
+            if after is not None:
+                rows = db.execute(
+                    query + "AND e.revision > ? ORDER BY e.revision ASC LIMIT 41",
+                    (work, after),
+                ).fetchall()
+            else:
+                rows = db.execute(
+                    query + "AND e.revision < ? ORDER BY e.revision DESC LIMIT 41"
+                    if before is not None
+                    else query + "ORDER BY e.revision DESC LIMIT 41",
+                    (work, before) if before is not None else (work,),
+                ).fetchall()
             entries = []
             for row in rows[:40]:
                 value = dict(row)
                 value["detail"] = json.loads(value.pop("detail_json"))
+                value["detail"].pop("request_hash", None)
+                value["detail"].pop("request_id", None)
+                filename, size = value.pop("filename"), value.pop("size")
+                if filename is not None:
+                    value["attachment"] = {"name": filename, "size": size}
                 entries.append(value)
             return {
                 "items": entries,
-                "next_before": entries[-1]["revision"] if len(rows) > 40 else None,
+                "next_before": entries[-1]["revision"]
+                if after is None and len(rows) > 40
+                else None,
+                "more_after": after is not None and len(rows) > 40,
             }
 
     @staticmethod
     def _event(
         db: sqlite3.Connection,
         item: sqlite3.Row,
-        actor: HubUser,
+        actor: HubUser | None,
         kind: str,
         *,
         stage: str | None = None,
         text: str | None = None,
         detail: dict | None = None,
         reply_to: int | None = None,
-    ) -> None:
+        change_work: bool = False,
+    ) -> int:
+        # Callers already hold the SQLite write transaction. Chat and workflow
+        # share a history cursor, while only stage changes advance the task version.
         now = utc_now()
+        work_id = item["work_id"]
+        if change_work:
+            db.execute(
+                "UPDATE hub_delivery_work SET revision = revision + 1, updated_at = ? WHERE work_id = ?",
+                (now, work_id),
+            )
         row = db.execute(
-            "UPDATE hub_delivery_work SET revision = revision + 1, updated_at = ? "
-            "WHERE work_id = ? RETURNING revision",
-            (now, item["work_id"]),
-        ).fetchone()
-        db.execute(
             "INSERT INTO hub_delivery_events(work_id, revision, kind, actor_id, actor_name, stage_key, "
-            "reply_to, text, detail_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "reply_to, text, detail_json, created_at) VALUES (?, "
+            "(SELECT COALESCE(MAX(revision), 0) + 1 FROM hub_delivery_events WHERE work_id = ?), "
+            "?, ?, ?, ?, ?, ?, ?, ?) RETURNING revision",
             (
-                item["work_id"],
-                row["revision"],
+                work_id,
+                work_id,
                 kind,
-                actor.user_id,
-                actor.username,
+                actor.user_id if actor is not None else GROUP_BOT_ID,
+                actor.username if actor is not None else "Task Bot",
                 stage,
                 reply_to,
                 text,
                 json.dumps(detail or {}, ensure_ascii=False),
                 now,
             ),
-        )
+        ).fetchone()
+        return row["revision"]
 
     def create(self, project: str, body: WorkCreate, actor: HubUser) -> dict:
         with self._connect() as db:
@@ -470,29 +506,6 @@ class DeliveryStore:
                 (key, actor.user_id, actor.username, now),
             )
             return self._detail(db, self._work(db, project, key), actor, roles)
-
-    def discuss(
-        self, project: str, work: str, body: WorkMessage, actor: HubUser
-    ) -> None:
-        with self._connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            self._require_roles(db, project, actor)
-            item = self._work(db, project, work)
-            if body.reply_to is not None:
-                row = db.execute(
-                    "SELECT kind FROM hub_delivery_events WHERE work_id = ? AND revision = ?",
-                    (work, body.reply_to),
-                ).fetchone()
-                if row is None or row["kind"] not in _DISCUSSION:
-                    raise HTTPException(404, "Discussion message unavailable")
-            self._event(
-                db,
-                item,
-                actor,
-                body.kind,
-                text=body.text,
-                reply_to=body.reply_to,
-            )
 
     @staticmethod
     def _ready(
@@ -727,6 +740,7 @@ class DeliveryStore:
                 stage=key,
                 text=text,
                 detail=event,
+                change_work=True,
             )
             return self._detail(db, self._work(db, project, work), actor, roles)
 

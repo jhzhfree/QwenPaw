@@ -15,6 +15,7 @@ import {
   Select,
   Space,
   Spin,
+  Tabs,
   Tag,
   Typography,
 } from "antd";
@@ -24,21 +25,18 @@ import {
   type DeliveryAction,
   type DeliveryBoardPage,
   type DeliveryDetail,
-  type DeliveryEvent,
-  type DeliveryEvents,
   type DeliveryEvidence,
   type DeliveryInput,
   type DeliveryMember,
-  type DeliveryMessageKind,
   type DeliveryRole,
   type DeliveryStage,
 } from "../../api/modules/hub";
 import { ApiError } from "../../api/request";
 import { formatDate } from "./pageUtils";
 import DeliveryRepositoryProgress from "./DeliveryRepositoryProgress";
+import DeliveryTaskChat from "./DeliveryTaskChat";
 
 const roles: DeliveryRole[] = ["leader", "product", "engineering", "qa"];
-const messages = ["discussion", "question", "feedback", "reply"] as const;
 const alias = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/;
 const stack = { width: "100%" };
 const wrapped = { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } as const;
@@ -47,7 +45,7 @@ function message(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
-function useData<T>(load: () => Promise<T>) {
+function useData<T>(load: () => Promise<T>, refresh = 0) {
   const [data, setData] = useState<T>();
   const [failure, setFailure] = useState<unknown>();
   useEffect(() => {
@@ -65,7 +63,7 @@ function useData<T>(load: () => Promise<T>) {
     return () => {
       active = false;
     };
-  }, [load]);
+  }, [load, refresh]);
   return {
     data,
     setData,
@@ -99,11 +97,8 @@ function TeamEditor({ project }: { project: string }) {
   const { t } = useTranslation();
   const [reload, setReload] = useState(0);
   const [edits, setEdits] = useState<Record<string, DeliveryRole[]>>({});
-  const load = useCallback(
-    () => hubApi.deliveryTeam(project),
-    [project, reload],
-  );
-  const team = useData(load);
+  const load = useCallback(() => hubApi.deliveryTeam(project), [project]);
+  const team = useData(load, reload);
   const save = useSave();
   return (
     <Space direction="vertical" style={stack}>
@@ -644,171 +639,6 @@ function StageCard({
   );
 }
 
-function Activity({
-  work,
-  activity,
-  project,
-  onSaved,
-}: {
-  work: DeliveryDetail;
-  activity: DeliveryEvents;
-  project: string;
-  onSaved: () => void;
-}) {
-  const { t, i18n } = useTranslation();
-  const [form] = Form.useForm<{ kind: DeliveryMessageKind; text: string }>();
-  const [reply, setReply] = useState<DeliveryEvent>();
-  const [older, setOlder] = useState<{
-    revision: number;
-    events: DeliveryEvent[];
-    before: number | null;
-  }>();
-  const save = useSave();
-  const history = useSave();
-  const current = older?.revision === work.revision ? older : undefined;
-  const entries = [...activity.items, ...(current?.events ?? [])];
-  const cursor = current ? current.before : activity.next_before;
-  return (
-    <Card title={t("hub.delivery.activity")} size="small">
-      <Space direction="vertical" style={stack}>
-        {save.error && <Alert type="error" message={save.error} />}
-        {history.error && <Alert type="error" message={history.error} />}
-        {reply && (
-          <Alert
-            type="info"
-            closable
-            onClose={() => setReply(undefined)}
-            message={t("hub.delivery.replyTo", {
-              revision: reply.revision,
-              name: reply.actor_name,
-            })}
-          />
-        )}
-        <Form
-          form={form}
-          layout="vertical"
-          initialValues={{ kind: "discussion" }}
-          disabled={save.busy}
-          onFinish={(values) =>
-            void save.run(async () => {
-              await hubApi.sendDeliveryMessage(project, work.work_id, {
-                kind: reply ? "reply" : values.kind,
-                text: values.text.trim(),
-                reply_to: reply?.revision,
-              });
-              form.resetFields();
-              setReply(undefined);
-              onSaved();
-            })
-          }
-        >
-          {!reply && (
-            <Form.Item name="kind" label={t("hub.delivery.messageKind")}>
-              <Select
-                options={messages
-                  .slice(0, 3)
-                  .map((value) => ({
-                    value,
-                    label: t(`hub.delivery.events.${value}`),
-                  }))}
-              />
-            </Form.Item>
-          )}
-          <Form.Item
-            name="text"
-            label={t("hub.delivery.message")}
-            rules={[{ required: true, whitespace: true }]}
-          >
-            <Input.TextArea rows={3} maxLength={4000} />
-          </Form.Item>
-          <Button htmlType="submit" type="primary" loading={save.busy}>
-            {t("hub.delivery.send")}
-          </Button>
-        </Form>
-        {entries.map((event) => (
-          <Card key={event.revision} size="small">
-            <Space direction="vertical" style={stack}>
-              <Space wrap>
-                <Typography.Text strong>{event.actor_name}</Typography.Text>
-                <Tag>
-                  {t(`hub.delivery.events.${event.kind}`, {
-                    defaultValue: event.kind,
-                  })}
-                </Tag>
-                {event.stage_key && (
-                  <Tag>{t(`hub.delivery.stages.${event.stage_key}`)}</Tag>
-                )}
-                <Typography.Text type="secondary">
-                  #{event.revision} ·{" "}
-                  {formatDate(event.created_at, i18n.language)}
-                </Typography.Text>
-              </Space>
-              {event.reply_to != null && (
-                <Typography.Text type="secondary">
-                  {t("hub.delivery.replyReference", {
-                    revision: event.reply_to,
-                  })}
-                </Typography.Text>
-              )}
-              {event.text && (
-                <Typography.Text style={wrapped}>{event.text}</Typography.Text>
-              )}
-              {event.kind === "assign" && (
-                <Typography.Text>
-                  {event.detail.assignee_id
-                    ? work.team.find(
-                        (member) => member.user_id === event.detail.assignee_id,
-                      )?.username ?? t("hub.delivery.formerMember")
-                    : t("hub.delivery.unassigned")}
-                </Typography.Text>
-              )}
-              {!!event.detail.reset?.length && (
-                <Typography.Text>
-                  {t("hub.delivery.resetStages", {
-                    stages: event.detail.reset
-                      .map((key) => t(`hub.delivery.stages.${key}`))
-                      .join(" / "),
-                  })}
-                </Typography.Text>
-              )}
-              {(messages as readonly string[]).includes(event.kind) && (
-                <Button
-                  size="small"
-                  disabled={save.busy}
-                  onClick={() => setReply(event)}
-                >
-                  {t("hub.delivery.events.reply")}
-                </Button>
-              )}
-            </Space>
-          </Card>
-        ))}
-        {cursor != null && (
-          <Button
-            loading={history.busy}
-            onClick={() =>
-              void history.run(async () => {
-                const next = await hubApi.deliveryEvents(
-                  project,
-                  work.work_id,
-                  cursor,
-                );
-                setOlder({
-                  revision: work.revision,
-                  events: [...(current?.events ?? []), ...next.items],
-                  before: next.next_before,
-                });
-              })
-            }
-          >
-            {t("hub.delivery.older")}
-          </Button>
-        )}
-      </Space>
-    </Card>
-  );
-}
-
 function WorkDetail({
   project,
   id,
@@ -826,19 +656,16 @@ function WorkDetail({
 }) {
   const { t } = useTranslation();
   const [version, setVersion] = useState(0);
-  const load = useCallback(async () => {
-    const [work, events] = await Promise.all([
-      hubApi.deliveryDetail(project, id),
-      hubApi.deliveryEvents(project, id),
-    ]);
-    return { work, events };
-  }, [project, id, reload, version]);
-  const detail = useData(load);
+  const [tab, setTab] = useState("group");
+  const load = useCallback(
+    () => hubApi.deliveryDetail(project, id),
+    [project, id],
+  );
+  const detail = useData(load, reload + version);
   const [edit, setEdit] = useState<StageEdit>();
-  const data = detail.data;
+  const work = detail.data;
   if (detail.error) return <Alert type="error" message={detail.error} />;
-  if (!data) return <Spin />;
-  const { work, events } = data;
+  if (!work) return <Spin />;
   function refresh() {
     setVersion((value) => value + 1);
     updated();
@@ -861,15 +688,6 @@ function WorkDetail({
             {t("hub.delivery.productionTarget")} · {work.target}
           </Typography.Text>
         )}
-        {work.repository && gitlabAssets.length > 0 && (
-          <DeliveryRepositoryProgress
-            key={reload}
-            project={project}
-            work={work.work_id}
-            repository={work.repository}
-            assets={gitlabAssets}
-          />
-        )}
         <Progress
           percent={Math.round((100 * complete) / work.stages.length)}
           format={() => `${complete} / ${work.stages.length}`}
@@ -880,20 +698,55 @@ function WorkDetail({
             message={t("hub.delivery.approvalNeedsReview")}
           />
         )}
-        {work.stages.map((stage) => (
-          <StageCard
-            key={stage.key}
-            stage={stage}
-            members={work.team}
-            release={work.kind === "delivery"}
-            onAction={setEdit}
-          />
-        ))}
-        <Activity
-          work={work}
-          activity={events}
-          project={project}
-          onSaved={refresh}
+        <Tabs
+          activeKey={tab}
+          onChange={(key) => {
+            setTab(key);
+            if (key === "stages") setVersion((value) => value + 1);
+          }}
+          items={[
+            {
+              key: "group",
+              label: t("hub.deliveryChat.title"),
+              children: (
+                <DeliveryTaskChat
+                  project={project}
+                  work={work.work_id}
+                  user={access.user_id}
+                  members={work.team}
+                  active={tab === "group"}
+                  refresh={reload + version}
+                  onMentionsRead={updated}
+                />
+              ),
+            },
+            {
+              key: "stages",
+              label: t("hub.deliveryChat.stages"),
+              children: (
+                <Space direction="vertical" style={stack}>
+                  {work.repository && gitlabAssets.length > 0 && (
+                    <DeliveryRepositoryProgress
+                      key={reload}
+                      project={project}
+                      work={work.work_id}
+                      repository={work.repository}
+                      assets={gitlabAssets}
+                    />
+                  )}
+                  {work.stages.map((stage) => (
+                    <StageCard
+                      key={stage.key}
+                      stage={stage}
+                      members={work.team}
+                      release={work.kind === "delivery"}
+                      onAction={setEdit}
+                    />
+                  ))}
+                </Space>
+              ),
+            },
+          ]}
         />
       </Space>
       {edit && (
@@ -905,9 +758,7 @@ function WorkDetail({
           onCancel={() => setEdit(undefined)}
           onSaved={(next) => {
             detail.setData((current) =>
-              current && current.work.revision <= next.revision
-                ? { ...current, work: next }
-                : current,
+              current && current.revision > next.revision ? current : next,
             );
             setEdit(undefined);
             refresh();
@@ -934,13 +785,19 @@ function ProjectBoard({
   const [creating, setCreating] = useState(false);
   const loadList = useCallback(
     () => hubApi.deliveryWork(project, page, mine),
-    [project, page, mine, reload, listRevision],
+    [project, page, mine],
   );
-  const list = useData(loadList);
+  const list = useData(loadList, reload + listRevision);
   const access = list.data;
-  function updated() {
+  const updated = useCallback(() => {
     setListRevision((value) => value + 1);
-  }
+  }, []);
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (!document.hidden) updated();
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [updated]);
   return (
     <Space direction="vertical" style={stack}>
       <Space wrap>
@@ -994,6 +851,13 @@ function ProjectBoard({
                     {item.title}
                   </Button>
                   <Tag>{t(`hub.delivery.kinds.${item.kind}`)}</Tag>
+                  {!!item.unread_mentions && (
+                    <Tag color="gold">
+                      {t("hub.deliveryChat.mentions", {
+                        count: item.unread_mentions,
+                      })}
+                    </Tag>
+                  )}
                   <Typography.Text>
                     {item.done_steps} / {item.total_steps}
                   </Typography.Text>

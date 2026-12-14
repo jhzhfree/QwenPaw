@@ -748,6 +748,30 @@
         "lead_review": "Trưởng dự án rà soát"
       }
     },
+    "deliveryChat": {
+      "title": "Nhóm công việc",
+      "stages": "Giai đoạn bàn giao",
+      "botName": "Bot công việc",
+      "botBadge": "Bot",
+      "mention": "Nhắc đến thành viên hoặc bot",
+      "attach": "Gửi tệp",
+      "fileLimit": "Chọn tệp không rỗng và tối đa 2 MiB.",
+      "download": "Tải xuống {{name}}",
+      "status": "Hỏi tiến độ",
+      "blocked": "Xem vướng mắc",
+      "report": "Tạo báo cáo",
+      "noBlocked": "Không có",
+      "mentions": "{{count}} lượt nhắc chưa đọc",
+      "empty": "Chưa có tin nhắn nhóm",
+      "bot": {
+        "status": "Đã xong {{done}} / {{total}} giai đoạn. Vướng mắc: {{stages}}.",
+        "blocked": "Các giai đoạn đang bị chặn: {{stages}}.",
+        "report": "Báo cáo tiến độ đã sẵn sàng. Đã xong {{done}} / {{total}} giai đoạn.",
+        "report_full": "Đã xong {{done}} / {{total}} giai đoạn. Nhóm đã đạt giới hạn dung lượng tệp.",
+        "help": "Nhắc đến bot với status, blocked hoặc report, hoặc dùng nút phía trên ô tin nhắn.",
+        "reminder": "Giai đoạn {{stage}} vẫn bị chặn. Hãy cập nhật tình hình hoặc nêu hỗ trợ cần thiết."
+      }
+    },
     "deliveryRepository": {
       "title": "Hoạt động phát triển · GitLab",
       "scope": "Kho mã nguồn của công việc {{repository}}. Xem yêu cầu hợp nhất và pipeline theo quyền dự án hiện tại.",
