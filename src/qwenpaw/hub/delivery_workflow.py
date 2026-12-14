@@ -16,6 +16,7 @@ from pydantic import (
 from ..enterprise_chat import QUERY_ID_PATTERN
 
 Role = Literal["leader", "product", "engineering", "qa"]
+SpecialistRole = Literal["product", "engineering", "qa"]
 WorkKind = Literal["delivery", "quality", "product", "coordination"]
 Action = Literal["assign", "start", "block", "complete", "rework", "reopen_approval"]
 MessageKind = Literal["discussion", "question", "feedback", "reply"]
@@ -114,11 +115,15 @@ class WorkMessage(BaseModel):
     mentions: list[UserId] = Field(default_factory=list, max_length=20)
     notify_bot: bool = Field(default=False, strict=True)
     request_id: UserId | None = None
+    agents: list[SpecialistRole] = Field(default_factory=list, max_length=3)
+    delegate: bool = Field(default=False, strict=True)
 
     @model_validator(mode="after")
     def reply_reference(self):
         if (self.kind == "reply") != (self.reply_to is not None):
             raise ValueError("A reply must reference a message in this work item")
+        if (self.delegate or self.agents) and self.request_id is None:
+            raise ValueError("Agent dispatch requires a stable request ID")
         return self
 
 

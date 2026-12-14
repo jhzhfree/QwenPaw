@@ -5060,6 +5060,38 @@
         "lead_review": "Leadership review"
       }
     },
+    "deliveryAgents": {
+      "delegate": "Delegate subtasks",
+      "dispatch": "Dispatch to specialists",
+      "brief": "Work and expected outcome",
+      "specialists": "Specialists",
+      "order": "The selected roles work in order: product, engineering, then QA. Each receives the previous role’s draft.",
+      "tasks": "Subtasks",
+      "empty": "No subtasks yet",
+      "delegated": "Delegation",
+      "result": "View deliverable",
+      "assignee": "Owner {{name}}",
+      "roles": {
+        "product": "Product agent",
+        "engineering": "Engineering agent",
+        "qa": "QA agent"
+      },
+      "states": {
+        "queued": "Queued",
+        "running": "Working",
+        "blocked": "Blocked",
+        "delivered": "Delivered"
+      },
+      "reasons": {
+        "access_changed": "Project, account or role access changed.",
+        "dependency": "A preceding subtask is blocked.",
+        "interrupted": "Execution was interrupted.",
+        "model_unavailable": "Your managed model or token budget is unavailable.",
+        "model_error": "The managed model could not complete the request.",
+        "invalid_result": "The agent’s response could not be read.",
+        "timeout": "The agent timed out."
+      }
+    },
     "deliveryChat": {
       "title": "Task group",
       "stages": "Delivery stages",

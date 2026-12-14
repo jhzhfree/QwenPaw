@@ -141,6 +141,7 @@ export interface HubProjectBinding {
 }
 
 export type DeliveryRole = "leader" | "product" | "engineering" | "qa";
+export type DeliverySpecialistRole = Exclude<DeliveryRole, "leader">;
 export type DeliveryKind = "delivery" | "quality" | "product" | "coordination";
 export type DeliveryAction = "assign" | "start" | "block" | "complete" | "rework" | "reopen_approval";
 export type DeliveryMessageKind = "discussion" | "question" | "feedback" | "reply";
@@ -219,9 +220,20 @@ export interface DeliveryStage {
   evidence_fields: DeliveryEvidenceField[];
 }
 
+export interface DeliverySubtask {
+  subtask_id: string;
+  role: DeliverySpecialistRole;
+  assignee_id: string | null;
+  source_revision: number;
+  depends_on: string | null;
+  state: "queued" | "running" | "blocked" | "delivered";
+  reason: string | null;
+  updated_at: string;
+}
+
 export interface DeliveryEvent {
   revision: number;
-  kind: "created" | "file" | "bot" | "bot_reminder" | DeliveryMessageKind | DeliveryAction;
+  kind: "created" | "file" | "bot" | "bot_reminder" | "subtask" | DeliveryMessageKind | DeliveryAction;
   actor_id: string;
   actor_name: string;
   stage_key: string | null;
@@ -232,6 +244,11 @@ export interface DeliveryEvent {
     reset?: string[];
     mentions?: Pick<DeliveryMember, "user_id" | "username">[];
     mentions_bot?: boolean;
+    agents?: DeliverySpecialistRole[];
+    delegated?: boolean;
+    subtask?: DeliverySubtask;
+    subtask_counts?: Partial<Record<DeliverySubtask["state"], number>>;
+    deliverable?: string | null;
     command?: "status" | "blocked" | "report" | "report_full" | "help";
     done?: number;
     total?: number;
@@ -1116,10 +1133,13 @@ export const hubApi = {
     project: string, work: string, input: {
       kind: DeliveryMessageKind; text: string; reply_to?: number;
       mentions?: string[]; notify_bot?: boolean; request_id?: string;
+      agents?: DeliverySpecialistRole[]; delegate?: boolean;
     },
   ) => request<void>(`${deliveryWorkPath(project, work)}/messages`, {
     method: "POST", body: JSON.stringify(input),
   }),
+  deliverySubtasks: (project: string, work: string) =>
+    request<{ items: DeliverySubtask[] }>(`${deliveryWorkPath(project, work)}/group/subtasks`),
   readDeliveryGroup: (project: string, work: string, through: number) =>
     request<void>(`${deliveryWorkPath(project, work)}/group/read`, {
       method: "PUT", body: JSON.stringify({ through }),

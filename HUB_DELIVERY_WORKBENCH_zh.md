@@ -18,6 +18,15 @@
 - 点击 **问进度**、**查阻塞**或**生成报告**，也可发送例如 `@任务机器人 看下进度`。机器人从当前任务记录读取状态，回复已完成阶段、阻塞项，或发送 JSON 进度报告。报告包含阶段、状态和负责人。群内同时显示指派、开始、阻塞、返工和完成等阶段变动。
 - 持续阻塞默认达到 24 小时后，机器人在群内提示，并 @ 当前仍有岗位权限的负责人。企业 JSON 可设置 `project_delivery_block_reminder_hours`，取值 1 至 720。每次阻塞最多提醒一次，阶段重新开始后再发生阻塞会独立计时。提醒面向 Hub 任务群，外部消息和流水线触发由企业适配器接入。
 
+### 群内下达子任务与调用岗位智能体
+
+1. 项目领导在 **任务群 → 下达子任务** 填写工作要求和预期成果，选择需要参与的岗位，点击 **拆分并分派**。机器人为每个所选岗位登记独立子任务，优先匹配本任务已指派的同岗位员工，其次选择项目中符合岗位权限的员工，优先单一岗位成员。
+2. 产品智能体整理需求范围、验收标准和待决策事项，研发智能体拟定实现和验证方案，测试智能体编制用例及退出标准。批量分派按所选岗位的产品、研发、测试顺序执行。后续岗位收到前一岗位的草稿，前置工作阻塞时，机器人会同步解释后续阶段的阻塞。
+3. 群成员也可点击输入框上方的 **@**，选择产品、研发或测试智能体并发送问题，或者发送 `@测试智能体 补充回归用例`。这类调用独立处理，适用于咨询某个岗位或复核当前工作的成果。
+4. 群里自动同步待执行、执行中、阻塞和交付状态。展开 **查看交付产出** 可阅读智能体给出的草稿，点击 **子任务** 查看最近的任务编号、岗位、负责人和状态。
+
+智能体使用企业配置的受管模型，按发起人和组织的模型额度计费。模型收到当前任务目标、明确发给它的要求及前序岗位草稿。项目授权、账号或岗位失效时，已排队的调用会停止，执行中的结果也要通过复核才能发布。Hub 重启后保留待执行队列，中断的运行到期后显示阻塞，领导可在群内重新下达。岗位产出由负责人复核，交付阶段的测试通过、发布审批及外部系统写入沿用各自既有入口和权限。
+
 ## 岗位流程与验收产物
 
 | 任务类型 | 可发起岗位 | 阶段与产物 |
@@ -82,7 +91,8 @@ sequenceDiagram
 | `/enterprise/projects/{project_id}/delivery/work/{work_id}` | `GET` | 查看任务、阶段依赖、负责人、证据及允许操作。 |
 | `/enterprise/projects/{project_id}/delivery/work/{work_id}/stages/{stage_key}` | `POST` | 使用 `revision` 指派、开始、阻塞、完成、返工或重开审批。 |
 | `/enterprise/projects/{project_id}/delivery/work/{work_id}/events` | `GET` | 从同一群历史读取消息、机器人回复及阶段变动。`before` 翻页读取旧消息，`after` 增量读取。 |
-| `/enterprise/projects/{project_id}/delivery/work/{work_id}/messages` | `POST` | 支持讨论、提问、反馈和引用回复。用 `mentions` 指定同群成员，用 `notify_bot` 唤起机器人，用 `request_id` 重试。聊天序号独立于阶段变更所用的任务版本。 |
+| `/enterprise/projects/{project_id}/delivery/work/{work_id}/messages` | `POST` | 支持讨论、提问、反馈和引用回复。用 `mentions` 指定同群成员，用 `notify_bot` 唤起任务机器人，用 `agents` 调用岗位智能体，项目领导可用 `delegate` 下达子任务。智能体调用通过 `request_id` 幂等重试。 |
+| `/enterprise/projects/{project_id}/delivery/work/{work_id}/group/subtasks` | `GET` | 查阅同群最近的子任务及状态。群聊保留各次更新和岗位交付产出。 |
 | `/enterprise/projects/{project_id}/delivery/work/{work_id}/group/files` | `POST` | 发送附件，文件内容使用 `application/octet-stream`，通过 `filename` 传文件名。 |
 | `/enterprise/projects/{project_id}/delivery/work/{work_id}/group/files/{sequence}` | `GET` | 以消息序号下载同一群的附件。 |
 | `/enterprise/projects/{project_id}/delivery/work/{work_id}/group/read` | `PUT` | 使用 `through` 登记已读至哪个序号，旧请求重试不会把已读位置倒退。 |

@@ -4885,6 +4885,38 @@
         "lead_review": "领导复核"
       }
     },
+    "deliveryAgents": {
+      "delegate": "下达子任务",
+      "dispatch": "拆分并分派",
+      "brief": "工作要求与预期产出",
+      "specialists": "执行岗位",
+      "order": "所选岗位按产品、研发、测试顺序执行，后续岗位会收到前一岗位的草稿。",
+      "tasks": "子任务",
+      "empty": "暂无子任务",
+      "delegated": "领导分派",
+      "result": "查看交付产出",
+      "assignee": "负责人 {{name}}",
+      "roles": {
+        "product": "产品智能体",
+        "engineering": "研发智能体",
+        "qa": "测试智能体"
+      },
+      "states": {
+        "queued": "待执行",
+        "running": "执行中",
+        "blocked": "已阻塞",
+        "delivered": "已交付"
+      },
+      "reasons": {
+        "access_changed": "项目、账号或岗位授权已变更。",
+        "dependency": "前置子任务已阻塞。",
+        "interrupted": "执行已中断。",
+        "model_unavailable": "受管模型或令牌额度不可用。",
+        "model_error": "受管模型未能完成请求。",
+        "invalid_result": "智能体返回了无法读取的结果。",
+        "timeout": "智能体执行超时。"
+      }
+    },
     "deliveryChat": {
       "title": "任务群",
       "stages": "交付阶段",

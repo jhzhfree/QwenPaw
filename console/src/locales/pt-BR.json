@@ -4284,6 +4284,38 @@
         "lead_review": "Revisão da liderança"
       }
     },
+    "deliveryAgents": {
+      "delegate": "Delegar subtarefas",
+      "dispatch": "Enviar aos especialistas",
+      "brief": "Trabalho e resultado esperado",
+      "specialists": "Especialistas",
+      "order": "As funções trabalham em ordem de produto, engenharia e QA. Cada uma recebe o rascunho anterior.",
+      "tasks": "Subtarefas",
+      "empty": "Nenhuma subtarefa ainda",
+      "delegated": "Delegação",
+      "result": "Ver entrega",
+      "assignee": "Responsável {{name}}",
+      "roles": {
+        "product": "Agente de produto",
+        "engineering": "Agente de engenharia",
+        "qa": "Agente de QA"
+      },
+      "states": {
+        "queued": "Na fila",
+        "running": "Em execução",
+        "blocked": "Bloqueada",
+        "delivered": "Entregue"
+      },
+      "reasons": {
+        "access_changed": "O acesso ao projeto, à conta ou à função mudou.",
+        "dependency": "Uma subtarefa anterior está bloqueada.",
+        "interrupted": "A execução foi interrompida.",
+        "model_unavailable": "O modelo gerenciado ou a cota de tokens está indisponível.",
+        "model_error": "O modelo não conseguiu completar a solicitação.",
+        "invalid_result": "A resposta do agente não pôde ser lida.",
+        "timeout": "O tempo do agente se esgotou."
+      }
+    },
     "deliveryChat": {
       "title": "Grupo da tarefa",
       "stages": "Etapas da entrega",

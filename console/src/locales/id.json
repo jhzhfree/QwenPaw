@@ -762,6 +762,38 @@
         "lead_review": "Tinjauan pimpinan"
       }
     },
+    "deliveryAgents": {
+      "delegate": "Delegasikan subtugas",
+      "dispatch": "Tugaskan ke spesialis",
+      "brief": "Pekerjaan dan hasil yang diharapkan",
+      "specialists": "Spesialis",
+      "order": "Peran bekerja berurutan dari produk, rekayasa, lalu QA. Setiap peran menerima draf sebelumnya.",
+      "tasks": "Subtugas",
+      "empty": "Belum ada subtugas",
+      "delegated": "Delegasi",
+      "result": "Lihat hasil",
+      "assignee": "Penanggung jawab {{name}}",
+      "roles": {
+        "product": "Agen produk",
+        "engineering": "Agen rekayasa",
+        "qa": "Agen QA"
+      },
+      "states": {
+        "queued": "Dalam antrean",
+        "running": "Sedang dikerjakan",
+        "blocked": "Terhambat",
+        "delivered": "Diserahkan"
+      },
+      "reasons": {
+        "access_changed": "Akses proyek, akun, atau peran berubah.",
+        "dependency": "Subtugas sebelumnya terhambat.",
+        "interrupted": "Pengerjaan terputus.",
+        "model_unavailable": "Model terkelola atau kuota token tidak tersedia.",
+        "model_error": "Model gagal menyelesaikan permintaan.",
+        "invalid_result": "Respons agen tidak dapat dibaca.",
+        "timeout": "Pengerjaan melebihi batas waktu."
+      }
+    },
     "deliveryChat": {
       "title": "Grup tugas",
       "stages": "Tahapan pengerjaan",

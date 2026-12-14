@@ -26,6 +26,7 @@ class GatewayRequest:
         self.reservation = None
         self.upstream_key = None
         self._closing = None
+        self._delivery = None
 
     @property
     def request_id(self):
@@ -53,6 +54,8 @@ class GatewayRequest:
                 limit,
                 admin_test=admin_test,
             )
+            if not admin_test and "delivery_subtask_id" in identity:
+                self._delivery = (identity, model_id)
         except BudgetExceededError as exc:
             raise HTTPException(403, "hub_budget_exceeded") from exc
         except PermissionError as exc:
@@ -63,7 +66,13 @@ class GatewayRequest:
     async def dispatch(self, timeout):
         """Persist dispatch before the transport can send upstream bytes."""
         with anyio.CancelScope(shield=True):
-            await run_sync_io(self.budgets.dispatch, self.request_id, timeout)
+            if self._delivery is None:
+                await run_sync_io(self.budgets.dispatch, self.request_id, timeout)
+            else:
+                await run_sync_io(
+                    self.budgets.dispatch, self.request_id, timeout,
+                    delivery=self._delivery,
+                )
         await anyio.lowlevel.checkpoint()
 
     async def close(self, actual=None, error=None):

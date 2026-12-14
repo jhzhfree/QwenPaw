@@ -9,6 +9,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from ..database import utc_now
+from ..delivery_authority import require_subtask_model_access
 
 
 class BudgetExceededError(ValueError):
@@ -131,8 +132,12 @@ class TokenBudgetService:
             # Recheck its authority in the same transaction as admission.
             if admin_test and user["role"] != "admin":
                 raise PermissionError("Administrator access required")
+            delivery = None
+            if not admin_test and "delivery_subtask_id" in identity:
+                delivery = require_subtask_model_access(db, identity, model_id)
             if (
                 not admin_test
+                and delivery is None
                 and not db.execute(
                     "SELECT 1 FROM hub_model_runtime_tokens t JOIN runtimes r "
                     "ON r.runtime_id = t.runtime_id WHERE t.runtime_id = ? "
@@ -189,12 +194,20 @@ class TokenBudgetService:
                     utc_now(),
                 ),
             )
+            if delivery is not None:
+                db.execute(
+                    "UPDATE hub_delivery_subtasks SET model_request_id = ? WHERE subtask_id = ?",
+                    (request_id, delivery["subtask_id"]),
+                )
         return request_id, model, connection, cap
 
-    def dispatch(self, request_id, timeout):
+    def dispatch(self, request_id, timeout, *, delivery=None):
         """Persist dispatch and its recovery deadline before sending bytes."""
         with self.store.connect() as db:
             db.execute(f"BEGIN IMMEDIATE")
+            if delivery is not None:
+                identity, model_id = delivery
+                require_subtask_model_access(db, identity, model_id, request_id)
             db.execute(
                 f"UPDATE hub_model_requests SET status = 'dispatched' "
                 f"WHERE id = ? AND status = 'reserved'",

@@ -15,15 +15,33 @@ from starlette.concurrency import run_in_threadpool
 
 from .auth import HubUser
 from .database import utc_now
-from .delivery_store import DeliveryStore, _stages, _team
+from .delivery_store import DeliveryStore, _mentions, _stages, _team
+from .delivery_subtasks import DeliverySubtasks
 from .delivery_workflow import WorkMessage
 
 MAX_FILE_BYTES = 2 * 1024 * 1024
 _MAX_GROUP_FILE_BYTES = 20 * 1024 * 1024
 _REPLY_KINDS = frozenset(
-    {"discussion", "question", "feedback", "reply", "file", "bot", "bot_reminder"}
+    {
+        "discussion",
+        "question",
+        "feedback",
+        "reply",
+        "file",
+        "bot",
+        "bot_reminder",
+        "subtask",
+    }
 )
 _BOT_PREFIXES = ("@任务机器人", "@task bot", "@taskbot")
+_SPECIALIST_MENTIONS = {
+    "@产品智能体": "product",
+    "@product agent": "product",
+    "@研发智能体": "engineering",
+    "@engineering agent": "engineering",
+    "@测试智能体": "qa",
+    "@qa agent": "qa",
+}
 _BOT_COMMANDS = {
     "进度": "status",
     "status": "status",
@@ -34,15 +52,6 @@ _BOT_COMMANDS = {
     "report": "report",
 }
 _logger = logging.getLogger(__name__)
-
-
-def _mentions(
-    db: sqlite3.Connection, work: str, sequence: int, users: list[dict]
-) -> None:
-    db.executemany(
-        "INSERT INTO hub_delivery_group_mentions(work_id, user_id, revision) VALUES (?, ?, ?)",
-        [(work, user["user_id"], sequence) for user in users],
-    )
 
 
 def _file_fits(db: sqlite3.Connection, work: str, size: int) -> bool:
@@ -99,9 +108,37 @@ def _bot_command(message: WorkMessage) -> str | None:
     return "help"
 
 
+def _addressed_specialists(body: WorkMessage) -> WorkMessage:
+    if body.delegate or body.agents or body.request_id is None:
+        return body
+    remaining = body.text.casefold()
+    roles = []
+    while remaining:
+        match = next(
+            (
+                handle
+                for handle in _SPECIALIST_MENTIONS
+                if remaining.startswith(handle)
+                and remaining[len(handle) : len(handle) + 1]
+                in (" ", "\n", "\t", ":", "：")
+            ),
+            None,
+        )
+        if match is None:
+            break
+        role = _SPECIALIST_MENTIONS[match]
+        if role not in roles:
+            roles.append(role)
+        remaining = remaining[len(match) :].lstrip(" \t\n:：")
+    return body.model_copy(update={"agents": roles}) if roles and remaining else body
+
+
 class DeliveryGroups:
-    def __init__(self, delivery: DeliveryStore):
+    def __init__(
+        self, delivery: DeliveryStore, subtasks: DeliverySubtasks | None = None
+    ):
         self.delivery = delivery
+        self.subtasks = subtasks
 
     def require_access(self, project: str, work: str, actor: HubUser) -> None:
         with self.delivery._connect() as db:
@@ -110,11 +147,21 @@ class DeliveryGroups:
             self.delivery._work(db, project, work)
 
     def post(self, project: str, work: str, body: WorkMessage, actor: HubUser) -> None:
+        # Old chat requests retain their fingerprint even when handling a text mention.
+        payload = body.model_dump_json(
+            exclude=None if body.delegate or body.agents else {"agents", "delegate"}
+        )
+        body = _addressed_specialists(body)
         with self.delivery._connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            self.delivery._require_roles(db, project, actor)
+            roles = self.delivery._require_roles(db, project, actor)
             item = self.delivery._work(db, project, work)
-            fingerprint = hashlib.sha256(body.model_dump_json().encode()).hexdigest()
+            if body.delegate and "leader" not in roles:
+                raise HTTPException(403, "A project leader must delegate subtasks")
+            invoking = body.delegate or bool(body.agents)
+            if invoking and self.subtasks is None:
+                raise HTTPException(503, "Delivery specialists are unavailable")
+            fingerprint = hashlib.sha256(payload.encode()).hexdigest()
             detail = _request_detail(db, work, actor, body.request_id, fingerprint)
             if detail is None:
                 return
@@ -138,11 +185,14 @@ class DeliveryGroups:
                 {"user_id": user_id, "username": members[user_id]}
                 for user_id in targets
             ]
-            command = _bot_command(body)
+            command = _bot_command(body) if not invoking else None
             if mentions:
                 detail["mentions"] = mentions
             if command is not None:
                 detail["mentions_bot"] = True
+            if invoking:
+                detail["agents"] = self.subtasks.selected_roles(body)
+                detail["delegated"] = body.delegate
             sequence = self.delivery._event(
                 db,
                 item,
@@ -160,6 +210,8 @@ class DeliveryGroups:
             )
             if command is not None:
                 self._reply(db, item, command, sequence, members)
+            if invoking:
+                self.subtasks.enqueue(db, item, body, actor, roles, sequence)
 
     def _reply(
         self,
@@ -188,6 +240,14 @@ class DeliveryGroups:
                     stage["stage"] for stage in stages if stage["state"] == "blocked"
                 ],
             )
+            counts = dict(
+                db.execute(
+                    "SELECT state, COUNT(*) FROM hub_delivery_subtasks WHERE work_id = ? GROUP BY state",
+                    (work,),
+                ).fetchall()
+            )
+            if counts:
+                detail["subtask_counts"] = counts
             if command == "report":
                 content = json.dumps(
                     {
@@ -195,6 +255,7 @@ class DeliveryGroups:
                         "title": item["title"],
                         "generated_at": utc_now(),
                         "stages": stages,
+                        "subtask_counts": counts,
                     },
                     ensure_ascii=False,
                     indent=2,

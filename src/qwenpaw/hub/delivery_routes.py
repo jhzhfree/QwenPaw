@@ -100,6 +100,14 @@ def delivery_router(groups: DeliveryGroups, require_user, require_admin) -> APIR
 
     group = work_path + "/{work_id}/group"
 
+    @router.get(group + "/subtasks")
+    def subtasks(
+        project_id: ProjectId, work_id: ProjectId, user: HubUser = Depends(require_user)
+    ):
+        if groups.subtasks is None:
+            raise HTTPException(503, "Delivery specialists are unavailable")
+        return groups.subtasks.list(project_id, work_id, user)
+
     @router.put(group + "/read", status_code=204)
     def mark_read(
         project_id: ProjectId,

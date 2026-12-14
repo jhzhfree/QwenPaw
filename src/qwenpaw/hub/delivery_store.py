@@ -24,6 +24,13 @@ from .enterprise_projects import ProjectStore
 GROUP_BOT_ID = "delivery-task-bot"
 
 
+def _mentions(db: sqlite3.Connection, work: str, sequence: int, users: list[dict]) -> None:
+    db.executemany(
+        "INSERT INTO hub_delivery_group_mentions(work_id, user_id, revision) VALUES (?, ?, ?)",
+        [(work, user["user_id"], sequence) for user in users],
+    )
+
+
 def _roles(db: sqlite3.Connection, project: str, user: str) -> dict[str, str]:
     return dict(
         db.execute(
@@ -241,6 +248,7 @@ class DeliveryStore:
         with self._connect() as db:
             db.execute("BEGIN")
             roles = self._require_roles(db, project, actor)
+            role_filter = json.dumps(list(roles))
             rows = db.execute(
                 "SELECT w.work_id, w.title, w.kind, w.updated_at, "
                 "COUNT(s.stage_key) AS total_steps, SUM(s.state = 'done') AS done_steps, "
@@ -252,14 +260,19 @@ class DeliveryStore:
                 "FROM hub_delivery_work AS w JOIN hub_delivery_stages AS s USING(work_id) "
                 "WHERE w.project_id = ? AND (? = 0 OR EXISTS (SELECT 1 FROM hub_delivery_stages AS m "
                 "WHERE m.work_id = w.work_id AND m.assignee_id = ? AND m.state <> 'done' "
-                "AND m.role IN (SELECT value FROM json_each(?)))) "
+                "AND m.role IN (SELECT value FROM json_each(?))) "
+                "OR EXISTS (SELECT 1 FROM hub_delivery_subtasks AS child "
+                "WHERE child.work_id = w.work_id AND child.assignee_id = ? AND child.state <> 'delivered' "
+                "AND child.role IN (SELECT value FROM json_each(?)))) "
                 "GROUP BY w.work_id ORDER BY unread_mentions DESC, w.updated_at DESC, w.work_id DESC LIMIT 31 OFFSET ?",
                 (
                     actor.user_id,
                     project,
                     int(mine),
                     actor.user_id,
-                    json.dumps(list(roles)),
+                    role_filter,
+                    actor.user_id,
+                    role_filter,
                     (page - 1) * 30,
                 ),
             ).fetchall()

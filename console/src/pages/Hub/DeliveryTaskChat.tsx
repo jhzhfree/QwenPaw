@@ -24,11 +24,23 @@ import {
   type DeliveryEvent,
   type DeliveryMember,
   type DeliveryMessageKind,
+  type DeliverySpecialistRole,
 } from "../../api/modules/hub";
 import { ApiError } from "../../api/request";
 import { formatDate } from "./pageUtils";
+import {
+  DelegationDialog,
+  SubtaskList,
+  SubtaskStatus,
+} from "./DeliverySpecialists";
 
 const BOT = "delivery-task-bot";
+const specialistRoles: DeliverySpecialistRole[] = [
+  "product",
+  "engineering",
+  "qa",
+];
+const specialistTarget = (role: string) => `agent:${role}`;
 const POLL_MS = 4000;
 const CHAT_MESSAGES = [
   "discussion",
@@ -38,6 +50,7 @@ const CHAT_MESSAGES = [
   "file",
   "bot",
   "bot_reminder",
+  "subtask",
 ];
 
 function errorText(error: unknown) {
@@ -77,6 +90,7 @@ function GroupMessage({
   const own = event.actor_id === user;
   const activity = !CHAT_MESSAGES.includes(event.kind);
   const mentions = event.detail.mentions ?? [];
+  const subtask = event.detail.subtask;
   const stages = event.detail.blocked?.map((stage) =>
     t(`hub.delivery.stages.${stage}`),
   );
@@ -150,7 +164,11 @@ function GroupMessage({
       <div style={{ maxWidth: "min(100%, 620px)", minWidth: 0 }}>
         <Space size={[6, 4]} wrap style={{ marginBottom: 4 }}>
           <Typography.Text strong>
-            {actorIsBot ? t("hub.deliveryChat.botName") : event.actor_name}
+            {subtask
+              ? t(`hub.deliveryAgents.roles.${subtask.role}`)
+              : actorIsBot
+              ? t("hub.deliveryChat.botName")
+              : event.actor_name}
           </Typography.Text>
           {actorIsBot && (
             <Tag color="geekblue">{t("hub.deliveryChat.botBadge")}</Tag>
@@ -181,6 +199,14 @@ function GroupMessage({
             {event.detail.mentions_bot && (
               <Tag color="geekblue">@{t("hub.deliveryChat.botName")}</Tag>
             )}
+            {event.detail.delegated && (
+              <Tag color="purple">{t("hub.deliveryAgents.delegated")}</Tag>
+            )}
+            {event.detail.agents?.map((role) => (
+              <Tag key={role} color="geekblue">
+                @{t(`hub.deliveryAgents.roles.${role}`)}
+              </Tag>
+            ))}
             {mentions.map((person) => (
               <Tag
                 key={person.user_id}
@@ -190,7 +216,34 @@ function GroupMessage({
               </Tag>
             ))}
           </Space>
+          {subtask && (
+            <div>
+              <SubtaskStatus task={subtask} members={members} />
+            </div>
+          )}
           {text && <div style={{ whiteSpace: "pre-wrap" }}>{text}</div>}
+          {event.detail.subtask_counts && (
+            <Space wrap size={[5, 2]}>
+              <Typography.Text type="secondary">
+                {t("hub.deliveryAgents.tasks")}
+              </Typography.Text>
+              {Object.entries(event.detail.subtask_counts).map(
+                ([state, count]) => (
+                  <Tag key={state}>
+                    {t(`hub.deliveryAgents.states.${state}`)} {count}
+                  </Tag>
+                ),
+              )}
+            </Space>
+          )}
+          {event.detail.deliverable && (
+            <details>
+              <summary>{t("hub.deliveryAgents.result")}</summary>
+              <div style={{ whiteSpace: "pre-wrap" }}>
+                {event.detail.deliverable}
+              </div>
+            </details>
+          )}
           {event.attachment && (
             <Button type="link" size="small" onClick={download}>
               {t("hub.deliveryChat.download", { name: event.attachment.name })}
@@ -210,6 +263,7 @@ export default function DeliveryTaskChat({
   work,
   user,
   members,
+  canDelegate,
   active,
   refresh,
   onMentionsRead,
@@ -218,6 +272,7 @@ export default function DeliveryTaskChat({
   work: string;
   user: string;
   members: DeliveryMember[];
+  canDelegate: boolean;
   active: boolean;
   refresh: number;
   onMentionsRead: () => void;
@@ -234,6 +289,8 @@ export default function DeliveryTaskChat({
   const [kind, setKind] = useState<DeliveryMessageKind>("discussion");
   const [targets, setTargets] = useState<string[]>([]);
   const [showMentions, setShowMentions] = useState(false);
+  const [delegating, setDelegating] = useState(false);
+  const [viewSubtasks, setViewSubtasks] = useState(false);
   const [reply, setReply] = useState<DeliveryEvent>();
   const newest = useRef<number>();
   const read = useRef(0);
@@ -346,10 +403,13 @@ export default function DeliveryTaskChat({
     }
   }
 
-  function send(text: string, to: string[], clear: boolean) {
+  function send(text: string, to: string[], clear: boolean, delegate = false) {
     const trimmed = text.trim();
     if (!trimmed) return;
     void perform(async () => {
+      const agents = specialistRoles.filter((role) =>
+        to.includes(specialistTarget(role)),
+      );
       const message = {
         kind:
           clear && reply
@@ -359,8 +419,12 @@ export default function DeliveryTaskChat({
             : ("discussion" as const),
         text: trimmed,
         reply_to: clear ? reply?.revision : undefined,
-        mentions: to.filter((person) => person !== BOT),
+        mentions: to.filter(
+          (person) => person !== BOT && !person.startsWith("agent:"),
+        ),
         notify_bot: to.includes(BOT),
+        ...(agents.length ? { agents } : {}),
+        ...(delegate ? { delegate: true } : {}),
       };
       const body = JSON.stringify(message);
       if (sendAttempt.current?.body !== body)
@@ -370,6 +434,7 @@ export default function DeliveryTaskChat({
         request_id: sendAttempt.current.id,
       });
       sendAttempt.current = undefined;
+      if (delegate) setDelegating(false);
       if (clear) {
         setDraft("");
         setTargets([]);
@@ -509,6 +574,22 @@ export default function DeliveryTaskChat({
             ))}
           </div>
           <Space wrap>
+            {canDelegate && (
+              <Button
+                size="small"
+                type="primary"
+                disabled={busy}
+                onClick={() => {
+                  setActionError("");
+                  setDelegating(true);
+                }}
+              >
+                {t("hub.deliveryAgents.delegate")}
+              </Button>
+            )}
+            <Button size="small" onClick={() => setViewSubtasks(true)}>
+              {t("hub.deliveryAgents.tasks")}
+            </Button>
             <Button
               size="small"
               aria-label={t("hub.deliveryChat.mention")}
@@ -571,6 +652,10 @@ export default function DeliveryTaskChat({
               onChange={setTargets}
               options={[
                 { value: BOT, label: `@${t("hub.deliveryChat.botName")}` },
+                ...specialistRoles.map((role) => ({
+                  value: specialistTarget(role),
+                  label: `@${t(`hub.deliveryAgents.roles.${role}`)}`,
+                })),
                 ...members
                   .filter(
                     (person) =>
@@ -581,6 +666,26 @@ export default function DeliveryTaskChat({
                     label: `@${person.username}`,
                   })),
               ]}
+            />
+          )}
+          {delegating && canDelegate && (
+            <DelegationDialog
+              busy={busy}
+              error={actionError}
+              specialists={specialistRoles}
+              onClose={() => setDelegating(false)}
+              onSubmit={(text, roles) =>
+                send(text, roles.map(specialistTarget), false, true)
+              }
+            />
+          )}
+          {viewSubtasks && (
+            <SubtaskList
+              project={project}
+              work={work}
+              members={members}
+              refresh={history.items.length}
+              onClose={() => setViewSubtasks(false)}
             />
           )}
           {reply && (

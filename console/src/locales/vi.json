@@ -748,6 +748,38 @@
         "lead_review": "Trưởng dự án rà soát"
       }
     },
+    "deliveryAgents": {
+      "delegate": "Giao công việc con",
+      "dispatch": "Giao cho chuyên gia",
+      "brief": "Yêu cầu và kết quả mong đợi",
+      "specialists": "Chuyên gia",
+      "order": "Các vai trò lần lượt làm việc theo thứ tự sản phẩm, kỹ thuật rồi QA. Mỗi vai trò nhận bản nháp trước đó.",
+      "tasks": "Công việc con",
+      "empty": "Chưa có công việc con",
+      "delegated": "Phân công",
+      "result": "Xem kết quả",
+      "assignee": "Người phụ trách {{name}}",
+      "roles": {
+        "product": "Tác nhân sản phẩm",
+        "engineering": "Tác nhân kỹ thuật",
+        "qa": "Tác nhân QA"
+      },
+      "states": {
+        "queued": "Đang chờ",
+        "running": "Đang xử lý",
+        "blocked": "Đang vướng",
+        "delivered": "Đã bàn giao"
+      },
+      "reasons": {
+        "access_changed": "Quyền dự án, tài khoản hoặc vai trò đã thay đổi.",
+        "dependency": "Công việc đứng trước đang bị chặn.",
+        "interrupted": "Quá trình xử lý bị gián đoạn.",
+        "model_unavailable": "Mô hình quản lý hoặc hạn mức token không khả dụng.",
+        "model_error": "Mô hình không thể hoàn thành yêu cầu.",
+        "invalid_result": "Không thể đọc kết quả của tác nhân.",
+        "timeout": "Hết thời gian xử lý."
+      }
+    },
     "deliveryChat": {
       "title": "Nhóm công việc",
       "stages": "Giai đoạn bàn giao",

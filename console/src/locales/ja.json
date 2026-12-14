@@ -3971,6 +3971,38 @@
         "lead_review": "責任者のレビュー"
       }
     },
+    "deliveryAgents": {
+      "delegate": "サブタスクを指示",
+      "dispatch": "担当に割り当てる",
+      "brief": "作業内容と期待する成果",
+      "specialists": "担当",
+      "order": "選んだ担当が製品、開発、QA の順に進めます。後続には前の担当の案を渡します。",
+      "tasks": "サブタスク",
+      "empty": "サブタスクはまだありません",
+      "delegated": "作業指示",
+      "result": "成果物を表示",
+      "assignee": "担当者 {{name}}",
+      "roles": {
+        "product": "製品エージェント",
+        "engineering": "開発エージェント",
+        "qa": "QA エージェント"
+      },
+      "states": {
+        "queued": "待機中",
+        "running": "実行中",
+        "blocked": "ブロック中",
+        "delivered": "成果提出済み"
+      },
+      "reasons": {
+        "access_changed": "プロジェクト、アカウント、または役割の権限が変わりました。",
+        "dependency": "先行するサブタスクがブロックされています。",
+        "interrupted": "実行が中断されました。",
+        "model_unavailable": "管理モデルまたはトークン予算を利用できません。",
+        "model_error": "モデルがリクエストを完了できませんでした。",
+        "invalid_result": "エージェントの応答を読み取れませんでした。",
+        "timeout": "エージェントがタイムアウトしました。"
+      }
+    },
     "deliveryChat": {
       "title": "タスクグループ",
       "stages": "作業工程",

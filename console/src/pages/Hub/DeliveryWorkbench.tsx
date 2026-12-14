@@ -714,6 +714,7 @@ function WorkDetail({
                   work={work.work_id}
                   user={access.user_id}
                   members={work.team}
+                  canDelegate={access.roles.includes("leader")}
                   active={tab === "group"}
                   refresh={reload + version}
                   onMentionsRead={updated}

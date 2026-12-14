@@ -608,6 +608,38 @@ CREATE TABLE IF NOT EXISTS hub_delivery_group_reads (
     PRIMARY KEY(work_id, user_id)
 );
 
+CREATE TABLE IF NOT EXISTS hub_delivery_subtasks (
+    subtask_id TEXT PRIMARY KEY,
+    work_id TEXT NOT NULL,
+    source_revision INTEGER NOT NULL,
+    depends_on TEXT REFERENCES hub_delivery_subtasks(subtask_id),
+    role TEXT NOT NULL CHECK(role IN ('product','engineering','qa')),
+    instruction TEXT NOT NULL,
+    assignee_id TEXT REFERENCES hub_users(user_id) ON DELETE SET NULL,
+    requested_by TEXT NOT NULL,
+    membership_epoch TEXT NOT NULL,
+    policy_epoch TEXT NOT NULL,
+    token_version INTEGER NOT NULL,
+    grants_json TEXT NOT NULL CHECK(json_valid(grants_json)),
+    model_id TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('queued','running','blocked','delivered')),
+    claim_id TEXT,
+    lease_until TEXT,
+    model_request_id TEXT,
+    result_json TEXT CHECK(result_json IS NULL OR json_valid(result_json)),
+    reason TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(work_id, source_revision) REFERENCES hub_delivery_events(work_id, revision) ON DELETE CASCADE,
+    UNIQUE(work_id, source_revision, role)
+);
+CREATE INDEX IF NOT EXISTS idx_delivery_subtasks_state
+    ON hub_delivery_subtasks(state, created_at, subtask_id);
+CREATE INDEX IF NOT EXISTS idx_delivery_subtasks_work
+    ON hub_delivery_subtasks(work_id, created_at DESC, subtask_id);
+CREATE INDEX IF NOT EXISTS idx_delivery_subtasks_pending_assignee
+    ON hub_delivery_subtasks(assignee_id, work_id) WHERE state <> 'delivered';
+
 CREATE TABLE IF NOT EXISTS hub_enterprise_project_sessions (
     session_id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES hub_enterprise_projects(project_id),
@@ -961,6 +993,12 @@ _REQUIRED_COLUMNS = {
     "hub_delivery_group_files": {"work_id", "revision", "filename", "content"},
     "hub_delivery_group_mentions": {"work_id", "user_id", "revision"},
     "hub_delivery_group_reads": {"work_id", "user_id", "revision"},
+    "hub_delivery_subtasks": {
+        "subtask_id", "work_id", "source_revision", "depends_on", "role", "instruction",
+        "assignee_id", "requested_by", "membership_epoch", "policy_epoch", "token_version",
+        "grants_json", "model_id", "state", "claim_id", "lease_until", "model_request_id",
+        "result_json", "reason", "created_at", "updated_at",
+    },
     "hub_enterprise_project_sessions": {
         "session_id", "project_id", "owner_user_id", "membership_epoch",
         "policy_epoch", "agent_id", "title", "created_at",
