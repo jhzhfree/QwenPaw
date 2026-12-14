@@ -139,6 +139,115 @@ export interface HubProjectBinding {
   sessionId: string;
 }
 
+export type DeliveryRole = "leader" | "product" | "engineering" | "qa";
+export type DeliveryKind = "delivery" | "quality" | "product" | "coordination";
+export type DeliveryAction = "assign" | "start" | "block" | "complete" | "rework" | "reopen_approval";
+export type DeliveryMessageKind = "discussion" | "question" | "feedback" | "reply";
+export type DeliveryEvidenceField = "reference" | "commit" | "sha256" | "target";
+
+export interface DeliveryMember {
+  user_id: string;
+  username: string;
+  roles: DeliveryRole[];
+}
+
+export interface DeliveryTeam {
+  revision: number;
+  members: DeliveryMember[];
+}
+
+export interface DeliveryBoardPage {
+  items: DeliveryWorkItem[];
+  more: boolean;
+  user_id: string;
+  roles: DeliveryRole[];
+  allowed_kinds: DeliveryKind[];
+}
+
+export interface DeliveryWorkItem {
+  work_id: string;
+  kind: DeliveryKind;
+  title: string;
+  updated_at: string;
+  total_steps: number;
+  done_steps: number;
+  blocked_steps: number;
+}
+
+export interface DeliveryInput {
+  kind: DeliveryKind;
+  title: string;
+  brief: string;
+  repository?: string;
+  target?: string;
+  request_id: string;
+}
+
+export interface DeliveryEvidence {
+  summary: string;
+  reference?: string;
+  commit?: string;
+  sha256?: string;
+  target?: string;
+  release?: DeliveryRelease;
+}
+
+export interface DeliveryRelease {
+  repository: string;
+  target: string;
+  commit: string | null;
+  sha256: string | null;
+  package_reference: string | null;
+  backup_reference: string | null;
+  test_report: string | null;
+  test_environment: string | null;
+  executor_id: string | null;
+}
+
+export interface DeliveryStage {
+  key: string;
+  role: DeliveryRole;
+  state: "waiting" | "active" | "blocked" | "done";
+  requires: string[];
+  assignee_id: string | null;
+  completed_by: string | null;
+  result: DeliveryEvidence | null;
+  ready: boolean;
+  actions: DeliveryAction[];
+  evidence_fields: DeliveryEvidenceField[];
+}
+
+export interface DeliveryEvent {
+  revision: number;
+  kind: "created" | DeliveryMessageKind | DeliveryAction;
+  actor_id: string;
+  actor_name: string;
+  stage_key: string | null;
+  reply_to: number | null;
+  text: string | null;
+  detail: { assignee_id?: string | null; reset?: string[] };
+  created_at: string;
+}
+
+export interface DeliveryEvents {
+  items: DeliveryEvent[];
+  next_before: number | null;
+}
+
+export interface DeliveryDetail {
+  work_id: string;
+  kind: DeliveryKind;
+  title: string;
+  brief: string;
+  repository: string | null;
+  target: string | null;
+  revision: number;
+  stages: DeliveryStage[];
+  team: DeliveryMember[];
+  release: DeliveryRelease | null;
+  approval_needs_review: boolean;
+}
+
 export interface HubKnowledgePreset {
   preset_id: string;
   name: string;
@@ -451,6 +560,15 @@ export interface HubGitLabPipelinePage {
     updated_at: string;
   }[];
 }
+
+export type DeliveryGitLabView = "merge_requests" | "pipelines";
+export type DeliveryGitLabActivity = {
+  repository: string;
+  observed_at: string;
+} & (
+  | { view: "merge_requests"; activity: HubGitLabPage }
+  | { view: "pipelines"; activity: HubGitLabPipelinePage }
+);
 
 export interface HubEnterpriseQuerySummary {
   query_id: string;
@@ -914,6 +1032,14 @@ function projectHistoryPath(binding: HubProjectBinding, id?: string) {
   return id ? `${base}/${encodeURIComponent(id)}` : base;
 }
 
+function projectDeliveryPath(project: string) {
+  return `${projectPath}/${encodeURIComponent(project)}/delivery`;
+}
+
+function deliveryWorkPath(project: string, work: string) {
+  return `${projectDeliveryPath(project)}/work/${encodeURIComponent(work)}`;
+}
+
 export const hubApi = {
   getHealth: () => request<HubHealth>("/hub/healthz"),
   enterpriseSettings: () =>
@@ -934,11 +1060,46 @@ export const hubApi = {
       project_history_enabled?: boolean;
       project_history_retention_days?: number;
       project_skills_enabled?: boolean;
+      project_delivery_enabled?: boolean;
       client_id: string;
       issuer: string;
     }>("/hub/enterprise"),
   enterpriseProjects: () =>
     request<{ items: HubEnterpriseProject[] }>(projectPath),
+  deliveryTeam: (project: string) =>
+    request<DeliveryTeam>(
+      `${adminProjectPath}/${encodeURIComponent(project)}/delivery/team`,
+    ),
+  saveDeliveryTeam: (project: string, revision: number, members: Pick<DeliveryMember, "user_id" | "roles">[]) =>
+    request<DeliveryTeam>(
+      `${adminProjectPath}/${encodeURIComponent(project)}/delivery/team`,
+      { method: "PUT", body: JSON.stringify({ revision, members }) },
+    ),
+  deliveryWork: (project: string, page: number, mine: boolean) =>
+    request<DeliveryBoardPage>(`${projectDeliveryPath(project)}/work?page=${page}&mine=${mine}`),
+  deliveryDetail: (project: string, work: string) => request<DeliveryDetail>(deliveryWorkPath(project, work)),
+  deliveryGitLabActivity: (
+    project: string, work: string, asset: string, view: DeliveryGitLabView,
+    onQueryId?: (id: string) => void,
+  ) => request<DeliveryGitLabActivity>(
+    `${deliveryWorkPath(project, work)}/gitlab/${encodeURIComponent(asset)}?view=${view}`,
+    undefined, queryIdHeader(onQueryId),
+  ),
+  createDeliveryWork: (project: string, input: DeliveryInput) =>
+    request<DeliveryDetail>(`${projectDeliveryPath(project)}/work`, { method: "POST", body: JSON.stringify(input) }),
+  advanceDeliveryStage: (
+    project: string, work: string, stage: string,
+    input: { revision: number; action: DeliveryAction; assignee_id?: string | null; result?: Omit<DeliveryEvidence, "release"> },
+  ) => request<DeliveryDetail>(`${deliveryWorkPath(project, work)}/stages/${encodeURIComponent(stage)}`, {
+    method: "POST", body: JSON.stringify(input),
+  }),
+  deliveryEvents: (project: string, work: string, before?: number) =>
+    request<DeliveryEvents>(`${deliveryWorkPath(project, work)}/events${before === undefined ? "" : `?before=${before}`}`),
+  sendDeliveryMessage: (
+    project: string, work: string, input: { kind: DeliveryMessageKind; text: string; reply_to?: number },
+  ) => request<void>(`${deliveryWorkPath(project, work)}/messages`, {
+    method: "POST", body: JSON.stringify(input),
+  }),
   adminEnterpriseProjects: () =>
     request<{ items: HubAdminProject[] }>(adminProjectPath),
   saveEnterpriseProject: (projectId: string | undefined, input: HubProjectUpdate) =>

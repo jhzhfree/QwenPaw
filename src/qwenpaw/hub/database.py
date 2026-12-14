@@ -499,6 +499,83 @@ CREATE TABLE IF NOT EXISTS hub_enterprise_project_members (
 CREATE INDEX IF NOT EXISTS idx_enterprise_project_members_owner
     ON hub_enterprise_project_members(owner_user_id, project_id);
 
+CREATE TABLE IF NOT EXISTS hub_delivery_role_config (
+    project_id TEXT PRIMARY KEY REFERENCES hub_enterprise_projects(project_id),
+    revision INTEGER NOT NULL CHECK(revision > 0)
+);
+
+CREATE TABLE IF NOT EXISTS hub_delivery_roles (
+    project_id TEXT NOT NULL,
+    owner_user_id TEXT NOT NULL,
+    role TEXT NOT NULL CHECK(role IN ('leader','product','engineering','qa')),
+    grant_id TEXT NOT NULL,
+    PRIMARY KEY(project_id, owner_user_id, role),
+    FOREIGN KEY(project_id, owner_user_id)
+        REFERENCES hub_enterprise_project_members(project_id, owner_user_id) ON DELETE CASCADE
+);
+
+CREATE TRIGGER IF NOT EXISTS revise_delivery_team_after_join
+AFTER INSERT ON hub_enterprise_project_members
+BEGIN
+    INSERT INTO hub_delivery_role_config(project_id, revision) VALUES (NEW.project_id, 1)
+    ON CONFLICT(project_id) DO UPDATE SET revision = revision + 1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS revise_delivery_team_after_leave
+AFTER DELETE ON hub_enterprise_project_members
+BEGIN
+    INSERT INTO hub_delivery_role_config(project_id, revision) VALUES (OLD.project_id, 1)
+    ON CONFLICT(project_id) DO UPDATE SET revision = revision + 1;
+END;
+
+CREATE TABLE IF NOT EXISTS hub_delivery_work (
+    work_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES hub_enterprise_projects(project_id),
+    kind TEXT NOT NULL CHECK(kind IN ('delivery','quality','product','coordination')),
+    title TEXT NOT NULL,
+    brief TEXT NOT NULL,
+    repository TEXT,
+    target TEXT,
+    created_by TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK(revision > 0),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_delivery_work_project
+    ON hub_delivery_work(project_id, updated_at DESC, work_id DESC);
+
+CREATE TABLE IF NOT EXISTS hub_delivery_stages (
+    work_id TEXT NOT NULL REFERENCES hub_delivery_work(work_id) ON DELETE CASCADE,
+    stage_key TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    role TEXT NOT NULL CHECK(role IN ('leader','product','engineering','qa')),
+    requires_json TEXT NOT NULL CHECK(json_valid(requires_json)),
+    assignee_id TEXT REFERENCES hub_users(user_id) ON DELETE SET NULL,
+    state TEXT NOT NULL CHECK(state IN ('waiting','active','blocked','done')),
+    completed_by TEXT,
+    completed_grant TEXT,
+    result_json TEXT CHECK(result_json IS NULL OR json_valid(result_json)),
+    PRIMARY KEY(work_id, stage_key),
+    UNIQUE(work_id, position)
+);
+CREATE INDEX IF NOT EXISTS idx_delivery_stage_assignee
+    ON hub_delivery_stages(assignee_id, work_id);
+
+CREATE TABLE IF NOT EXISTS hub_delivery_events (
+    work_id TEXT NOT NULL REFERENCES hub_delivery_work(work_id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL CHECK(revision > 0),
+    kind TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    actor_name TEXT NOT NULL,
+    stage_key TEXT,
+    reply_to INTEGER,
+    text TEXT,
+    detail_json TEXT NOT NULL CHECK(json_valid(detail_json)),
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(work_id, revision),
+    FOREIGN KEY(work_id, reply_to) REFERENCES hub_delivery_events(work_id, revision)
+);
+
 CREATE TABLE IF NOT EXISTS hub_enterprise_project_sessions (
     session_id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES hub_enterprise_projects(project_id),
@@ -834,6 +911,20 @@ _REQUIRED_COLUMNS = {
     },
     "hub_enterprise_project_members": {
         "project_id", "owner_user_id", "membership_epoch",
+    },
+    "hub_delivery_role_config": {"project_id", "revision"},
+    "hub_delivery_roles": {"project_id", "owner_user_id", "role", "grant_id"},
+    "hub_delivery_work": {
+        "work_id", "project_id", "kind", "title", "brief", "repository",
+        "target", "created_by", "revision", "created_at", "updated_at",
+    },
+    "hub_delivery_stages": {
+        "work_id", "stage_key", "position", "role", "requires_json", "assignee_id",
+        "state", "completed_by", "completed_grant", "result_json",
+    },
+    "hub_delivery_events": {
+        "work_id", "revision", "kind", "actor_id", "actor_name", "stage_key",
+        "reply_to", "text", "detail_json", "created_at",
     },
     "hub_enterprise_project_sessions": {
         "session_id", "project_id", "owner_user_id", "membership_epoch",

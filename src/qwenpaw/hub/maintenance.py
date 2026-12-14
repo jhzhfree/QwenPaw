@@ -428,6 +428,9 @@ def _reset_control(database: Path, old_root: Path, new_root: Path) -> None:
             db.execute(
                 "UPDATE hub_enterprise_skills SET revision = revision + 1, updated_at = ?", (now,),
             )
+        if _has_table(db, "hub_delivery_roles"):
+            db.execute("DELETE FROM hub_delivery_roles")
+            db.execute("UPDATE hub_delivery_role_config SET revision = revision + 1")
         if _has_table(db, "hub_enterprise_projects"):
             # A snapshot may predate a policy change or employee revocation.
             db.execute(

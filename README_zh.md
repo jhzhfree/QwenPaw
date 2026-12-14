@@ -353,6 +353,8 @@ QwenPaw Hub 支持以 Active Directory 作为账号和管理员权限来源。�
 
 员工可在 Hub 检索 AKB、查询获准的 Jira 和 GitLab 项目，并提交由 enterprise-mcp 独立审批的 OA 工单处理。项目工作区支持发布共享技能版本、按项目收窄查询范围、保存私有笔记和按当前权限回看已保存问答。[企业产品发布基线](HUB_ENTERPRISE_RELEASE_zh.md) · [项目工作区](HUB_PROJECT_WORKSPACES_zh.md) · [项目共享技能](HUB_PROJECT_SKILLS_zh.md)
 
+研发交付工作台提供按项目岗位下达任务、研发和测试交接、GitLab 进度、产品讨论、独立审批及上线回执。[研发交付工作台](HUB_DELIVERY_WORKBENCH_zh.md)
+
 ## API Key
 
 若使用**云端大模型 API**（如 DashScope / 通义千问、OpenAI、Anthropic、Google Gemini、DeepSeek、Kimi、OpenRouter 等），在开始对话前必须配置 API Key。未配置有效 Key 前，QwenPaw 无法正常工作。详情请参考 [官方文档](https://qwenpaw.agentscope.io/docs/models)。

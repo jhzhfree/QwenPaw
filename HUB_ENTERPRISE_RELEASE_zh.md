@@ -86,6 +86,7 @@ sequenceDiagram
 5. 启用项目工作区时，在同一个 JSON 中设置 `"project_workspaces_enabled": true`。重启 Hub，更新个人运行时及控制台，再从 **企业应用 → 项目工作区** 发布成员和允许的资源编号。[项目工作区部署](HUB_PROJECT_WORKSPACES_zh.md)
 6. 启用项目问答历史时，在同一 JSON 中设置 `"project_history_enabled": true` 并确认 `project_history_retention_days`。员工在项目会话中选择保存本轮问答。[留存与撤权](HUB_PROJECT_HISTORY_zh.md)
 7. 启用项目共享技能时，在同一 JSON 中设置 `"project_skills_enabled": true` 并更新个人运行时。管理员从 **企业应用 → 项目工作区 → 管理项目共享技能** 发布和授权。[项目共享技能使用指南](HUB_PROJECT_SKILLS_zh.md)
+8. 启用研发交付时，在同一 JSON 中设置 `"project_delivery_enabled": true` 并更新 Hub 及控制台。管理员从 **企业应用 → 研发交付 → 配置项目岗位** 分配项目角色，组织定制研发、质量验证、产品规划和跨岗任务。[研发交付工作台指南](HUB_DELIVERY_WORKBENCH_zh.md)
 8. 在与 Hub 相同的部署环境运行检查。命令给出稳定错误代码，退出码非零表示有待处理项。`--probe-directory` 会实际绑定 LDAPS 并读取配置的搜索根。AKB、MCP、模型及业务回执通过下方场景验收。
 
 ```bash

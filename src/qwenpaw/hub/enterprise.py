@@ -128,6 +128,7 @@ class EnterpriseSettings(BaseModel):
     project_workspaces_enabled: bool = Field(default=False, strict=True)
     project_history_enabled: bool = Field(default=False, strict=True)
     project_skills_enabled: bool = Field(default=False, strict=True)
+    project_delivery_enabled: bool = Field(default=False, strict=True)
     project_history_retention_days: int = Field(default=30, ge=1, le=90, strict=True)
 
     @model_validator(mode="after")
@@ -140,6 +141,8 @@ class EnterpriseSettings(BaseModel):
             raise ValueError("Project history requires project workspaces")
         if self.project_skills_enabled and not self.project_workspaces_enabled:
             raise ValueError("Project skills require project workspaces")
+        if self.project_delivery_enabled and not self.project_workspaces_enabled:
+            raise ValueError("Project delivery requires project workspaces")
         return self
 
 
@@ -1177,6 +1180,7 @@ def enterprise_router(
             "project_workspaces_enabled": access.settings.project_workspaces_enabled,
             "project_history_enabled": access.settings.project_history_enabled,
             "project_skills_enabled": access.settings.project_skills_enabled,
+            "project_delivery_enabled": access.settings.project_delivery_enabled,
             "project_history_retention_days": access.settings.project_history_retention_days,
             "client_id": _client_id(session.user),
             "issuer": access.issuer,

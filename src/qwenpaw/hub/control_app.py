@@ -99,6 +99,9 @@ from .platform_access import HubPlatformConnections, mount_platform_routes
 from .bootstrap import get_hub_root
 from .config import HubConfig, HubConfigStore
 from .credentials import TenantCredentialVault
+from .delivery_gitlab import delivery_gitlab_router
+from .delivery_routes import delivery_router
+from .delivery_store import DeliveryStore
 from .enterprise import EnterpriseAccess, enterprise_router
 from .enterprise_chat import (
     enterprise_chat_router,
@@ -1951,6 +1954,15 @@ def create_hub_app(  # pylint: disable=too-many-statements
     )
     if projects is not None:
         app.include_router(project_router(projects, require_user, require_admin))
+        if enterprise is not None and enterprise.settings.project_delivery_enabled:
+            delivery = DeliveryStore(projects, hub_auth)
+            app.include_router(
+                delivery_router(delivery, require_user, require_admin),
+            )
+            if "gitlab" in enterprise.endpoints:
+                app.include_router(
+                    delivery_gitlab_router(delivery, enterprise, require_session),
+                )
     if skills is not None:
         app.include_router(project_skill_router(skills, require_admin))
     if history is not None and enterprise is not None:

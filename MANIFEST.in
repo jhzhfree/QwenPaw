@@ -4,6 +4,7 @@ include scripts/pack/channel-contract-requirements.txt
 include HUB_AD_zh.md
 include HUB_ENTERPRISE_zh.md
 include HUB_ENTERPRISE_RELEASE_zh.md
+include HUB_DELIVERY_WORKBENCH_zh.md
 include HUB_PROJECT_WORKSPACES_zh.md
 include HUB_PROJECT_HISTORY_zh.md
 include HUB_PROJECT_SKILLS_zh.md

@@ -53,6 +53,7 @@ import {
 import { downloadReceipt } from "./pageUtils";
 import EnterpriseGitLab from "./EnterpriseGitLab";
 import EnterpriseProjects from "./EnterpriseProjects";
+import DeliveryWorkbench from "./DeliveryWorkbench";
 import EnterpriseSupportCases, {
   EnterpriseAccessSnapshots,
 } from "./EnterpriseSupportCases";
@@ -3142,6 +3143,14 @@ export default function EnterprisePanel({
                     )}
                   />
                 ),
+              }]
+            : []),
+          ...(settings.project_delivery_enabled
+            ? [{
+                key: "delivery",
+                label: t("hub.delivery.title"),
+                destroyOnHidden: true,
+                children: <DeliveryWorkbench admin={admin} gitlabEnabled={settings.gitlab} />,
               }]
             : []),
           {
