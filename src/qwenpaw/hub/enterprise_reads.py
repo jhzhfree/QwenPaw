@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict
 
-from ..enterprise_chat import MAX_TOOL_RESULT_BYTES
+from ..enterprise_chat import MAX_TOOL_RESULT_BYTES, ReadOperation
 from .auth import HubSession
 from .enterprise import EnterpriseAccess, JiraQuery, KnowledgeQuery, OrderId
 from .enterprise_projects import ProjectTurn
@@ -19,16 +18,6 @@ from .gitlab import (
     GitLabPipelineQuery,
     GitLabProjectQuery,
 )
-
-ReadOperation = Literal[
-    "knowledge",
-    "jira",
-    "oa",
-    "gitlab/project",
-    "gitlab/merge-requests",
-    "gitlab/merge-request",
-    "gitlab/pipelines",
-]
 
 
 class WorkOrderQuery(BaseModel):
@@ -126,6 +115,12 @@ async def read_enterprise_data(
     arguments: dict,
     project: ProjectTurn | None,
 ) -> dict:
+    if (
+        project is not None
+        and project.skill is not None
+        and operation not in project.skill.operations
+    ):
+        raise HTTPException(403, "Tool unavailable for this project skill")
     result = await _read(access, session, operation, arguments, project)
     if len(_canonical(result)) > MAX_TOOL_RESULT_BYTES:
         return {

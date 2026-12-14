@@ -26,6 +26,7 @@ from .database import connect_hub_database, utc_now
 from .enterprise import EnterpriseAccess, KnowledgeBaseId, OrderId, Project
 from .gitlab import GitLabProjectId
 from .operations import HubOperationsStore
+from .project_skills import ActiveSkill, ProjectSkillStore, SkillChoice
 
 PROJECT_NOTE_CIPHER = "ENTERPRISE_PROJECT_NOTE_CIPHER"
 ProjectId = Annotated[str, StringConstraints(pattern=QUERY_ID_PATTERN)]
@@ -83,6 +84,7 @@ class ProjectSessionCreate(BaseModel):
 
     title: Title
     agent_id: AgentId
+    skill: SkillChoice | None = None
 
 
 class ProjectNoteUpdate(BaseModel):
@@ -115,14 +117,18 @@ class ProjectTurn:
     grant: ProjectGrant
     session_id: str
     agent_id: str
+    skill: ActiveSkill | None = None
 
-    def claim(self) -> dict[str, str]:
+    def claim(self) -> dict:
         return {
             "id": self.grant.project_id,
             "membership": self.grant.membership_epoch,
             "policy": self.grant.policy_epoch,
             "session": self.session_id,
             "agent": self.agent_id,
+            **(
+                {"skill": self.skill.claim()} if self.skill is not None else {}
+            ),
         }
 
 
@@ -159,12 +165,17 @@ class ProjectStore:
     """Authoritative project state. Each operation verifies membership or uses an admin route."""
 
     def __init__(
-        self, operations: HubOperationsStore, scope: str, cipher: Fernet
+        self,
+        operations: HubOperationsStore,
+        scope: str,
+        cipher: Fernet,
+        skills: ProjectSkillStore | None = None,
     ):
         self.database: Path = operations.database_path
         self.operations = operations
         self.scope = scope
         self.cipher = cipher
+        self.skills = skills
 
     def _visible(
         self, db: sqlite3.Connection, user: str, project: str
@@ -339,7 +350,60 @@ class ProjectStore:
     ) -> ProjectTurn:
         grant = self._grant(self._visible(db, owner, project))
         row = self._session(db, grant, session)
-        return ProjectTurn(grant, session, row["agent_id"])
+        selected = db.execute(
+            "SELECT skill_id, version, grant_epoch FROM hub_enterprise_session_skills WHERE session_id = ?",
+            (session,),
+        ).fetchone()
+        skill = None
+        if selected is not None:
+            skill = self._select_skill(
+                db,
+                grant,
+                SkillChoice(
+                    id=selected["skill_id"], version=selected["version"]
+                ),
+                selected["grant_epoch"],
+            )
+        return ProjectTurn(grant, session, row["agent_id"], skill)
+
+    @staticmethod
+    def _skill_services(grant: ProjectGrant) -> set[str]:
+        return {service for service, keys in grant.resources if keys}
+
+    def _select_skill(
+        self,
+        db: sqlite3.Connection,
+        grant: ProjectGrant,
+        choice: SkillChoice,
+        epoch: str | None = None,
+    ) -> ActiveSkill:
+        if self.skills is None:
+            raise HTTPException(404, "Project skills are unavailable")
+        allowed = self.skills.available(
+            db,
+            grant.project_id,
+            self._skill_services(grant),
+            choice,
+            epoch,
+        )
+        if not allowed:
+            raise HTTPException(403, "Project skill version is unavailable")
+        return allowed[0]
+
+    def discover_skills(self, owner: str, project: str) -> list[dict]:
+        if self.skills is None:
+            raise HTTPException(404, "Project skills are unavailable")
+        with connect_hub_database(self.database) as db:
+            db.execute("BEGIN")
+            grant = self._grant(self._visible(db, owner, project))
+            return [
+                skill.summary()
+                for skill in self.skills.available(
+                    db,
+                    project,
+                    self._skill_services(grant),
+                )
+            ]
 
     def turn(self, owner: str, project: str, session: str) -> ProjectTurn:
         with connect_hub_database(self.database) as db:
@@ -368,11 +432,30 @@ class ProjectStore:
             db.execute("BEGIN")
             grant = self._grant(self._visible(db, owner, project))
             return [
-                dict(row)
+                {
+                    "id": row["id"],
+                    "title": row["title"],
+                    "agent_id": row["agent_id"],
+                    "created_at": row["created_at"],
+                    **(
+                        {
+                            "skill": {
+                                "id": row["skill_id"],
+                                "version": row["version"],
+                                "name": row["skill_name"],
+                            }
+                        }
+                        if row["skill_id"] is not None
+                        else {}
+                    ),
+                }
                 for row in db.execute(
-                    "SELECT session_id AS id, title, agent_id, created_at "
-                    f"FROM hub_enterprise_project_sessions WHERE {_SCOPE} "
-                    "ORDER BY created_at DESC, session_id",
+                    "SELECT s.session_id AS id, s.title, s.agent_id, s.created_at, k.skill_id, k.version, "
+                    "json_extract(v.content_json, '$.name') AS skill_name "
+                    "FROM hub_enterprise_project_sessions AS s "
+                    "LEFT JOIN hub_enterprise_session_skills AS k USING (session_id) "
+                    "LEFT JOIN hub_enterprise_skill_versions AS v ON v.skill_id = k.skill_id AND v.version = k.version "
+                    f"WHERE {_SCOPE} ORDER BY s.created_at DESC, s.session_id",
                     grant.identity,
                 )
             ]
@@ -389,22 +472,42 @@ class ProjectStore:
             ).fetchone()[0]
             if count >= 30:
                 raise HTTPException(409, "Project session limit reached")
+            skill = (
+                self._select_skill(db, grant, body.skill)
+                if body.skill is not None
+                else None
+            )
             key, now = uuid4().hex, utc_now()
             db.execute(
                 "INSERT INTO hub_enterprise_project_sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (key, *grant.identity, body.agent_id, body.title, now),
             )
-            return {
+            result = {
                 "id": key,
                 "agent_id": body.agent_id,
                 "title": body.title,
                 "created_at": now,
             }
+            if skill is not None:
+                choice = skill.choice.model_dump()
+                db.execute(
+                    "INSERT INTO hub_enterprise_session_skills(session_id, skill_id, version, grant_epoch) "
+                    "VALUES (?, ?, ?, ?)",
+                    (
+                        key,
+                        skill.choice.id,
+                        skill.choice.version,
+                        skill.grant_epoch,
+                    ),
+                )
+                result["skill"] = {**choice, "name": skill.definition.name}
+            return result
 
     def delete_session(self, owner: str, project: str, session: str) -> None:
         with connect_hub_database(self.database) as db:
             db.execute("BEGIN IMMEDIATE")
-            self._turn(db, owner, project, session)
+            grant = self._grant(self._visible(db, owner, project))
+            self._session(db, grant, session)
             db.execute(
                 "DELETE FROM hub_enterprise_project_sessions WHERE session_id = ?",
                 (session,),

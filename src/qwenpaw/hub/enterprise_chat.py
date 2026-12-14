@@ -14,6 +14,7 @@ from starlette.concurrency import run_in_threadpool
 
 from ..enterprise_chat import (
     QUERY_ID_PATTERN,
+    ReadOperation,
     TOOL_PATH,
     TURN_HEADER,
     TURN_PURPOSE,
@@ -24,7 +25,6 @@ from .auth import HubAuthService, HubDatabaseBusyError, HubSession
 from .enterprise import EnterpriseAccess, JiraQuery, KnowledgeQuery
 from .enterprise_projects import ProjectStore, ProjectTurn
 from .enterprise_reads import (
-    ReadOperation,
     WorkOrderQuery,
     read_enterprise_data,
     read_status,
@@ -100,6 +100,14 @@ def issue_enterprise_turn(
                 403, "No enterprise services are available in this project"
             )
         project_claim["project"] = project.claim()
+        if project.skill is not None:
+            permitted = {
+                op.split("/", 1)[0] for op in project.skill.operations
+            }
+            services = [
+                service for service in services if service in permitted
+            ]
+            project_claim["operations"] = list(project.skill.operations)
         if archive:
             project_claim["archive"] = True
     return auth.sign_token_payload(
@@ -195,6 +203,12 @@ def enterprise_chat_router(
                 and not getattr(project.grant.resources, service)
             ):
                 raise HTTPException(403, "Project authorization has changed")
+            if project.skill is not None and claims.get("operations") != list(
+                project.skill.operations
+            ):
+                raise HTTPException(
+                    403, "Project skill authorization has changed"
+                )
         archive = claims.get("archive") is True
         if archive and (history is None or project is None):
             raise HTTPException(403, "Project history is unavailable")
@@ -272,10 +286,14 @@ def enterprise_chat_router(
             raise HTTPException(404, "Project context unavailable")
         response.headers["Cache-Control"] = "private, no-store"
         if authority.archive and history is not None:
-            return {
-                "note": history.context(authority.project, authority.query_id)
-            }
-        return {"note": projects.note(authority.project)["text"]}
+            note = history.context(authority.project, authority.query_id)
+        else:
+            note = projects.note(authority.project)["text"]
+        skill = authority.project.skill
+        result = {"note": note}
+        if skill is not None:
+            result["skill_instructions"] = skill.definition.instructions
+        return result
 
     @router.post("/knowledge")
     async def knowledge(

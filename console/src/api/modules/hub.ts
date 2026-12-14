@@ -52,7 +52,64 @@ export interface HubProjectSession {
   title: string;
   agent_id: string;
   created_at: string;
+  skill?: HubProjectSkillRef;
 }
+
+export const projectSkillOperations = [
+  "knowledge", "jira", "oa", "gitlab/project", "gitlab/merge-requests",
+  "gitlab/merge-request", "gitlab/pipelines",
+] as const;
+
+export type HubSkillOperation = (typeof projectSkillOperations)[number];
+
+export interface HubProjectSkillChoice {
+  id: string;
+  version: number;
+}
+
+export type HubProjectSkillRef = HubProjectSkillChoice & { name: string };
+export type HubProjectSkill = HubProjectSkillRef & {
+  description: string;
+  operations: HubSkillOperation[];
+};
+
+export interface HubSkillDefinition {
+  name: string;
+  description: string;
+  instructions: string;
+  operations: HubSkillOperation[];
+}
+
+export interface HubSkillCatalogItem {
+  id: string;
+  name: string;
+  revision: number;
+  updated_at: string;
+}
+
+export interface HubSkillVersion {
+  name: string;
+  version: number;
+  published_at: string;
+  withdrawn_at: string | null;
+}
+
+export interface HubSkillVersions {
+  items: HubSkillVersion[];
+  next_before: number | null;
+}
+
+export interface HubSkillDetail {
+  id: string;
+  revision: number;
+  draft: HubSkillDefinition;
+  versions: HubSkillVersions;
+  grants: { project_id: string; project_name: string; version: number | null }[];
+}
+
+export type HubSkillGrant =
+  | { mode: "fixed"; version: number }
+  | { mode: "latest" | "disabled" };
 
 export interface HubProjectReceipt {
   query_id: string;
@@ -838,6 +895,11 @@ function supportViewsPath(admin: boolean) {
 
 const projectPath = "/hub/enterprise/projects";
 const adminProjectPath = "/hub/admin/enterprise/projects";
+const adminSkillPath = "/hub/admin/enterprise/project-skills";
+
+function projectSkillPath(id: string) {
+  return `${adminSkillPath}/${encodeURIComponent(id)}`;
+}
 
 function projectSessionsPath(projectId: string) {
   return `${projectPath}/${encodeURIComponent(projectId)}/sessions`;
@@ -871,6 +933,7 @@ export const hubApi = {
       project_workspaces_enabled?: boolean;
       project_history_enabled?: boolean;
       project_history_retention_days?: number;
+      project_skills_enabled?: boolean;
       client_id: string;
       issuer: string;
     }>("/hub/enterprise"),
@@ -885,8 +948,11 @@ export const hubApi = {
     ),
   enterpriseProjectSessions: (projectId: string) =>
     request<{ items: HubProjectSession[] }>(projectSessionsPath(projectId)),
+  enterpriseProjectSkills: (projectId: string) =>
+    request<{ items: HubProjectSkill[] }>(`${projectPath}/${encodeURIComponent(projectId)}/skills`),
   createEnterpriseProjectSession: (
-    projectId: string, input: Pick<HubProjectSession, "title" | "agent_id">,
+    projectId: string,
+    input: Pick<HubProjectSession, "title" | "agent_id"> & { skill?: HubProjectSkillChoice },
   ) => request<HubProjectSession>(projectSessionsPath(projectId), {
     method: "POST", body: JSON.stringify(input),
   }),
@@ -905,6 +971,31 @@ export const hubApi = {
   saveEnterpriseProjectNote: (binding: HubProjectBinding, note: HubProjectNote) =>
     request<HubProjectNote>(`${projectSessionPath(binding)}/note`, {
       method: "PUT", body: JSON.stringify(note),
+    }),
+  adminProjectSkills: () => request<{ items: HubSkillCatalogItem[] }>(adminSkillPath),
+  adminProjectSkill: (id: string) => request<HubSkillDetail>(projectSkillPath(id)),
+  saveProjectSkill: (id: string | undefined, revision: number, definition: HubSkillDefinition) =>
+    request<HubSkillDetail>(id ? `${projectSkillPath(id)}/draft` : adminSkillPath, {
+      method: id ? "PUT" : "POST", body: JSON.stringify({ revision, definition }),
+    }),
+  publishProjectSkill: (id: string, revision: number) =>
+    request<HubSkillDetail>(`${projectSkillPath(id)}/publish`, {
+      method: "POST", body: JSON.stringify({ revision }),
+    }),
+  projectSkillVersions: (id: string, before: number) =>
+    request<HubSkillVersions>(`${projectSkillPath(id)}/versions?before=${before}`),
+  inspectProjectSkillVersion: (id: string, version: number) =>
+    request<Omit<HubSkillVersion, "name"> & { definition: HubSkillDefinition }>(
+      `${projectSkillPath(id)}/versions/${version}`,
+    ),
+  changeProjectSkillVersion: (
+    id: string, version: number, action: "copy-to-draft" | "withdraw", revision: number,
+  ) => request<HubSkillDetail>(`${projectSkillPath(id)}/versions/${version}/${action}`, {
+    method: "POST", body: JSON.stringify({ revision }),
+  }),
+  grantProjectSkill: (id: string, project: string, revision: number, grant: HubSkillGrant) =>
+    request<HubSkillDetail>(`${projectSkillPath(id)}/projects/${encodeURIComponent(project)}`, {
+      method: "PUT", body: JSON.stringify({ revision, ...grant }),
     }),
   enterpriseCheck: () =>
     request<HubEnterpriseCheck>("/hub/admin/enterprise/check", {

@@ -52,6 +52,10 @@ def project_router(
     def sessions(project_id: ProjectId, user: HubUser = Depends(require_user)):
         return {"items": store.sessions(user.user_id, project_id)}
 
+    @router.get("/enterprise/projects/{project_id}/skills")
+    def skills(project_id: ProjectId, user: HubUser = Depends(require_user)):
+        return {"items": store.discover_skills(user.user_id, project_id)}
+
     @router.post("/enterprise/projects/{project_id}/sessions", status_code=201)
     def create_session(
         project_id: ProjectId,

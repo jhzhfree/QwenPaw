@@ -21,6 +21,7 @@ from .oa_requests import OA_REQUEST_CIPHER, OARequestDataError, OARequestStore
 from .enterprise_projects import PROJECT_NOTE_CIPHER, open_project_note
 from .oidc_auth import OidcLogin, OidcUnavailable
 from .project_history import HISTORY_WITH_SCOPE, PROJECT_HISTORY_CIPHER, open_history
+from .project_skills import SkillDefinition
 
 _DATABASE = "control.db"
 _KEY = "vault.key"
@@ -138,6 +139,7 @@ def check_deployment(
     services = []
     model_policy = "disabled"
     history_policy = {}
+    skill_policy = {}
     try:
         access = EnterpriseAccess.from_environment()
     except (OSError, ValueError, TypeError):
@@ -160,6 +162,8 @@ def check_deployment(
                 history_policy["project_history"] = {
                     "retention_days": access.settings.project_history_retention_days,
                 }
+            if access.settings.project_skills_enabled:
+                skill_policy["project_skills"] = {"enabled": True}
             if access.settings.chat_tools_enabled:
                 model_id = access.settings.chat_model_id
                 model_policy = "managed" if model_id else "agent"
@@ -185,6 +189,7 @@ def check_deployment(
         "services": services,
         "chat_model_policy": model_policy,
         **history_policy,
+        **skill_policy,
         **oidc_status,
         "issues": issues,
     }
@@ -303,6 +308,12 @@ def _validate_control(database: Path, key_file: Path) -> None:
                 if history_cipher is None:
                     raise MaintenanceError("The snapshot is missing its project history encryption key.")
                 open_history(history_cipher, row)
+        if _has_table(db, "hub_enterprise_skills"):
+            for row in db.execute("SELECT draft_json FROM hub_enterprise_skills"):
+                SkillDefinition.model_validate_json(row[0])
+        if _has_table(db, "hub_enterprise_skill_versions"):
+            for row in db.execute("SELECT content_json FROM hub_enterprise_skill_versions"):
+                SkillDefinition.model_validate_json(row[0])
 
 
 def backup_control(root: Path, destination: Path) -> None:
@@ -408,6 +419,15 @@ def _reset_control(database: Path, old_root: Path, new_root: Path) -> None:
         now = utc_now()
         if _has_table(db, "hub_enterprise_project_history"):
             db.execute("DELETE FROM hub_enterprise_project_history")
+        if _has_table(db, "hub_enterprise_skill_grants"):
+            db.execute("DELETE FROM hub_enterprise_skill_grants")
+        if _has_table(db, "hub_enterprise_skill_versions"):
+            db.execute(
+                "UPDATE hub_enterprise_skill_versions SET withdrawn_at = ? WHERE withdrawn_at IS NULL", (now,),
+            )
+            db.execute(
+                "UPDATE hub_enterprise_skills SET revision = revision + 1, updated_at = ?", (now,),
+            )
         if _has_table(db, "hub_enterprise_projects"):
             # A snapshot may predate a policy change or employee revocation.
             db.execute(

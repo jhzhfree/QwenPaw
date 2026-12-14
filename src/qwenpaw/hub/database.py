@@ -550,6 +550,73 @@ CREATE INDEX IF NOT EXISTS idx_enterprise_project_history_expiry
 CREATE INDEX IF NOT EXISTS idx_enterprise_project_history_created
     ON hub_enterprise_project_history(ready, created_at);
 
+CREATE TABLE IF NOT EXISTS hub_enterprise_skills (
+    skill_id TEXT PRIMARY KEY,
+    revision INTEGER NOT NULL CHECK(revision > 0),
+    draft_json TEXT NOT NULL CHECK(json_valid(draft_json)),
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS hub_enterprise_skill_versions (
+    skill_id TEXT NOT NULL REFERENCES hub_enterprise_skills(skill_id),
+    version INTEGER NOT NULL CHECK(version > 0),
+    content_json TEXT NOT NULL CHECK(json_valid(content_json)),
+    published_at TEXT NOT NULL,
+    withdrawn_at TEXT,
+    PRIMARY KEY(skill_id, version)
+);
+
+CREATE TRIGGER IF NOT EXISTS immutable_enterprise_skill_version
+BEFORE UPDATE ON hub_enterprise_skill_versions
+WHEN OLD.skill_id <> NEW.skill_id OR OLD.version <> NEW.version
+    OR OLD.content_json <> NEW.content_json OR OLD.published_at <> NEW.published_at
+    OR (OLD.withdrawn_at IS NOT NULL AND OLD.withdrawn_at IS NOT NEW.withdrawn_at)
+BEGIN
+    SELECT RAISE(ABORT, 'Published project skill versions are immutable');
+END;
+
+CREATE TABLE IF NOT EXISTS hub_enterprise_skill_grants (
+    project_id TEXT NOT NULL REFERENCES hub_enterprise_projects(project_id),
+    skill_id TEXT NOT NULL REFERENCES hub_enterprise_skills(skill_id),
+    version INTEGER,
+    grant_epoch TEXT NOT NULL,
+    PRIMARY KEY(project_id, skill_id),
+    FOREIGN KEY(skill_id, version) REFERENCES hub_enterprise_skill_versions(skill_id, version)
+);
+CREATE INDEX IF NOT EXISTS idx_enterprise_skill_grants_skill
+    ON hub_enterprise_skill_grants(skill_id, project_id);
+
+CREATE TABLE IF NOT EXISTS hub_enterprise_session_skills (
+    session_id TEXT PRIMARY KEY REFERENCES hub_enterprise_project_sessions(session_id) ON DELETE CASCADE,
+    skill_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    grant_epoch TEXT NOT NULL,
+    FOREIGN KEY(skill_id, version) REFERENCES hub_enterprise_skill_versions(skill_id, version)
+);
+CREATE INDEX IF NOT EXISTS idx_enterprise_session_skills_version
+    ON hub_enterprise_session_skills(skill_id, version, session_id);
+
+CREATE TRIGGER IF NOT EXISTS delete_history_for_skill_grant
+AFTER DELETE ON hub_enterprise_skill_grants
+BEGIN
+    DELETE FROM hub_enterprise_project_history WHERE session_id IN (
+        SELECT s.session_id FROM hub_enterprise_project_sessions AS s
+        JOIN hub_enterprise_session_skills AS k USING (session_id)
+        WHERE s.project_id = OLD.project_id AND k.skill_id = OLD.skill_id
+              AND k.grant_epoch = OLD.grant_epoch
+    );
+END;
+
+CREATE TRIGGER IF NOT EXISTS delete_history_for_withdrawn_skill
+AFTER UPDATE OF withdrawn_at ON hub_enterprise_skill_versions
+WHEN OLD.withdrawn_at IS NULL AND NEW.withdrawn_at IS NOT NULL
+BEGIN
+    DELETE FROM hub_enterprise_project_history WHERE session_id IN (
+        SELECT session_id FROM hub_enterprise_session_skills
+        WHERE skill_id = OLD.skill_id AND version = OLD.version
+    );
+END;
+
 CREATE TRIGGER IF NOT EXISTS delete_history_for_project_member
 AFTER DELETE ON hub_enterprise_project_members
 BEGIN
@@ -784,4 +851,10 @@ _REQUIRED_COLUMNS = {
         "sequence", "query_id", "session_id", "ready", "encrypted_payload",
         "created_at", "expires_at",
     },
+    "hub_enterprise_skills": {"skill_id", "revision", "draft_json", "updated_at"},
+    "hub_enterprise_skill_versions": {
+        "skill_id", "version", "content_json", "published_at", "withdrawn_at",
+    },
+    "hub_enterprise_skill_grants": {"project_id", "skill_id", "version", "grant_epoch"},
+    "hub_enterprise_session_skills": {"session_id", "skill_id", "version", "grant_epoch"},
 }

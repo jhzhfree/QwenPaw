@@ -19,6 +19,8 @@ vi.mock("../../api/modules/hub", () => ({
     enterpriseQuery: vi.fn(),
     enterpriseProjects: vi.fn(),
     enterpriseProjectSessions: vi.fn(),
+    enterpriseProjectSkills: vi.fn(),
+    createEnterpriseProjectSession: vi.fn(),
     enterpriseProjectNote: vi.fn(),
     saveEnterpriseProjectNote: vi.fn(),
     enterpriseProjectReceipts: vi.fn(),
@@ -171,6 +173,47 @@ it("opts in to each archive and clears a saved answer when verification fails", 
   await screen.findByText("Project history sources have changed");
   expect(screen.queryByText("Archived answer")).not.toBeInTheDocument();
   expect(screen.queryByText("Prior question")).not.toBeInTheDocument();
+});
+
+it("opens an employee project session with the selected published skill", async () => {
+  vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({
+    knowledge: false, jira: true, oa: false,
+    chat_tools_enabled: true, chat_model_managed: true, project_workspaces_enabled: true,
+    project_skills_enabled: true,
+    client_id: "qwenpaw-fixture", issuer: "https://hub.example.test/identity",
+  });
+  vi.mocked(hubApi.enterpriseProjects).mockResolvedValue({
+    items: [{ id: "procurement", name: "Procurement", resources: {
+      knowledge: [], jira: ["OPS"], gitlab: [], oa: [],
+    } }],
+  });
+  vi.mocked(hubApi.enterpriseProjectSessions).mockResolvedValue({ items: [] });
+  vi.mocked(agentsApi.listAgents).mockResolvedValue({ agents: [{
+    id: "buyer", name: "Buyer", description: "", workspace_dir: "/test",
+    enabled: true, backend: "qwenpaw",
+  }] });
+  const skill = { id: "purchase-skill", version: 2, name: "Purchase review" };
+  vi.mocked(hubApi.enterpriseProjectSkills).mockResolvedValue({ items: [{
+    ...skill, description: "Verify supplier approvals", operations: ["jira"],
+  }] });
+  vi.mocked(hubApi.createEnterpriseProjectSession).mockResolvedValue({
+    id: "skilled-session", title: "Supplier review", agent_id: "buyer", created_at: "2026-12-14", skill,
+  });
+  vi.mocked(hubApi.enterpriseProjectNote).mockResolvedValue({ text: "", revision: 0 });
+  vi.mocked(hubApi.enterpriseProjectReceipts).mockResolvedValue({ items: [] });
+  render(<EnterprisePanel revision={0} />);
+  fireEvent.click(await screen.findByRole("tab", { name: "hub.projects.title" }));
+  const picker = await screen.findByRole("combobox", { name: "hub.skills.chooseForSession" });
+  fireEvent.mouseDown(picker);
+  fireEvent.click(await screen.findByText("Purchase review · v2"));
+  expect(screen.getByText(/Verify supplier approvals/)).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("hub.projects.sessionTitle"), { target: { value: "Supplier review" } });
+  fireEvent.click(screen.getByRole("button", { name: "hub.projects.createSession" }));
+  await screen.findByText("hub.skills.bound");
+  expect(hubApi.createEnterpriseProjectSession).toHaveBeenCalledWith("procurement", {
+    title: "Supplier review", agent_id: "buyer", skill: { id: "purchase-skill", version: 2 },
+  });
+  expect(screen.queryByText("hub.skills.manage")).not.toBeInTheDocument();
 });
 
 it("clears live queries when switching tabs and shows a fresh access denial", async () => {

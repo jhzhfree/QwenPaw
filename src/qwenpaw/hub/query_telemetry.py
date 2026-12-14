@@ -17,6 +17,7 @@ from ..enterprise_chat import QUERY_ID_HEADER, QUERY_PHASES
 if TYPE_CHECKING:
     from .auth import HubUser
     from .operations import HubOperationsStore
+    from .project_skills import SkillChoice
 
 CONSOLE_QUERY_SOURCES = ("knowledge_console", "jira_console", "oa_console", "gitlab_console")
 QuerySource = Literal["assistant", "knowledge_console", "jira_console", "oa_console", "gitlab_console"]
@@ -36,6 +37,7 @@ async def audit_enterprise_query(
     duration_ms: int | None = None,
     source: str | None = None,
     project_scoped: bool = False,
+    skill: SkillChoice | None = None,
 ) -> None:
     """Correlate operations without recording input, output or exceptions."""
     detail: dict = {"status": status}
@@ -47,6 +49,8 @@ async def audit_enterprise_query(
         detail["duration_ms"] = duration_ms
     if source in CONSOLE_QUERY_SOURCES:
         detail["source"] = source
+    if skill is not None:
+        detail["project_skill"] = skill.model_dump()
     try:
         await run_in_threadpool(
             operations.record,

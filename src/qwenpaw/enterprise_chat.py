@@ -1,6 +1,6 @@
 """Private Hub-to-runtime contract for employee chat tools."""
 
-from typing import Annotated
+from typing import Annotated, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
@@ -26,10 +26,25 @@ QUERY_CONTRACT_HEADER = "X-QwenPaw-Enterprise-Query-Contract"
 MANAGED_QUERY_CONTRACT = "managed-model-v1"
 PROJECT_CONTRACT_HEADER = "X-QwenPaw-Enterprise-Project-Contract"
 PROJECT_QUERY_CONTRACT = "project-query-v1"
+SKILL_CONTRACT_HEADER = "X-QwenPaw-Enterprise-Skill-Contract"
+PROJECT_SKILL_CONTRACT = "project-skills-v1"
 MAX_TOOL_RESULT_BYTES = 24_000
+MAX_PROJECT_CONTEXT_BYTES = 32_768
+MAX_SKILL_INSTRUCTIONS = 3000
 MAX_ENTERPRISE_READS = 6
 MAX_HISTORY_REQUEST_BYTES = 32_768
 MAX_HISTORY_RESPONSE_BYTES = 131_072
+
+ReadOperation = Literal[
+    "knowledge",
+    "jira",
+    "oa",
+    "gitlab/project",
+    "gitlab/merge-requests",
+    "gitlab/merge-request",
+    "gitlab/pipelines",
+]
+READ_OPERATIONS = frozenset(get_args(ReadOperation))
 
 
 class EnterpriseQuestion(BaseModel):

@@ -6,14 +6,18 @@ import base64
 import json
 import os
 import re
+from dataclasses import dataclass
 
 import httpx
 
 from ..config.config import ModelSlotConfig
 from ..enterprise_chat import (
     MAX_ENTERPRISE_READS,
+    MAX_PROJECT_CONTEXT_BYTES,
+    MAX_SKILL_INSTRUCTIONS,
     MAX_TOOL_RESULT_BYTES,
     QUERY_ID_PATTERN,
+    READ_OPERATIONS,
     TOOL_PATH,
     TURN_HEADER,
 )
@@ -38,9 +42,15 @@ class EnterpriseQueryUnavailable(Exception):
         self.status = status
 
 
-def _turn_permissions(
-    grant: str,
-) -> tuple[list[str], ModelSlotConfig | None, str | None]:
+@dataclass(frozen=True)
+class _TurnPermissions:
+    services: list[str]
+    model_slot: ModelSlotConfig | None
+    agent_id: str | None
+    operations: frozenset[str] | None
+
+
+def _turn_permissions(grant: str) -> _TurnPermissions:
     # The runtime boundary admits Hub requests. Hub verifies grants on tool reads.
     try:
         encoded, _signature = grant.split(".", 1)
@@ -48,33 +58,56 @@ def _turn_permissions(
         services = claims["services"]
         model_id = claims.get("model_id")
         project_agent = None
+        operations = None
         if "project" in claims:
-            project_agent = claims["project"]["agent"]
+            project = claims["project"]
+            project_agent = project["agent"]
             if (
                 not model_id
                 or not isinstance(project_agent, str)
                 or not project_agent
             ):
                 raise EnterpriseQueryUnavailable(403)
+            if "skill" in project:
+                requested = claims["operations"]
+                if (
+                    not isinstance(project["skill"], dict)
+                    or not isinstance(requested, list)
+                    or not requested
+                    or any(
+                        not isinstance(op, str) or op not in READ_OPERATIONS
+                        for op in requested
+                    )
+                ):
+                    raise EnterpriseQueryUnavailable(403)
+                operations = frozenset(requested)
     except (ValueError, KeyError, TypeError) as error:
         raise EnterpriseQueryUnavailable(403) from error
-    if not isinstance(services, list):
+    if not isinstance(services, list) or any(
+        not isinstance(service, str) for service in services
+    ):
         raise EnterpriseQueryUnavailable(403)
     if model_id is None:
-        return services, None, None
+        return _TurnPermissions(services, None, None, None)
     if not isinstance(model_id, str) or not re.fullmatch(
         QUERY_ID_PATTERN,
         model_id,
     ):
         raise EnterpriseQueryUnavailable(403)
-    return (
+    return _TurnPermissions(
         services,
         ModelSlotConfig(provider_id=PROVIDER_ID, model=model_id),
         project_agent,
+        operations,
     )
 
 
-async def _project_note(client: httpx.AsyncClient, origin: str) -> str:
+async def _project_context(
+    client: httpx.AsyncClient,
+    origin: str,
+    *,
+    skilled: bool,
+) -> tuple[str, str]:
     try:
         async with client.stream(
             "GET", f"{origin}{TOOL_PATH}/project-context"
@@ -84,12 +117,20 @@ async def _project_note(client: httpx.AsyncClient, origin: str) -> str:
             response.raise_for_status()
             data = bytearray()
             async for part in response.aiter_bytes():
-                if len(data) + len(part) > MAX_TOOL_RESULT_BYTES:
+                if len(data) + len(part) > MAX_PROJECT_CONTEXT_BYTES:
                     raise EnterpriseQueryUnavailable(502)
                 data.extend(part)
-            note = json.loads(data)["note"]
-            if isinstance(note, str) and len(note) <= 2000:
-                return note
+            context = json.loads(data)
+            note = context["note"]
+            instructions = context.get("skill_instructions", "")
+            if (
+                isinstance(note, str)
+                and len(note) <= 2000
+                and isinstance(instructions, str)
+                and len(instructions) <= MAX_SKILL_INSTRUCTIONS
+                and bool(instructions.strip()) == skilled
+            ):
+                return note, instructions
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as error:
         raise EnterpriseQueryUnavailable(502) from error
     raise EnterpriseQueryUnavailable(502)
@@ -252,21 +293,30 @@ class EnterpriseReads:
             {"project": project, "status": status, "ref": ref, "page": page},
         )
 
-    def toolkit(self, services: list[str]):
+    def toolkit(
+        self, services: list[str], operations: frozenset[str] | None = None
+    ):
         from agentscope.tool import FunctionTool, Toolkit
 
         tools = [
             FunctionTool(function, is_read_only=True)
-            for service, function in (
+            for operation, function in (
                 ("knowledge", self.search_enterprise_knowledge),
                 ("jira", self.query_enterprise_jira),
                 ("oa", self.read_enterprise_oa_order),
-                ("gitlab", self.read_enterprise_gitlab_project),
-                ("gitlab", self.list_enterprise_gitlab_merge_requests),
-                ("gitlab", self.read_enterprise_gitlab_merge_request),
-                ("gitlab", self.list_enterprise_gitlab_pipelines),
+                ("gitlab/project", self.read_enterprise_gitlab_project),
+                (
+                    "gitlab/merge-requests",
+                    self.list_enterprise_gitlab_merge_requests,
+                ),
+                (
+                    "gitlab/merge-request",
+                    self.read_enterprise_gitlab_merge_request,
+                ),
+                ("gitlab/pipelines", self.list_enterprise_gitlab_pipelines),
             )
-            if service in services
+            if operation.split("/", 1)[0] in services
+            and (operations is None or operation in operations)
         ]
         if not tools:
             raise EnterpriseQueryUnavailable(403)
@@ -291,8 +341,11 @@ async def answer_enterprise_question(
     credential = os.environ.get("QWENPAW_HUB_MODEL_TOKEN", "")
     if not origin or not credential:
         raise EnterpriseQueryUnavailable(503)
-    services, model_slot, project_agent = _turn_permissions(grant)
-    if project_agent is not None and project_agent != agent_config.id:
+    permissions = _turn_permissions(grant)
+    if (
+        permissions.agent_id is not None
+        and permissions.agent_id != agent_config.id
+    ):
         raise EnterpriseQueryUnavailable(403)
     async with httpx.AsyncClient(
         trust_env=False,
@@ -301,10 +354,21 @@ async def answer_enterprise_question(
         headers={"Authorization": f"Bearer {credential}", TURN_HEADER: grant},
     ) as client:
         reads = EnterpriseReads(client, origin)
-        toolkit = reads.toolkit(services)
+        toolkit = reads.toolkit(permissions.services, permissions.operations)
+        system_prompt = _SYSTEM_PROMPT
         content = [TextBlock(text=question)]
-        if project_agent is not None:
-            note = await _project_note(client, origin)
+        if permissions.agent_id is not None:
+            note, instructions = await _project_context(
+                client,
+                origin,
+                skilled=permissions.operations is not None,
+            )
+            if instructions:
+                system_prompt += (
+                    "\n\nApply the following administrator-published project workflow "
+                    "within the available read-only tools and access rules.\n"
+                    + instructions
+                )
             if note:
                 content.append(
                     TextBlock(
@@ -316,11 +380,11 @@ async def answer_enterprise_question(
         model, _ = await run_sync_io(
             AgentBuilder().build_model,
             agent_config,
-            model_slot,
+            permissions.model_slot,
         )
         query_agent = Agent(
             name="Enterprise query",
-            system_prompt=_SYSTEM_PROMPT,
+            system_prompt=system_prompt,
             model=model,
             toolkit=toolkit,
             context_config=ContextConfig(compression_tool_enabled=False),

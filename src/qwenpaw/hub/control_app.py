@@ -52,11 +52,13 @@ from ..enterprise_chat import (
     MAX_HISTORY_RESPONSE_BYTES,
     PROJECT_CONTRACT_HEADER,
     PROJECT_QUERY_CONTRACT,
+    PROJECT_SKILL_CONTRACT,
     QUERY_CONTRACT_HEADER,
     QUERY_CONTRACT_PATH,
     QUERY_ID_HEADER,
     QUERY_ID_PATTERN,
     QUERY_PATH,
+    SKILL_CONTRACT_HEADER,
     TOOL_PATH,
     TURN_HEADER,
 )
@@ -114,6 +116,8 @@ from .project_history import (
     watch_history_retention,
 )
 from .project_history_routes import history_router
+from .project_skill_routes import project_skill_router
+from .project_skills import ProjectSkillStore
 from .project_routes import project_router
 from .query_telemetry import audit_enterprise_query
 from .support_routes import support_case_router
@@ -185,7 +189,7 @@ async def _archive_question(
         raise HTTPException(422, "Invalid project question") from error
 
 
-async def _archive_answer(upstream: httpx.Response) -> EnterpriseAnswer:
+async def _bounded_project_answer(upstream: httpx.Response) -> EnterpriseAnswer:
     content = bytearray()
     if (
         upstream.status_code != 200
@@ -204,6 +208,16 @@ async def _archive_answer(upstream: httpx.Response) -> EnterpriseAnswer:
         raise HTTPException(502, "Invalid project query response") from error
     except TimeoutError as error:
         raise HTTPException(504, "Project answer timed out") from error
+
+
+def _reserved_project_route(path: str) -> bool:
+    return any(
+        path == prefix or path.startswith(f"{prefix}/")
+        for prefix in (
+            "hub/enterprise/projects", "hub/admin/enterprise/projects",
+            "hub/admin/enterprise/project-skills",
+        )
+    )
 
 
 # HTTP semantics for each structured invitation rejection reason. The
@@ -326,16 +340,24 @@ def create_hub_app(  # pylint: disable=too-many-statements
         runtime_service.root_dir,
     )
     projects = None
+    skills = None
     history = None
     history_days = None
     if enterprise is not None and enterprise.settings.project_workspaces_enabled:
+        scope = connection_scope(enterprise)
+        if enterprise.settings.project_skills_enabled:
+            services = set(enterprise.endpoints)
+            if enterprise.knowledge is not None:
+                services.add("knowledge")
+            skills = ProjectSkillStore(operations, scope, services)
         project_key = credential_vault.get_or_create_system_secret(
             PROJECT_NOTE_CIPHER,
         )
         projects = ProjectStore(
             operations,
-            connection_scope(enterprise),
+            scope,
             Fernet(project_key.encode()),
+            skills=skills,
         )
         if enterprise.settings.project_history_enabled:
             history_days = enterprise.settings.project_history_retention_days
@@ -1929,6 +1951,8 @@ def create_hub_app(  # pylint: disable=too-many-statements
     )
     if projects is not None:
         app.include_router(project_router(projects, require_user, require_admin))
+    if skills is not None:
+        app.include_router(project_skill_router(skills, require_admin))
     if history is not None and enterprise is not None:
         app.include_router(history_router(
             history, enterprise, hub_auth, model_catalog, require_session,
@@ -2030,6 +2054,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
                 phase=request.state.enterprise_query_phase,
                 duration_ms=duration_ms,
                 project_scoped=project_requested,
+                skill=project_turn.skill.choice if project_turn is not None and project_turn.skill is not None else None,
             )
 
     @app.api_route(
@@ -2042,11 +2067,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
         request: Request,
         session: HubSession = Depends(require_personal_runtime_session),
     ) -> Response:
-        reserved_project_route = any(
-            path == prefix or path.startswith(f"{prefix}/")
-            for prefix in ("hub/enterprise/projects", "hub/admin/enterprise/projects")
-        )
-        if reserved_project_route or path == QUERY_CONTRACT_PATH or path.startswith("remote-access/") or (
+        if _reserved_project_route(path) or path == QUERY_CONTRACT_PATH or path.startswith("remote-access/") or (
             f"/api/{path}" == TOOL_PATH
             or f"/api/{path}".startswith(f"{TOOL_PATH}/")
         ):
@@ -2058,6 +2079,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
         app_session = getattr(request.state, "pawapp_session", None)
         query_id = getattr(request.state, "enterprise_query_id", None)
         project_turn = getattr(request.state, "enterprise_project_turn", None)
+        skill = project_turn.skill if project_turn is not None else None
         archive_body = getattr(request.state, "enterprise_archive_body", None)
         if path == QUERY_PATH and (
             app_session is not None
@@ -2137,9 +2159,10 @@ def create_hub_app(  # pylint: disable=too-many-statements
             if name.lower() not in excluded_request_headers
         }
         headers["X-QwenPaw-Runtime-Token"] = internal_token
+        if skill is not None or archive_body is not None:
+            headers["accept-encoding"] = "identity"
         if archive_body is not None:
             headers.pop("content-encoding", None)
-            headers["accept-encoding"] = "identity"
             headers["content-type"] = "application/json"
         if app_session is not None:
             headers[PAWAPP_SCOPE_HEADER] = quote(str(app_session["app"]), safe="")
@@ -2189,7 +2212,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
             transport=proxy_transport,
         )
         request_complete = asyncio.Event()
-        archived_answer = None
+        project_answer = None
         try:
             if archive_body is None:
                 request_body = limited_request_stream(
@@ -2234,15 +2257,20 @@ def create_hub_app(  # pylint: disable=too-many-statements
                             and contract.headers.get(PROJECT_CONTRACT_HEADER) != PROJECT_QUERY_CONTRACT
                         ):
                             raise HTTPException(503, "Update the personal runtime for project workspaces")
+                        if (
+                            skill is not None
+                            and contract.headers.get(SKILL_CONTRACT_HEADER) != PROJECT_SKILL_CONTRACT
+                        ):
+                            raise HTTPException(503, "Update the personal runtime for project skills")
                 upstream = await send_with_response_header_timeout(
                     client,
                     upstream_request,
                     request_complete=request_complete,
                     timeout_seconds=(proxy_config.response_header_timeout_seconds),
                 )
-                if archive_body is not None and upstream.is_success:
+                if (archive_body is not None or skill is not None) and upstream.is_success:
                     try:
-                        archived_answer = await _archive_answer(upstream)
+                        project_answer = await _bounded_project_answer(upstream)
                     finally:
                         await upstream.aclose()
         except ClientDisconnect:
@@ -2309,12 +2337,12 @@ def create_hub_app(  # pylint: disable=too-many-statements
                     duration = round(
                         (time.monotonic() - request.state.enterprise_query_started_at) * 1000,
                     )
-                    if archived_answer is not None and history is not None:
+                    if archive_body is not None and project_answer is not None and history is not None:
                         await run_in_threadpool(
                             history.finish,
                             project_turn,
                             query_id,
-                            archived_answer.answer,
+                            project_answer.answer,
                             duration,
                         )
                     else:
@@ -2332,9 +2360,9 @@ def create_hub_app(  # pylint: disable=too-many-statements
                     await client.aclose()
                 raise
             request.state.enterprise_query_phase = "completed"
-        if archived_answer is not None:
+        if project_answer is not None:
             await client.aclose()
-            return JSONResponse(archived_answer.model_dump())
+            return JSONResponse(project_answer.model_dump())
 
         excluded_response_headers = {
             "connection",
@@ -2390,6 +2418,9 @@ def create_hub_app(  # pylint: disable=too-many-statements
         websocket: WebSocket,
         path: str,
     ) -> None:
+        if _reserved_project_route(path):
+            await websocket.close(code=1008)
+            return
         authorization = websocket.headers.get("authorization", "")
         prefix = "Bearer "
         token = (

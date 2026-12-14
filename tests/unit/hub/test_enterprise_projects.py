@@ -126,12 +126,16 @@ def _project(client, admin, *members, name="Procurement", resources=None):
     return result.json(), input
 
 
-def _session(client, project, employee, agent="buyer"):
+def _session(client, project, employee, agent="buyer", *, skill=None):
     base = f"{EMPLOYEE}/{project['id']}/sessions"
     result = client.post(
         base,
         headers=employee,
-        json={"agent_id": agent, "title": f"{agent} session"},
+        json={
+            "agent_id": agent,
+            "title": f"{agent} session",
+            **({"skill": skill} if skill is not None else {}),
+        },
     )
     assert result.status_code == 201, result.text
     return base, f"{base}/{result.json()['id']}"
@@ -630,12 +634,20 @@ def test_project_query_intersects_service_authority_and_rechecks_before_delivery
                 assert connector_reads == before
 
 
-@pytest.mark.parametrize("archive", (False, True))
+@pytest.mark.parametrize(
+    "archive,skilled",
+    ((False, False), (True, False), (False, True), (True, True)),
+)
 def test_project_query_runs_personal_agent_through_current_gateway(
-    tmp_path, configuration, monkeypatch, archive
+    tmp_path,
+    configuration,
+    monkeypatch,
+    archive,
+    skilled,
 ):
     config, settings = configuration
     settings["project_history_enabled"] = archive
+    settings["project_skills_enabled"] = skilled
     config.write_text(json.dumps(settings))
     runtime = FastAPI()
     runtime.include_router(enterprise_query.router, prefix="/api")
@@ -726,10 +738,59 @@ def test_project_query_runs_personal_agent_through_current_gateway(
                 HTTPError=httpx.HTTPError,
             ),
         )
-        project, policy = _project(
-            hub, admin, employee, resources={"jira": ["OPS"]}
+        resources = {
+            "jira": ["OPS"],
+            **({"gitlab": ["101"]} if skilled else {}),
+        }
+        project, policy = _project(hub, admin, employee, resources=resources)
+        instructions = (
+            "Summarize the procurement ticket using the approved issue fields"
         )
-        _, thread = _session(hub, project, headers)
+        selected = None
+        if skilled:
+            catalog = "/api/hub/admin/enterprise/project-skills"
+            draft = (
+                hub.post(
+                    catalog,
+                    headers=admin,
+                    json={
+                        "revision": 0,
+                        "definition": {
+                            "name": "Buyer",
+                            "description": "Procurement",
+                            "instructions": instructions,
+                            "operations": ["jira"],
+                        },
+                    },
+                )
+                .raise_for_status()
+                .json()
+            )
+            skill_url = f"{catalog}/{draft['id']}"
+            published = (
+                hub.post(
+                    skill_url + "/publish",
+                    headers=admin,
+                    json={"revision": draft["revision"]},
+                )
+                .raise_for_status()
+                .json()
+            )
+            granted = (
+                hub.put(
+                    f"{skill_url}/projects/{project['id']}",
+                    headers=admin,
+                    json={
+                        "mode": "fixed",
+                        "version": 1,
+                        "revision": published["revision"],
+                    },
+                )
+                .raise_for_status()
+                .json()
+            )
+            selected = {"id": draft["id"], "version": 1}
+        _, thread = _session(hub, project, headers, skill=selected)
         hub.put(
             thread + "/note",
             headers=headers,
@@ -751,6 +812,7 @@ def test_project_query_runs_personal_agent_through_current_gateway(
         assert answer.status_code == 200, answer.text
         assert answer.json() == {"answer": "Authorized fixture ticket"}
         assert "Use this purchasing context" in model.initial_inputs[0]
+        assert (instructions in model.system_inputs[0]) == skilled
         assert len(requests) == 1
         if archive:
             archived = hub.get(
@@ -770,6 +832,33 @@ def test_project_query_runs_personal_agent_through_current_gateway(
             ]
             == answer.headers[QUERY_ID_HEADER]
         )
+
+        if skilled:
+            with connect_hub_database(tmp_path / "control.db") as db:
+                audit = db.execute(
+                    "SELECT detail_json FROM hub_audit_events WHERE resource_id = ? AND action = 'enterprise.query'",
+                    (answer.headers[QUERY_ID_HEADER],),
+                ).fetchone()
+                assert json.loads(audit[0])["project_skill"] == selected
+            hub.post(
+                skill_url + "/versions/1/withdraw",
+                headers=admin,
+                json={"revision": granted["revision"]},
+            ).raise_for_status()
+            assert (
+                hub.post(
+                    QUESTION, headers=headers, json=question, params=params
+                ).status_code
+                == 403
+            )
+            if archive:
+                with connect_hub_database(tmp_path / "control.db") as db:
+                    assert (
+                        db.execute(
+                            "SELECT COUNT(*) FROM hub_enterprise_project_history"
+                        ).fetchone()[0]
+                        == 0
+                    )
 
         hub.put(
             f"{ADMIN}/{project['id']}",

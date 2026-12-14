@@ -1,6 +1,6 @@
 # QwenPaw Hub 企业应用交付
 
-在企业项目工作区配置项目授权、员工笔记、即时问答及可选的问答归档。[项目工作区](HUB_PROJECT_WORKSPACES_zh.md) · [项目问答历史](HUB_PROJECT_HISTORY_zh.md)
+在企业项目工作区配置项目授权、员工笔记、即时问答、可选的问答归档与共享技能。[项目工作区](HUB_PROJECT_WORKSPACES_zh.md) · [项目问答历史](HUB_PROJECT_HISTORY_zh.md) · [项目共享技能](HUB_PROJECT_SKILLS_zh.md)
 
 当前企业部署、组织模型、恢复与上线验收以 [企业智能体平台发布基线 RC1](HUB_ENTERPRISE_RELEASE_zh.md) 为准。
 

@@ -351,7 +351,7 @@ QwenPaw Hub 支持以 Active Directory 作为账号和管理员权限来源。�
 
 ## Hub 企业应用
 
-员工可在 Hub 检索 AKB、查询获准的 Jira 和 GitLab 项目，并提交由 enterprise-mcp 独立审批的 OA 工单处理。项目工作区支持按项目收窄查询范围、保存员工自己的智能体笔记、查看回执和按当前权限回看已保存问答。[企业产品发布基线](HUB_ENTERPRISE_RELEASE_zh.md) · [项目工作区](HUB_PROJECT_WORKSPACES_zh.md) · [项目问答历史](HUB_PROJECT_HISTORY_zh.md)
+员工可在 Hub 检索 AKB、查询获准的 Jira 和 GitLab 项目，并提交由 enterprise-mcp 独立审批的 OA 工单处理。项目工作区支持发布共享技能版本、按项目收窄查询范围、保存私有笔记和按当前权限回看已保存问答。[企业产品发布基线](HUB_ENTERPRISE_RELEASE_zh.md) · [项目工作区](HUB_PROJECT_WORKSPACES_zh.md) · [项目共享技能](HUB_PROJECT_SKILLS_zh.md)
 
 ## API Key
 

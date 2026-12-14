@@ -15,9 +15,11 @@ from ...enterprise_chat import (
     MANAGED_QUERY_CONTRACT,
     PROJECT_CONTRACT_HEADER,
     PROJECT_QUERY_CONTRACT,
+    PROJECT_SKILL_CONTRACT,
     QUERY_CONTRACT_HEADER,
     QUERY_CONTRACT_PATH,
     QUERY_PATH,
+    SKILL_CONTRACT_HEADER,
     TURN_HEADER,
 )
 from ...exceptions import ConfigurationException
@@ -69,6 +71,7 @@ def enterprise_query_contract(request: Request) -> Response:
         headers={
             QUERY_CONTRACT_HEADER: MANAGED_QUERY_CONTRACT,
             PROJECT_CONTRACT_HEADER: PROJECT_QUERY_CONTRACT,
+            SKILL_CONTRACT_HEADER: PROJECT_SKILL_CONTRACT,
             "Cache-Control": "private, no-store",
         },
     )

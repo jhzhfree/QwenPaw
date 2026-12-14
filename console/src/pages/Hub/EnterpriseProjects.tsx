@@ -24,9 +24,11 @@ import {
   type HubProjectReceipt,
   type HubProjectResources,
   type HubProjectSession,
+  type HubProjectSkill,
   type HubProjectUpdate,
 } from "../../api/modules/hub";
 import ProjectHistory from "./ProjectHistory";
+import ProjectSkillAdmin from "./ProjectSkillAdmin";
 
 const services = ["knowledge", "jira", "gitlab", "oa"] as const;
 const newProject: HubProjectUpdate = {
@@ -259,6 +261,14 @@ function SessionWorkspace({
   const unavailable = !!noteError || !!receiptError;
   return (
     <Space direction="vertical" style={{ width: "100%" }}>
+      {session.skill && (
+        <Typography.Text type="secondary">
+          {t("hub.skills.bound", {
+            name: session.skill.name,
+            version: session.skill.version,
+          })}
+        </Typography.Text>
+      )}
       {unavailable && (
         <Alert type="error" message={noteError || receiptError} />
       )}
@@ -357,10 +367,12 @@ function ProjectSessions({
   project,
   renderQuery,
   historyDays,
+  skillsEnabled,
 }: {
   project: HubEnterpriseProject;
   renderQuery: QueryView;
   historyDays?: number;
+  skillsEnabled: boolean;
 }) {
   const { t } = useTranslation();
   const [sessions, setSessions] = useState<HubProjectSession[]>();
@@ -368,9 +380,14 @@ function ProjectSessions({
   const [title, setTitle] = useState("");
   const [agent, setAgent] = useState<string>();
   const [agents, setAgents] = useState<{ value: string; label: string }[]>();
+  const [choices, setChoices] = useState<HubProjectSkill[]>([]);
+  const [skill, setSkill] = useState<string>();
   const [loadError, setLoadError] = useState("");
   const { busy, error, run } = useProjectAction();
   const session = sessions?.find((item) => item.id === selected);
+  const chosenSkill = skillsEnabled
+    ? choices.find((item) => item.id === skill)
+    : undefined;
 
   useEffect(() => {
     let active = true;
@@ -392,10 +409,15 @@ function ProjectSessions({
       setAgents(options);
       setAgent(options[0]?.value);
     }, failed);
+    if (skillsEnabled) {
+      void hubApi.enterpriseProjectSkills(project.id).then(({ items }) => {
+        if (active) setChoices(items);
+      }, failed);
+    }
     return () => {
       active = false;
     };
-  }, [project.id]);
+  }, [project.id, skillsEnabled]);
 
   return (
     <Space direction="vertical" style={{ width: "100%" }}>
@@ -448,11 +470,20 @@ function ProjectSessions({
               {
                 title: title.trim(),
                 agent_id: agent,
+                ...(chosenSkill
+                  ? {
+                      skill: {
+                        id: chosenSkill.id,
+                        version: chosenSkill.version,
+                      },
+                    }
+                  : {}),
               },
             );
             setSessions((previous) => [created, ...(previous ?? [])]);
             setSelected(created.id);
             setTitle("");
+            setSkill(undefined);
           });
         }}
       >
@@ -482,7 +513,35 @@ function ProjectSessions({
               style={{ minWidth: 200 }}
             />
           </Form.Item>
+          {skillsEnabled && choices.length > 0 && (
+            <Form.Item
+              label={t("hub.skills.chooseForSession")}
+              htmlFor="project-session-skill"
+            >
+              <Select
+                id="project-session-skill"
+                allowClear
+                placeholder={t("hub.skills.noSkill")}
+                value={skill}
+                onChange={setSkill}
+                disabled={busy}
+                style={{ minWidth: 220 }}
+                options={choices.map((item) => ({
+                  value: item.id,
+                  label: `${item.name} · v${item.version}`,
+                }))}
+              />
+            </Form.Item>
+          )}
         </Space>
+        {chosenSkill && (
+          <Typography.Paragraph type="secondary">
+            {chosenSkill.description} ·{" "}
+            {chosenSkill.operations
+              .map((item) => t(`hub.skills.ops.${item}`))
+              .join(" · ")}
+          </Typography.Paragraph>
+        )}
         <Button
           htmlType="submit"
           disabled={!agent || !title.trim() || !sessions}
@@ -508,10 +567,12 @@ export default function EnterpriseProjects({
   admin,
   renderQuery,
   historyDays,
+  skillsEnabled = false,
 }: {
   admin: boolean;
   renderQuery: QueryView;
   historyDays?: number;
+  skillsEnabled?: boolean;
 }) {
   const { t } = useTranslation();
   const [projects, setProjects] = useState<HubEnterpriseProject[]>();
@@ -554,6 +615,15 @@ export default function EnterpriseProjects({
               label: t("hub.projects.manage"),
               children: <ProjectAdministration updated={reload} />,
             },
+            ...(skillsEnabled
+              ? [
+                  {
+                    key: "skills",
+                    label: t("hub.skills.manage"),
+                    children: <ProjectSkillAdmin onAccessChange={reload} />,
+                  },
+                ]
+              : []),
           ]}
         />
       )}
@@ -582,6 +652,7 @@ export default function EnterpriseProjects({
           project={project}
           renderQuery={renderQuery}
           historyDays={historyDays}
+          skillsEnabled={skillsEnabled}
         />
       )}
     </Space>

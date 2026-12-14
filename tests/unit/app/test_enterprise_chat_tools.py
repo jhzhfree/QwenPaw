@@ -31,6 +31,7 @@ class QueryModel(ChatModelBase):
         super().__init__(None, "fixture", self.Parameters(), stream=False)
         self.formatter = SimpleNamespace(supported_input_media_types=set())
         self.initial_inputs = []
+        self.system_inputs = []
 
     async def count_tokens(self, *args, **kwargs):
         return 1
@@ -41,6 +42,7 @@ class QueryModel(ChatModelBase):
                 "query_enterprise_jira"
             }
             self.initial_inputs.append(messages[-1].get_text_content())
+            self.system_inputs.append(messages[0].get_text_content())
             return ChatResponse(
                 content=[
                     ToolCallBlock(

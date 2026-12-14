@@ -6,8 +6,10 @@ include HUB_ENTERPRISE_zh.md
 include HUB_ENTERPRISE_RELEASE_zh.md
 include HUB_PROJECT_WORKSPACES_zh.md
 include HUB_PROJECT_HISTORY_zh.md
+include HUB_PROJECT_SKILLS_zh.md
 include HUB_ENTERPRISE_M447_M546_zh.md
 include HUB_ENTERPRISE_M547_M646_zh.md
 include HUB_ENTERPRISE_M647_M746_zh.md
+include HUB_ENTERPRISE_M747_M846_zh.md
 include HUB_OIDC_zh.md
 global-exclude __pycache__ *.py[cod] .DS_Store

@@ -3127,6 +3127,7 @@ export default function EnterprisePanel({
                 children: (
                   <EnterpriseProjects
                     admin={admin}
+                    skillsEnabled={settings.project_skills_enabled === true}
                     historyDays={settings.project_history_enabled
                       ? settings.project_history_retention_days ?? 30
                       : undefined}

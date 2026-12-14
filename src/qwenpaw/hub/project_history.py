@@ -15,11 +15,10 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
-from ..enterprise_chat import MAX_ENTERPRISE_READS, TURN_TTL_SECONDS
+from ..enterprise_chat import MAX_ENTERPRISE_READS, TURN_TTL_SECONDS, ReadOperation
 from .auth import HubUser
 from .database import connect_hub_database
 from .enterprise_projects import ProjectStore, ProjectTurn
-from .enterprise_reads import ReadOperation
 
 PROJECT_HISTORY_CIPHER = "ENTERPRISE_PROJECT_HISTORY_CIPHER"
 _HISTORY_LIMIT = 20
