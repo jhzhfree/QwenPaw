@@ -553,6 +553,13 @@ class RuntimeService:
             for name, availability in self._provisioner_availability.items()
         }
 
+    def disable_provisioner(self, name: str, reason: str) -> None:
+        """Keep an unusable runtime backend out of the current startup."""
+        self._provisioner_availability[name] = RuntimeProvisionerAvailability(
+            available=False,
+            reason=reason,
+        )
+
     def runtime_available(self) -> bool:
         """Return whether the configured default provisioner is safe to use."""
         availability = self._provisioner_availability[self.default_provisioner]

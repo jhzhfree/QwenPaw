@@ -40,12 +40,22 @@ class ModelListener:
             prefix="/api/hub",
         )
 
+    @staticmethod
+    def _local_address(host: str) -> ipaddress.IPv4Address:
+        address = ipaddress.IPv4Address(host)
+        if address.is_unspecified or address.is_multicast or address.is_global:
+            raise ValueError("Model listener requires local interface IPs")
+        return address
+
+    def check_host(self, host: str) -> None:
+        """Check that the host can bind the backend's advertised address."""
+        address = self._local_address(host)
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind((str(address), 0))
+
     def _bind(self, hosts):
-        addresses = {ipaddress.IPv4Address(host) for host in hosts}
-        if not addresses or any(
-            address.is_unspecified or address.is_multicast or address.is_global
-            for address in addresses
-        ):
+        addresses = {self._local_address(host) for host in hosts}
+        if not addresses:
             raise ValueError("Model listener requires local interface IPs")
         listeners = []
         try:

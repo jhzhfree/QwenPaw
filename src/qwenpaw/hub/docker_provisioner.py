@@ -24,6 +24,7 @@ from .provisioner import (
     RuntimeModelNetwork,
     RuntimeProvisioner,
     RuntimeProvisionerAvailability,
+    RuntimeProvisionerUnavailableError,
 )
 
 DOCKER_HUB_IMAGE = "docker.io/agentscope/qwenpaw"
@@ -119,7 +120,9 @@ class DockerRuntimeProvisioner(RuntimeProvisioner):
                 or address.is_global
             ):
                 return RuntimeModelNetwork(str(address), str(address))
-        raise RuntimeError("Docker bridge has no private IPv4 gateway")
+        raise RuntimeProvisionerUnavailableError(
+            "Docker bridge has no private IPv4 gateway",
+        )
 
     def configure(self, config: Mapping[str, object]) -> None:
         """Apply validated Docker defaults and resource limits."""

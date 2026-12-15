@@ -608,6 +608,29 @@ def test_unavailable_provisioner_keeps_control_plane_in_safe_mode(
         assert client.app.state.runtime_service.registry.list() == []
 
 
+def test_model_network_binding_failure_keeps_hub_available(
+    tmp_path: Path,
+) -> None:
+    with (
+        patch.object(
+            ModelListener,
+            "check_host",
+            side_effect=OSError("unbound address"),
+        ),
+        _client(tmp_path) as client,
+    ):
+        token = _register(client, "owner")
+        health = client.get("/api/hub/healthz", headers=_headers(token))
+
+        assert health.status_code == 200
+        assert health.json()["runtime_available"] is False
+        assert health.json()["provisioner_statuses"]["local"]["available"] is False
+        assert (
+            client.get("/api/runtime-probe", headers=_headers(token)).status_code
+            == 503
+        )
+
+
 @pytest.mark.parametrize("start_fails", [False, True])
 def test_health_starts_runtime_once_without_blocking_control_plane(
     tmp_path: Path,

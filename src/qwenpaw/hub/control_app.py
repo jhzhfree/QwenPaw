@@ -447,9 +447,22 @@ def create_hub_app(  # pylint: disable=too-many-statements
             model_networks.clear()
             for name, status in runtime_service.provisioner_statuses().items():
                 if status["available"]:
-                    model_networks[name] = await run_in_threadpool(
-                        runtime_service.provisioners[name].model_network,
-                    )
+                    try:
+                        network = await run_in_threadpool(
+                            runtime_service.provisioners[name].model_network,
+                        )
+                        await run_in_threadpool(
+                            model_listener.check_host,
+                            network.bind_host,
+                        )
+                    except (OSError, RuntimeProvisionerUnavailableError):
+                        runtime_service.disable_provisioner(
+                            name,
+                            "The Hub cannot bind this runtime's "
+                            "model network on the host.",
+                        )
+                    else:
+                        model_networks[name] = network
             bind_hosts = {item.bind_host for item in model_networks.values()}
             async with model_listener.serve(bind_hosts):
                 yield
