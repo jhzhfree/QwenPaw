@@ -1,5 +1,7 @@
 # 企业版联合发版前检测报告
 
+本页保留首轮预检记录。当前候选、已修正问题和放行结果见 [企业版联合发版复验](HUB_ENTERPRISE_RC_VALIDATION_zh.md)。
+
 检测日期为 2026-12-15（UTC）。范围包括 QwenPaw Hub、Octop、AKB 和 enterprise-mcp 的企业功能、安装制品及跨系统交付条件。
 
 **发布决定为暂缓正式发版。** AKB 的 52 项门禁中有 24 项失败。QwenPaw 全量控制台与 Octop 全量回归仍缺通过记录。企业真实目录、业务账套和双引擎检索须按交付范围验收。enterprise-mcp 的旧版升级与网关恢复分别取得通过记录。当前候选制品可用于隔离环境继续联调。 [验收用例](HUB_ENTERPRISE_RELEASE_CASES_zh.md)

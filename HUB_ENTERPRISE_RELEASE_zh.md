@@ -2,6 +2,8 @@
 
 联合发版时以当轮候选提交、实际验证记录和目标企业验收为依据。当前四工程检测结论和可复测用例已单独记录。 [发版前检测报告](HUB_ENTERPRISE_PRE_RELEASE_zh.md) · [发版验收用例](HUB_ENTERPRISE_RELEASE_CASES_zh.md)
 
+当前四工程候选制品和验收记录见 [企业版联合发版复验](HUB_ENTERPRISE_RC_VALIDATION_zh.md)。
+
 身份与会话方面的后续交付见 [企业单点登录 RC2](HUB_OIDC_zh.md) 和 [M447–M546 验收记录](HUB_ENTERPRISE_M447_M546_zh.md)。
 
 项目授权、员工笔记和项目查询回执见 [企业项目工作区 RC3](HUB_PROJECT_WORKSPACES_zh.md) 和 [M547–M646 验收记录](HUB_ENTERPRISE_M547_M646_zh.md)。
