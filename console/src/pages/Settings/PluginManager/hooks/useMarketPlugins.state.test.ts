@@ -261,8 +261,10 @@ describe("useMarketPlugins list failure handling", () => {
 
     act(() => result.current.handleRefresh());
 
-    await waitFor(() => expect(result.current.error).toBeNull());
-    expect(result.current.plugins).toHaveLength(2);
+    await waitFor(() => {
+      expect(result.current.plugins).toHaveLength(2);
+      expect(result.current.error).toBeNull();
+    });
   });
 
   it("treats an aborted in-flight list request as stale and drops it", async () => {

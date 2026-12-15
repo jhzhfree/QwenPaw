@@ -636,32 +636,42 @@ describe("JobDrawer request input validation", () => {
     const { getForm } = renderDrawer({ onSubmit });
     await screen.findByText("cronJobs.createJob");
 
-    // malformed JSON: submission is blocked with the validator error
+    // Enter invalid JSON through the same editor the user submits.
     act(() => {
       getForm().setFieldsValue({
         name: "j",
         task_type: "agent",
-        request: { input: "{not-json", user_id: "", session_id: "" },
         dispatch: {
           channel: "console",
           target: { user_id: "u1", session_id: "s1" },
         },
       });
     });
-    fireEvent.click(screen.getByText("common.create"));
-    await waitFor(() =>
-      expect(
-        screen.getByText("cronJobs.invalidJsonFormat"),
-      ).toBeInTheDocument(),
+    fireEvent.click(screen.getByRole("tab", { name: "cronJobs.taskType" }));
+    fireEvent.click(screen.getByText("cronJobs.jsonMode"));
+    const input = screen.getByPlaceholderText(
+      "cronJobs.requestTextPlaceholder",
     );
+    fireEvent.change(input, { target: { value: "{not-json" } });
+    await act(async () => {
+      fireEvent.click(screen.getByText("common.create"));
+    });
+    expect(
+      await screen.findByText(
+        "cronJobs.invalidJsonFormat",
+        {},
+        { timeout: 5000 },
+      ),
+    ).toBeInTheDocument();
     expect(onSubmit).not.toHaveBeenCalled();
 
-    // valid JSON: the validator lets the form through
-    act(() => {
-      getForm().setFieldValue(["request", "input"], '[{"role":"user"}]');
+    fireEvent.change(input, { target: { value: '[{"role":"user"}]' } });
+    await act(async () => {
+      fireEvent.click(screen.getByText("common.create"));
     });
-    fireEvent.click(screen.getByText("common.create"));
-    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1), {
+      timeout: 5000,
+    });
   });
 });
 

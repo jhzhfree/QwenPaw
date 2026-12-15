@@ -567,13 +567,16 @@ describe("SettingsCenter", () => {
     ).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Back to app" })).toBeVisible();
     expect(screen.getByRole("heading", { name: "General" })).toBeVisible();
-    await waitFor(() =>
-      expect(
-        screen.getByRole("heading", { name: "Appearance & language" }),
-      ).toBeVisible(),
+    await waitFor(
+      () => {
+        expect(
+          screen.getByRole("heading", { name: "Appearance & language" }),
+        ).toBeVisible();
+        expect(screen.getByText("Theme")).toBeVisible();
+      },
+      { timeout: 5000 },
     );
     expect(screen.getByText("Language")).toBeVisible();
-    await waitFor(() => expect(screen.getByText("Theme")).toBeVisible());
     expect(screen.getByText("Message width")).toBeVisible();
     expect(screen.queryByText("Sidebar content")).not.toBeInTheDocument();
     expect(

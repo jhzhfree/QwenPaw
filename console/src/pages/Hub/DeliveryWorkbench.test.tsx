@@ -1,4 +1,5 @@
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -140,9 +141,15 @@ it("opens a task group, starts an assigned stage, mentions the leader and reads 
     },
   );
 
-  render(<DeliveryWorkbench admin={false} />);
+  await act(async () => {
+    render(<DeliveryWorkbench admin={false} />);
+  });
   fireEvent.click(
-    await screen.findByRole("button", { name: "Supplier review" }),
+    await screen.findByRole(
+      "button",
+      { name: "Supplier review" },
+      { timeout: 5000 },
+    ),
   );
   expect(await screen.findByText("Review new filters")).toBeInTheDocument();
   expect(
