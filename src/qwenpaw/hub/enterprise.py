@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Employee-scoped access to managed knowledge and business services."""
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ import os
 import re
 import ssl
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -39,11 +40,26 @@ from starlette.concurrency import run_in_threadpool
 from ..enterprise_chat import QUERY_ID_PATTERN
 from .auth import HubAuthService, HubSession, HubUser
 from .credentials import TenantCredentialVault
-from .employee_preferences import GitLabFavoriteStore, JiraBookmarkStore, KnowledgePresetStore
+from .employee_preferences import (
+    GitLabFavoriteStore,
+    JiraBookmarkStore,
+    KnowledgePresetStore,
+)
 from .gitlab import (
-    GITLAB_TOOL_FLAGS, MERGE_DETAIL_TOOL, MERGE_REQUEST_TOOL, PIPELINE_TOOL, PROJECT_ID_PATTERN, PROJECT_TOOL,
-    GitLabMergeDetail, GitLabMergeRequestPage, GitLabMergeRequestQuery, GitLabPipelinePage,
-    GitLabPipelineQuery, GitLabProjectId, GitLabProjectSummary, parse_result,
+    GITLAB_TOOL_FLAGS,
+    MERGE_DETAIL_TOOL,
+    MERGE_REQUEST_TOOL,
+    PIPELINE_TOOL,
+    PROJECT_ID_PATTERN,
+    PROJECT_TOOL,
+    GitLabMergeDetail,
+    GitLabMergeRequestPage,
+    GitLabMergeRequestQuery,
+    GitLabPipelinePage,
+    GitLabPipelineQuery,
+    GitLabProjectId,
+    GitLabProjectSummary,
+    parse_result,
 )
 from .oa_follow_up import follow_up_page
 from .oa_requests import (
@@ -70,7 +86,11 @@ _JIRA_MAX_OFFSET = 990
 _KNOWLEDGE_BASE_LIMIT = 4
 _KNOWLEDGE_CHUNK_LIMIT = 5
 _KNOWLEDGE_QUEUE_WAIT = 2
-_KNOWLEDGE_FAILURES = {403: "access_denied", 429: "rate_limited", 502: "unavailable"}
+_KNOWLEDGE_FAILURES = {
+    403: "access_denied",
+    429: "rate_limited",
+    502: "unavailable",
+}
 _EXCERPT_LENGTH = 1200
 _EVIDENCE_CODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
 _OA_STATES = (
@@ -91,7 +111,8 @@ Project = Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]{0,49}$")]
 KnowledgeBaseId = Annotated[str, StringConstraints(pattern=_BASE)]
 JiraIssueId = Annotated[str, StringConstraints(pattern=_JIRA_ISSUE)]
 Comment = Annotated[
-    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=256),
 ]
 
 
@@ -129,24 +150,49 @@ class EnterpriseSettings(BaseModel):
     project_history_enabled: bool = Field(default=False, strict=True)
     project_skills_enabled: bool = Field(default=False, strict=True)
     project_delivery_enabled: bool = Field(default=False, strict=True)
-    project_delivery_gitlab_execution_enabled: bool = Field(default=False, strict=True)
-    project_delivery_block_reminder_hours: int = Field(default=24, ge=1, le=720, strict=True)
-    project_history_retention_days: int = Field(default=30, ge=1, le=90, strict=True)
+    project_delivery_gitlab_execution_enabled: bool = Field(
+        default=False,
+        strict=True,
+    )
+    project_delivery_block_reminder_hours: int = Field(
+        default=24,
+        ge=1,
+        le=720,
+        strict=True,
+    )
+    project_history_retention_days: int = Field(
+        default=30,
+        ge=1,
+        le=90,
+        strict=True,
+    )
 
     @model_validator(mode="after")
     def project_model_policy(self):
         if self.project_workspaces_enabled and (
             not self.chat_tools_enabled or self.chat_model_id is None
         ):
-            raise ValueError("Project workspaces require enterprise queries and an organization model")
-        if self.project_history_enabled and not self.project_workspaces_enabled:
+            raise ValueError(
+                "Project workspaces require enterprise queries and an organization model",
+            )
+        if (
+            self.project_history_enabled
+            and not self.project_workspaces_enabled
+        ):
             raise ValueError("Project history requires project workspaces")
         if self.project_skills_enabled and not self.project_workspaces_enabled:
             raise ValueError("Project skills require project workspaces")
-        if self.project_delivery_enabled and not self.project_workspaces_enabled:
+        if (
+            self.project_delivery_enabled
+            and not self.project_workspaces_enabled
+        ):
             raise ValueError("Project delivery requires project workspaces")
-        if self.project_delivery_gitlab_execution_enabled and (not self.project_delivery_enabled or not self.gitlab_endpoint):
-            raise ValueError("Test delivery requires project delivery and a GitLab MCP endpoint")
+        if self.project_delivery_gitlab_execution_enabled and (
+            not self.project_delivery_enabled or not self.gitlab_endpoint
+        ):
+            raise ValueError(
+                "Test delivery requires project delivery and a GitLab MCP endpoint",
+            )
         return self
 
 
@@ -156,7 +202,9 @@ class KnowledgeQuery(BaseModel):
     question: Annotated[
         str,
         StringConstraints(
-            strip_whitespace=True, min_length=1, max_length=2048
+            strip_whitespace=True,
+            min_length=1,
+            max_length=2048,
         ),
     ]
     base: KnowledgeBaseId | None = None
@@ -164,20 +212,38 @@ class KnowledgeQuery(BaseModel):
 
 class KnowledgeExcerptQuery(KnowledgeQuery):
     bases: list[KnowledgeBaseId] | None = Field(
-        default=None, min_length=1, max_length=_KNOWLEDGE_BASE_LIMIT,
+        default=None,
+        min_length=1,
+        max_length=_KNOWLEDGE_BASE_LIMIT,
     )
-    top_k: int = Field(default=_KNOWLEDGE_CHUNK_LIMIT, strict=True, ge=1, le=_KNOWLEDGE_CHUNK_LIMIT)
+    top_k: int = Field(
+        default=_KNOWLEDGE_CHUNK_LIMIT,
+        strict=True,
+        ge=1,
+        le=_KNOWLEDGE_CHUNK_LIMIT,
+    )
 
 
 class KnowledgePresetName(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+    name: Annotated[
+        str,
+        StringConstraints(strip_whitespace=True, min_length=1, max_length=80),
+    ]
 
 
 class KnowledgePresetCreate(KnowledgePresetName):
-    bases: list[KnowledgeBaseId] = Field(default_factory=list, max_length=_KNOWLEDGE_BASE_LIMIT)
-    top_k: int = Field(default=_KNOWLEDGE_CHUNK_LIMIT, strict=True, ge=1, le=_KNOWLEDGE_CHUNK_LIMIT)
+    bases: list[KnowledgeBaseId] = Field(
+        default_factory=list,
+        max_length=_KNOWLEDGE_BASE_LIMIT,
+    )
+    top_k: int = Field(
+        default=_KNOWLEDGE_CHUNK_LIMIT,
+        strict=True,
+        ge=1,
+        le=_KNOWLEDGE_CHUNK_LIMIT,
+    )
 
 
 class KnowledgePresetScope(BaseModel):
@@ -217,12 +283,19 @@ def _excerpt(item: object) -> KnowledgeExcerpt | None:
     evidence = source.get("evidence_code")
     return KnowledgeExcerpt(
         content=content[:_EXCERPT_LENGTH],
-        truncated=item.get("truncated") is True or len(content) > _EXCERPT_LENGTH,
-        title=title[:200] if isinstance(title, str) and title.strip() else None,
-        source_name=name[:200] if isinstance(name, str) and name.strip() else None,
+        truncated=item.get("truncated") is True
+        or len(content) > _EXCERPT_LENGTH,
+        title=title[:200]
+        if isinstance(title, str) and title.strip()
+        else None,
+        source_name=name[:200]
+        if isinstance(name, str) and name.strip()
+        else None,
         page_no=page if type(page) is int and 0 < page < 2**31 else None,
         evidence_code=(
-            evidence if isinstance(evidence, str) and _EVIDENCE_CODE.fullmatch(evidence) else None
+            evidence
+            if isinstance(evidence, str) and _EVIDENCE_CODE.fullmatch(evidence)
+            else None
         ),
     )
 
@@ -392,7 +465,8 @@ class EnterpriseAccess:
     ):
         self.settings = settings
         self.issuer = _https(
-            settings.issuer, r"/(?:[A-Za-z0-9._-]+/)*identity"
+            settings.issuer,
+            r"/(?:[A-Za-z0-9._-]+/)*identity",
         )
         key = serialization.load_pem_private_key(
             _file_text(settings.signing_key_file).encode(),
@@ -400,7 +474,7 @@ class EnterpriseAccess:
         )
         if not isinstance(key, RSAPrivateKey) or key.key_size < 2048:
             raise ValueError(
-                "Enterprise signing requires an RSA key of at least 2048 bits"
+                "Enterprise signing requires an RSA key of at least 2048 bits",
             )
         self.key = key
         numbers = key.public_key().public_numbers()
@@ -408,7 +482,7 @@ class EnterpriseAccess:
             self.key.public_key().public_bytes(
                 serialization.Encoding.DER,
                 serialization.PublicFormat.SubjectPublicKeyInfo,
-            )
+            ),
         ).hexdigest()
 
         def unsigned(value: int) -> str:
@@ -430,7 +504,8 @@ class EnterpriseAccess:
         )
         self.endpoints = {
             kind: _https(
-                endpoint, r"/mcp/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*/modern"
+                endpoint,
+                r"/mcp/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*/modern",
             )
             for kind, endpoint in (
                 ("jira", settings.jira_endpoint),
@@ -441,19 +516,22 @@ class EnterpriseAccess:
         }
         self.jira_browse_url = (
             _https(settings.jira_browse_url, r"(?:/[A-Za-z0-9_-]+)*/?")
-            if settings.jira_browse_url is not None else None
+            if settings.jira_browse_url is not None
+            else None
         )
         self.gitlab_browse_url = (
             _https(settings.gitlab_browse_url, r"(?:/[A-Za-z0-9_-]+)*/?")
-            if settings.gitlab_browse_url is not None else None
+            if settings.gitlab_browse_url is not None
+            else None
         )
         if self.endpoints and not re.fullmatch(
-            r"[A-Za-z0-9_-]{43,128}", self.status_secret
+            r"[A-Za-z0-9_-]{43,128}",
+            self.status_secret,
         ):
             raise ValueError("MCP requires a dedicated workload status secret")
         self.knowledge = settings.knowledge
         self._knowledge_slots = asyncio.Semaphore(
-            self.knowledge.retrieval_concurrency if self.knowledge else 1
+            self.knowledge.retrieval_concurrency if self.knowledge else 1,
         )
         self.akb_origin = (
             _https(self.knowledge.origin, r"/") if self.knowledge else None
@@ -462,7 +540,8 @@ class EnterpriseAccess:
             _file_text(self.knowledge.api_key_file) if self.knowledge else ""
         )
         if self.knowledge and not re.fullmatch(
-            r"[A-Za-z0-9_-]{1,256}", self.akb_key
+            r"[A-Za-z0-9_-]{1,256}",
+            self.akb_key,
         ):
             raise ValueError("Invalid AKB credential")
         if not self.endpoints and self.knowledge is None:
@@ -472,7 +551,8 @@ class EnterpriseAccess:
 
     @classmethod
     def from_environment(
-        cls, transport: httpx.AsyncBaseTransport | None = None
+        cls,
+        transport: httpx.AsyncBaseTransport | None = None,
     ) -> EnterpriseAccess | None:
         file = os.getenv("QWENPAW_HUB_ENTERPRISE_CONFIG_FILE", "").strip()
         if not file:
@@ -484,11 +564,15 @@ class EnterpriseAccess:
 
     def generation(self, user: HubUser) -> str:
         return hashlib.sha256(
-            f"{self.issuer}:{user.user_id}:{user.auth_source}:{user.token_version}".encode()
+            f"{self.issuer}:{user.user_id}:{user.auth_source}:{user.token_version}".encode(),
         ).hexdigest()
 
     def _token(
-        self, session: HubSession, audience: str, *, akb: bool = False
+        self,
+        session: HubSession,
+        audience: str,
+        *,
+        akb: bool = False,
     ) -> str:
         now = int(time.time())
         expires = min(now + 60, session.expires_at)
@@ -524,7 +608,11 @@ class EnterpriseAccess:
         )
 
     async def _json(
-        self, verb: str, url: str, headers: dict[str, str], payload=None
+        self,
+        verb: str,
+        url: str,
+        headers: dict[str, str],
+        payload=None,
     ) -> dict[str, Any]:
         try:
             async with httpx.AsyncClient(
@@ -535,11 +623,15 @@ class EnterpriseAccess:
                 transport=self.transport,
             ) as client:
                 async with client.stream(
-                    verb, url, headers=headers, json=payload
+                    verb,
+                    url,
+                    headers=headers,
+                    json=payload,
                 ) as response:
                     if response.status_code in (401, 403, 404):
                         raise HTTPException(
-                            status_code=403, detail="Enterprise access denied"
+                            status_code=403,
+                            detail="Enterprise access denied",
                         )
                     if response.status_code == 429:
                         raise HTTPException(
@@ -551,7 +643,7 @@ class EnterpriseAccess:
                     async for chunk in response.aiter_bytes():
                         if len(raw) + len(chunk) > _LIMIT:
                             raise ValueError(
-                                "Enterprise response exceeded limit"
+                                "Enterprise response exceeded limit",
                             )
                         raw.extend(chunk)
             body = json.loads(raw)
@@ -559,16 +651,19 @@ class EnterpriseAccess:
                 return body
         except (httpx.HTTPError, ValueError, UnicodeError) as error:
             raise HTTPException(
-                status_code=502, detail="Enterprise service unavailable"
+                status_code=502,
+                detail="Enterprise service unavailable",
             ) from error
         raise HTTPException(
-            status_code=502, detail="Invalid enterprise response"
+            status_code=502,
+            detail="Invalid enterprise response",
         )
 
     async def _akb(self, session: HubSession, path: str, payload=None):
         if self.knowledge is None:
             raise HTTPException(
-                status_code=404, detail="AKB is not configured"
+                status_code=404,
+                detail="AKB is not configured",
             )
         response = await self._json(
             "GET" if payload is None else "POST",
@@ -576,7 +671,9 @@ class EnterpriseAccess:
             {
                 "X-API-Key": self.akb_key,
                 "X-QwenPaw-Identity": self._token(
-                    session, self.knowledge.audience, akb=True
+                    session,
+                    self.knowledge.audience,
+                    akb=True,
                 ),
             },
             payload,
@@ -606,12 +703,18 @@ class EnterpriseAccess:
         ]
 
     async def _select_knowledge_bases(
-        self, session: HubSession, question: str, requested: list[str] | None,
-        *, restricted_bases: frozenset[str] | None = None,
+        self,
+        session: HubSession,
+        question: str,
+        requested: list[str] | None,
+        *,
+        restricted_bases: frozenset[str] | None = None,
     ) -> tuple[list[dict], int]:
         entries = await self.bases(session)
         if restricted_bases is not None:
-            entries = [entry for entry in entries if entry["id"] in restricted_bases]
+            entries = [
+                entry for entry in entries if entry["id"] in restricted_bases
+            ]
         if requested is not None:
             index = {entry["id"]: entry for entry in entries}
             if any(base not in index for base in requested):
@@ -620,16 +723,28 @@ class EnterpriseAccess:
         terms = _terms(question)
         entries.sort(
             key=lambda base: -len(
-                terms & _terms(f"{base['name']} {base['description']}")
-            )
+                terms & _terms(f"{base['name']} {base['description']}"),
+            ),
         )
-        return entries[:_KNOWLEDGE_BASE_LIMIT], max(0, len(entries) - _KNOWLEDGE_BASE_LIMIT)
+        return entries[:_KNOWLEDGE_BASE_LIMIT], max(
+            0,
+            len(entries) - _KNOWLEDGE_BASE_LIMIT,
+        )
 
     async def _knowledge_chunks(
-        self, session: HubSession, question: str, base: str, *, excerpt: bool, top_k: int,
+        self,
+        session: HubSession,
+        question: str,
+        base: str,
+        *,
+        excerpt: bool,
+        top_k: int,
     ) -> list:
         try:
-            await asyncio.wait_for(self._knowledge_slots.acquire(), _KNOWLEDGE_QUEUE_WAIT)
+            await asyncio.wait_for(
+                self._knowledge_slots.acquire(),
+                _KNOWLEDGE_QUEUE_WAIT,
+            )
         except TimeoutError as error:
             raise HTTPException(429, "Knowledge retrieval is busy") from error
         try:
@@ -640,79 +755,135 @@ class EnterpriseAccess:
             )
         finally:
             self._knowledge_slots.release()
-        if not isinstance(data, dict) or not isinstance(data.get("chunks"), list):
+        if not isinstance(data, dict) or not isinstance(
+            data.get("chunks"),
+            list,
+        ):
             raise HTTPException(502, "Invalid AKB retrieval")
         return data["chunks"][:top_k]
 
     async def _retrieve_knowledge(
-        self, session: HubSession, question: str, selected: list[dict], *, excerpt: bool,
+        self,
+        session: HubSession,
+        question: str,
+        selected: list[dict],
+        *,
+        excerpt: bool,
         top_k: int = _KNOWLEDGE_CHUNK_LIMIT,
     ) -> dict:
-
         async def retrieve(entry):
             chunks = await self._knowledge_chunks(
-                session, question, entry["id"], excerpt=excerpt, top_k=top_k,
+                session,
+                question,
+                entry["id"],
+                excerpt=excerpt,
+                top_k=top_k,
             )
             if excerpt:
-                chunks = [value.model_dump(exclude_none=True)
-                          for chunk in chunks if (value := _excerpt(chunk)) is not None]
+                chunks = [
+                    value.model_dump(exclude_none=True)
+                    for chunk in chunks
+                    if (value := _excerpt(chunk)) is not None
+                ]
             return {"base": entry, "chunks": chunks}
 
         results = await asyncio.gather(
-            *(retrieve(entry) for entry in selected), return_exceptions=True
+            *(retrieve(entry) for entry in selected),
+            return_exceptions=True,
         )
         completed, failures = [], []
         for entry, result in zip(selected, results):
-            if isinstance(result, HTTPException) and result.status_code in _KNOWLEDGE_FAILURES:
-                failures.append({
-                    "base_id": entry["id"],
-                    "status": result.status_code,
-                    "reason": _KNOWLEDGE_FAILURES[result.status_code],
-                })
+            if (
+                isinstance(result, HTTPException)
+                and result.status_code in _KNOWLEDGE_FAILURES
+            ):
+                failures.append(
+                    {
+                        "base_id": entry["id"],
+                        "status": result.status_code,
+                        "reason": _KNOWLEDGE_FAILURES[result.status_code],
+                    },
+                )
             elif isinstance(result, BaseException):
                 raise result
             else:
                 completed.append(result)
         if failures and not completed and not excerpt:
             raise results[0]
-        response = {"results": completed, "unavailable": [item["base_id"] for item in failures]}
+        response = {
+            "results": completed,
+            "unavailable": [item["base_id"] for item in failures],
+        }
         if excerpt:
             response["failures"] = failures
         return response
 
     async def search(
-        self, session: HubSession, query: KnowledgeQuery,
-        *, restricted_bases: frozenset[str] | None = None,
+        self,
+        session: HubSession,
+        query: KnowledgeQuery,
+        *,
+        restricted_bases: frozenset[str] | None = None,
     ):
         selected, _ = await self._select_knowledge_bases(
-            session, query.question, [query.base] if query.base else None,
+            session,
+            query.question,
+            [query.base] if query.base else None,
             restricted_bases=restricted_bases,
         )
         if restricted_bases is not None and not selected:
-            raise HTTPException(403, "No project knowledge bases are accessible")
+            raise HTTPException(
+                403,
+                "No project knowledge bases are accessible",
+            )
         return await self._retrieve_knowledge(
-            session, query.question, selected, excerpt=False,
+            session,
+            query.question,
+            selected,
+            excerpt=False,
         )
 
-    async def plan_excerpts(self, session: HubSession, query: KnowledgeExcerptQuery) -> dict:
+    async def plan_excerpts(
+        self,
+        session: HubSession,
+        query: KnowledgeExcerptQuery,
+    ) -> dict:
         if query.bases is not None and (
             query.base or len(set(query.bases)) != len(query.bases)
         ):
-            raise HTTPException(422, "Choose unique knowledge bases using one selector")
+            raise HTTPException(
+                422,
+                "Choose unique knowledge bases using one selector",
+            )
         requested = [query.base] if query.base else query.bases
         selected, omitted = await self._select_knowledge_bases(
-            session, query.question, requested,
+            session,
+            query.question,
+            requested,
         )
         if self.knowledge and self.knowledge.fixed_base:
             mode = "fixed"
         else:
             mode = "selected" if requested is not None else "automatic"
-        return {"selected": selected, "omitted": omitted, "mode": mode, "top_k": query.top_k}
+        return {
+            "selected": selected,
+            "omitted": omitted,
+            "mode": mode,
+            "top_k": query.top_k,
+        }
 
-    async def search_excerpts(self, session: HubSession, query: KnowledgeExcerptQuery):
+    async def search_excerpts(
+        self,
+        session: HubSession,
+        query: KnowledgeExcerptQuery,
+    ):
         scope = await self.plan_excerpts(session, query)
         result = await self._retrieve_knowledge(
-            session, query.question, scope["selected"], excerpt=True, top_k=query.top_k,
+            session,
+            query.question,
+            scope["selected"],
+            excerpt=True,
+            top_k=query.top_k,
         )
         return {**scope, **result}
 
@@ -764,12 +935,17 @@ class EnterpriseAccess:
             return result
         if isinstance(reply.get("error"), dict):
             raise HTTPException(
-                status_code=403, detail="Enterprise operation unavailable"
+                status_code=403,
+                detail="Enterprise operation unavailable",
             )
         raise HTTPException(status_code=502, detail="Invalid MCP result")
 
     async def tool(
-        self, session: HubSession, service: str, name: str, arguments: dict
+        self,
+        session: HubSession,
+        service: str,
+        name: str,
+        arguments: dict,
     ):
         reply = await self.rpc(
             session,
@@ -781,7 +957,8 @@ class EnterpriseAccess:
         data = reply.get("structuredContent")
         if not isinstance(data, dict):
             raise HTTPException(
-                status_code=502, detail="Invalid MCP tool result"
+                status_code=502,
+                detail="Invalid MCP tool result",
             )
         return data
 
@@ -791,7 +968,7 @@ class EnterpriseAccess:
         service: str,
         *,
         metadata: dict[str, Any] | None = None,
-    ) -> AsyncIterator[dict[str, Any]]:
+    ) -> AsyncGenerator[dict[str, Any], None]:
         params: dict[str, Any] = {"_meta": metadata} if metadata else {}
         seen: set[str] = set()
         for _ in range(10):
@@ -821,63 +998,147 @@ class EnterpriseAccess:
                 )
             arguments["issue_key"] = query.issue
             return await self.tool(
-                session, "jira", "get_jira_issue", arguments,
+                session,
+                "jira",
+                "get_jira_issue",
+                arguments,
             )
         return await self.tool(session, "jira", "list_jira_issues", arguments)
 
     async def gitlab_projects(self, session: HubSession) -> list[dict]:
         found: dict[str, set[str]] = {}
         async for tool in self.listed_tools(
-            session, "gitlab", metadata={"io.enterprisemcp/includeGitLabProjectGrants": True},
+            session,
+            "gitlab",
+            metadata={"io.enterprisemcp/includeGitLabProjectGrants": True},
         ):
             name, meta = tool.get("name"), tool.get("_meta")
-            if (name not in GITLAB_TOOL_FLAGS.values() or not isinstance(meta, dict)
-                    or meta.get("io.enterprisemcp/invocationGranted") is not True):
+            if (
+                not isinstance(name, str)
+                or name not in GITLAB_TOOL_FLAGS.values()
+                or not isinstance(meta, dict)
+                or meta.get("io.enterprisemcp/invocationGranted") is not True
+            ):
                 continue
             projects = meta.get("io.enterprisemcp/gitlabProjectGrants")
             if isinstance(projects, list):
                 for project in projects:
-                    if isinstance(project, str) and re.fullmatch(PROJECT_ID_PATTERN, project):
+                    if isinstance(project, str) and re.fullmatch(
+                        PROJECT_ID_PATTERN,
+                        project,
+                    ):
                         found.setdefault(project, set()).add(name)
         return [
-            {"project_id": project, **{flag: tool in tools for flag, tool in GITLAB_TOOL_FLAGS.items()}}
-            for project, tools in sorted(found.items(), key=lambda item: int(item[0]))
+            {
+                "project_id": project,
+                **{
+                    flag: tool in tools
+                    for flag, tool in GITLAB_TOOL_FLAGS.items()
+                },
+            }
+            for project, tools in sorted(
+                found.items(),
+                key=lambda item: int(item[0]),
+            )
         ]
 
-    async def gitlab_project(self, session: HubSession, project: str) -> GitLabProjectSummary:
-        data = await self.tool(session, "gitlab", PROJECT_TOOL, {"asset_id": project})
+    async def gitlab_project(
+        self,
+        session: HubSession,
+        project: str,
+    ) -> GitLabProjectSummary:
+        data = await self.tool(
+            session,
+            "gitlab",
+            PROJECT_TOOL,
+            {"asset_id": project},
+        )
         return parse_result(GitLabProjectSummary, data, project)
 
-    async def gitlab_merge_requests(self, session: HubSession, query: GitLabMergeRequestQuery) -> GitLabMergeRequestPage:
-        data = await self.tool(session, "gitlab", MERGE_REQUEST_TOOL, {
-            "asset_id": query.project, "page": query.page, "state": query.state,
-        })
+    async def gitlab_merge_requests(
+        self,
+        session: HubSession,
+        query: GitLabMergeRequestQuery,
+    ) -> GitLabMergeRequestPage:
+        data = await self.tool(
+            session,
+            "gitlab",
+            MERGE_REQUEST_TOOL,
+            {
+                "asset_id": query.project,
+                "page": query.page,
+                "state": query.state,
+            },
+        )
         result = parse_result(GitLabMergeRequestPage, data, query.project)
         keys = {item.iid for item in result.merge_requests}
-        if (result.page != query.page or len(keys) != len(result.merge_requests)
-                or (result.has_more and (not keys or result.page == 100))
-                or (query.state != "all" and any(item.state != query.state for item in result.merge_requests))):
-            raise HTTPException(502, "GitLab results do not match the requested page")
+        if (
+            result.page != query.page
+            or len(keys) != len(result.merge_requests)
+            or (result.has_more and (not keys or result.page == 100))
+            or (
+                query.state != "all"
+                and any(
+                    item.state != query.state for item in result.merge_requests
+                )
+            )
+        ):
+            raise HTTPException(
+                502,
+                "GitLab results do not match the requested page",
+            )
         return result
 
-    async def gitlab_merge_detail(self, session: HubSession, project: str, iid: str) -> GitLabMergeDetail:
-        data = await self.tool(session, "gitlab", MERGE_DETAIL_TOOL, {"asset_id": project, "iid": iid})
+    async def gitlab_merge_detail(
+        self,
+        session: HubSession,
+        project: str,
+        iid: str,
+    ) -> GitLabMergeDetail:
+        data = await self.tool(
+            session,
+            "gitlab",
+            MERGE_DETAIL_TOOL,
+            {"asset_id": project, "iid": iid},
+        )
         result = parse_result(GitLabMergeDetail, data, project)
         if result.iid != iid:
-            raise HTTPException(502, "GitLab response does not match the merge request")
+            raise HTTPException(
+                502,
+                "GitLab response does not match the merge request",
+            )
         return result
 
-    async def gitlab_pipelines(self, session: HubSession, query: GitLabPipelineQuery) -> GitLabPipelinePage:
-        data = await self.tool(session, "gitlab", PIPELINE_TOOL, {
-            "asset_id": query.project, **query.model_dump(exclude={"project"}, exclude_none=True),
-        })
+    async def gitlab_pipelines(
+        self,
+        session: HubSession,
+        query: GitLabPipelineQuery,
+    ) -> GitLabPipelinePage:
+        data = await self.tool(
+            session,
+            "gitlab",
+            PIPELINE_TOOL,
+            {
+                "asset_id": query.project,
+                **query.model_dump(exclude={"project"}, exclude_none=True),
+            },
+        )
         result = parse_result(GitLabPipelinePage, data, query.project)
         rows = result.pipelines
-        if (result.page != query.page or len({row.id for row in rows}) != len(rows)
-                or (result.has_more and (not rows or query.page == 100))
-                or any((query.status is not None and row.status != query.status)
-                       or (query.ref is not None and row.ref != query.ref) for row in rows)):
-            raise HTTPException(502, "GitLab results do not match the requested pipelines")
+        if (
+            result.page != query.page
+            or len({row.id for row in rows}) != len(rows)
+            or (result.has_more and (not rows or query.page == 100))
+            or any(
+                (query.status is not None and row.status != query.status)
+                or (query.ref is not None and row.ref != query.ref)
+                for row in rows
+            )
+        ):
+            raise HTTPException(
+                502,
+                "GitLab results do not match the requested pipelines",
+            )
         return result
 
 
@@ -894,18 +1155,27 @@ def enterprise_router(
             vault.database_path,
             f"{access.issuer}\n{access.settings.instance}\n{access.akb_origin}\n{access.knowledge.audience}",
         )
-        if access.knowledge else None
+        if access.knowledge
+        else None
     )
-    jira = access.endpoints.get("jira")
+    jira_endpoint = access.endpoints.get("jira")
     bookmarks = (
-        JiraBookmarkStore(vault.database_path, f"{access.issuer}\n{access.settings.instance}\n{jira}")
-        if jira else None
+        JiraBookmarkStore(
+            vault.database_path,
+            f"{access.issuer}\n{access.settings.instance}\n{jira_endpoint}",
+        )
+        if jira_endpoint
+        else None
     )
     jira_bookmark_slots = asyncio.Semaphore(4)
     gitlab = access.endpoints.get("gitlab")
     favorites = (
-        GitLabFavoriteStore(vault.database_path, f"{access.issuer}\n{access.settings.instance}\n{gitlab}")
-        if gitlab else None
+        GitLabFavoriteStore(
+            vault.database_path,
+            f"{access.issuer}\n{access.settings.instance}\n{gitlab}",
+        )
+        if gitlab
+        else None
     )
     oa_status_slots = asyncio.Semaphore(4)
     oa = access.endpoints.get("oa")
@@ -942,28 +1212,61 @@ def enterprise_router(
     def private_response(response: Response) -> None:
         response.headers["Cache-Control"] = "private, no-store"
 
-    async def validate_preset_scope(session: HubSession, bases: list[str]) -> None:
+    async def validate_preset_scope(
+        session: HubSession,
+        bases: list[str],
+    ) -> None:
         if len(set(bases)) != len(bases):
-            raise HTTPException(422, "Knowledge presets require unique libraries")
+            raise HTTPException(
+                422,
+                "Knowledge presets require unique libraries",
+            )
         if bases:
             await access._select_knowledge_bases(session, "", bases)
 
-    @router.get("/api/hub/enterprise/knowledge/presets", dependencies=[Depends(private_response)])
+    @router.get(
+        "/api/hub/enterprise/knowledge/presets",
+        dependencies=[Depends(private_response)],
+    )
     def list_presets(session: HubSession = Depends(require_session)) -> dict:
         return {"items": preset_store().list(session.user.user_id)}
 
-    @router.post("/api/hub/enterprise/knowledge/presets", status_code=201,
-                 dependencies=[Depends(private_response)])
-    async def create_preset(body: KnowledgePresetCreate, session: HubSession = Depends(require_session)) -> dict:
+    @router.post(
+        "/api/hub/enterprise/knowledge/presets",
+        status_code=201,
+        dependencies=[Depends(private_response)],
+    )
+    async def create_preset(
+        body: KnowledgePresetCreate,
+        session: HubSession = Depends(require_session),
+    ) -> dict:
         store = preset_store()
         await validate_preset_scope(session, body.bases)
-        return await run_in_threadpool(store.create, session.user.user_id, body.name, body.bases, body.top_k)
+        return await run_in_threadpool(
+            store.create,
+            session.user.user_id,
+            body.name,
+            body.bases,
+            body.top_k,
+        )
 
-    @router.get("/api/hub/enterprise/knowledge/presets/{key}/scope", dependencies=[Depends(private_response)])
-    async def inspect_preset_scope(key: UUID4, session: HubSession = Depends(require_session)) -> dict:
-        preset = await run_in_threadpool(preset_store().get, session.user.user_id, str(key))
+    @router.get(
+        "/api/hub/enterprise/knowledge/presets/{key}/scope",
+        dependencies=[Depends(private_response)],
+    )
+    async def inspect_preset_scope(
+        key: UUID4,
+        session: HubSession = Depends(require_session),
+    ) -> dict:
+        preset = await run_in_threadpool(
+            preset_store().get,
+            session.user.user_id,
+            str(key),
+        )
         catalog = {entry["id"]: entry for entry in await access.bases(session)}
-        available = [catalog[base] for base in preset["bases"] if base in catalog]
+        available = [
+            catalog[base] for base in preset["bases"] if base in catalog
+        ]
         missing = len(preset["bases"]) - len(available)
         return {
             "mode": "selected" if preset["bases"] else "automatic",
@@ -972,71 +1275,159 @@ def enterprise_router(
             "catalog_count": len(catalog),
         }
 
-    @router.put("/api/hub/enterprise/knowledge/presets/{key}/scope", dependencies=[Depends(private_response)])
+    @router.put(
+        "/api/hub/enterprise/knowledge/presets/{key}/scope",
+        dependencies=[Depends(private_response)],
+    )
     async def replace_preset_scope(
-        key: UUID4, body: KnowledgePresetScope, session: HubSession = Depends(require_session),
+        key: UUID4,
+        body: KnowledgePresetScope,
+        session: HubSession = Depends(require_session),
     ) -> dict:
         store = preset_store()
         owner = session.user.user_id
         await run_in_threadpool(store.get, owner, str(key))
         await validate_preset_scope(session, body.bases)
-        return await run_in_threadpool(store.replace_scope, owner, str(key), body.bases, body.top_k)
+        return await run_in_threadpool(
+            store.replace_scope,
+            owner,
+            str(key),
+            body.bases,
+            body.top_k,
+        )
 
-    @router.patch("/api/hub/enterprise/knowledge/presets/{key}", dependencies=[Depends(private_response)])
-    def rename_preset(key: UUID4, body: KnowledgePresetName, session: HubSession = Depends(require_session)) -> dict:
+    @router.patch(
+        "/api/hub/enterprise/knowledge/presets/{key}",
+        dependencies=[Depends(private_response)],
+    )
+    def rename_preset(
+        key: UUID4,
+        body: KnowledgePresetName,
+        session: HubSession = Depends(require_session),
+    ) -> dict:
         return preset_store().rename(session.user.user_id, str(key), body.name)
 
-    @router.put("/api/hub/enterprise/knowledge/presets/{key}/default", dependencies=[Depends(private_response)])
-    def default_preset(key: UUID4, body: KnowledgePresetDefault, session: HubSession = Depends(require_session)) -> dict:
-        return preset_store().set_default(session.user.user_id, str(key), body.enabled)
+    @router.put(
+        "/api/hub/enterprise/knowledge/presets/{key}/default",
+        dependencies=[Depends(private_response)],
+    )
+    def default_preset(
+        key: UUID4,
+        body: KnowledgePresetDefault,
+        session: HubSession = Depends(require_session),
+    ) -> dict:
+        return preset_store().set_default(
+            session.user.user_id,
+            str(key),
+            body.enabled,
+        )
 
-    @router.delete("/api/hub/enterprise/knowledge/presets/{key}", status_code=204)
-    def remove_preset(key: UUID4, session: HubSession = Depends(require_session)) -> None:
+    @router.delete(
+        "/api/hub/enterprise/knowledge/presets/{key}",
+        status_code=204,
+    )
+    def remove_preset(
+        key: UUID4,
+        session: HubSession = Depends(require_session),
+    ) -> None:
         preset_store().delete(session.user.user_id, str(key))
 
-    @router.post("/api/hub/enterprise/knowledge/presets/{key}/apply", dependencies=[Depends(private_response)])
-    async def apply_preset(key: UUID4, session: HubSession = Depends(require_session)) -> dict:
-        preset = await run_in_threadpool(preset_store().get, session.user.user_id, str(key))
+    @router.post(
+        "/api/hub/enterprise/knowledge/presets/{key}/apply",
+        dependencies=[Depends(private_response)],
+    )
+    async def apply_preset(
+        key: UUID4,
+        session: HubSession = Depends(require_session),
+    ) -> dict:
+        preset = await run_in_threadpool(
+            preset_store().get,
+            session.user.user_id,
+            str(key),
+        )
         libraries = []
         if preset["bases"]:
-            libraries, _ = await access._select_knowledge_bases(session, "", preset["bases"])
+            libraries, _ = await access._select_knowledge_bases(
+                session,
+                "",
+                preset["bases"],
+            )
         return {**preset, "libraries": libraries}
 
-    async def authorized_jira_issue(session: HubSession, issue: str) -> JiraIssueSummary:
+    async def authorized_jira_issue(
+        session: HubSession,
+        issue: str,
+    ) -> JiraIssueSummary:
         project = issue.rsplit("-", 1)[0]
-        data = await access.query_jira(session, JiraQuery(project=project, issue=issue))
-        if data.get("code") or data.get("asset_id") != project or data.get("issue_key") != issue:
+        data = await access.query_jira(
+            session,
+            JiraQuery(project=project, issue=issue),
+        )
+        if (
+            data.get("code")
+            or data.get("asset_id") != project
+            or data.get("issue_key") != issue
+        ):
             raise HTTPException(403, "Jira issue unavailable")
         try:
             return JiraIssueSummary.model_validate(data)
         except ValidationError as error:
             raise HTTPException(502, "Invalid Jira issue response") from error
 
-    @router.get("/api/hub/enterprise/jira/bookmarks", dependencies=[Depends(private_response)])
+    @router.get(
+        "/api/hub/enterprise/jira/bookmarks",
+        dependencies=[Depends(private_response)],
+    )
     async def list_bookmarks(
         project: Annotated[str | None, Query(pattern=_JIRA_PROJECT)] = None,
         session: HubSession = Depends(require_session),
     ) -> dict:
-        saved = await run_in_threadpool(bookmark_store().list, session.user.user_id)
-        items = [row for row in saved if project is None or row["issue_key"].rsplit("-", 1)[0] == project]
+        saved = await run_in_threadpool(
+            bookmark_store().list,
+            session.user.user_id,
+        )
+        items = [
+            row
+            for row in saved
+            if project is None or row["issue_key"].rsplit("-", 1)[0] == project
+        ]
         grants = None
         if items:
             try:
-                grants = {item["key"] for item in await projects(session) if item["query"]}
+                grants = {
+                    item["key"]
+                    for item in await projects(session)
+                    if item["query"]
+                }
             except HTTPException as error:
                 if error.status_code not in (403, 429, 502):
                     raise
         for row in items:
-            row["query_granted"] = None if grants is None else row["issue_key"].rsplit("-", 1)[0] in grants
+            row["query_granted"] = (
+                None
+                if grants is None
+                else row["issue_key"].rsplit("-", 1)[0] in grants
+            )
         return {"items": items}
 
-    @router.post("/api/hub/enterprise/jira/bookmarks/check", dependencies=[Depends(private_response)])
+    @router.post(
+        "/api/hub/enterprise/jira/bookmarks/check",
+        dependencies=[Depends(private_response)],
+    )
     async def check_bookmarks(
-        body: JiraBookmarkBatch, session: HubSession = Depends(require_session),
+        body: JiraBookmarkBatch,
+        session: HubSession = Depends(require_session),
     ) -> dict:
         keys = list(dict.fromkeys(body.issue_keys))
-        owned = await run_in_threadpool(bookmark_store().existing, session.user.user_id, keys)
-        states = {key: "unconfirmed" if key in owned else "unavailable" for key in keys}
+        owned = await run_in_threadpool(
+            bookmark_store().existing,
+            session.user.user_id,
+            keys,
+        )
+        states = {
+            key: "unconfirmed" if key in owned else "unavailable"
+            for key in keys
+        }
 
         async def check(key: str) -> None:
             try:
@@ -1050,34 +1441,69 @@ def enterprise_router(
 
         try:
             async with asyncio.timeout(12):
-                await asyncio.gather(*(check(key) for key in keys if key in owned))
+                await asyncio.gather(
+                    *(check(key) for key in keys if key in owned),
+                )
         except TimeoutError:
             pass  # Keep finished checks and mark the rest as unconfirmed.
-        return {"items": [{"issue_key": key, "state": states[key]} for key in keys]}
+        return {
+            "items": [
+                {"issue_key": key, "state": states[key]} for key in keys
+            ],
+        }
 
     @router.post("/api/hub/enterprise/jira/bookmarks/remove", status_code=204)
-    def remove_bookmarks(body: JiraBookmarkBatch, session: HubSession = Depends(require_session)) -> None:
-        bookmark_store().delete_many(session.user.user_id, list(dict.fromkeys(body.issue_keys)))
+    def remove_bookmarks(
+        body: JiraBookmarkBatch,
+        session: HubSession = Depends(require_session),
+    ) -> None:
+        bookmark_store().delete_many(
+            session.user.user_id,
+            list(dict.fromkeys(body.issue_keys)),
+        )
 
     @router.put("/api/hub/enterprise/jira/bookmarks/{issue}", status_code=204)
-    async def save_bookmark(issue: JiraIssueId, session: HubSession = Depends(require_session)) -> None:
+    async def save_bookmark(
+        issue: JiraIssueId,
+        session: HubSession = Depends(require_session),
+    ) -> None:
         store = bookmark_store()
         await authorized_jira_issue(session, issue)
         await run_in_threadpool(store.save, session.user.user_id, issue)
 
-    @router.post("/api/hub/enterprise/jira/bookmarks/{issue}/open", dependencies=[Depends(private_response)])
-    async def open_bookmark(issue: JiraIssueId, session: HubSession = Depends(require_session)) -> JiraIssueSummary:
-        if not await run_in_threadpool(bookmark_store().exists, session.user.user_id, issue):
+    @router.post(
+        "/api/hub/enterprise/jira/bookmarks/{issue}/open",
+        dependencies=[Depends(private_response)],
+    )
+    async def open_bookmark(
+        issue: JiraIssueId,
+        session: HubSession = Depends(require_session),
+    ) -> JiraIssueSummary:
+        if not await run_in_threadpool(
+            bookmark_store().exists,
+            session.user.user_id,
+            issue,
+        ):
             raise HTTPException(404, "Jira bookmark unavailable")
         return await authorized_jira_issue(session, issue)
 
-    @router.delete("/api/hub/enterprise/jira/bookmarks/{issue}", status_code=204)
-    def remove_bookmark(issue: JiraIssueId, session: HubSession = Depends(require_session)) -> None:
+    @router.delete(
+        "/api/hub/enterprise/jira/bookmarks/{issue}",
+        status_code=204,
+    )
+    def remove_bookmark(
+        issue: JiraIssueId,
+        session: HubSession = Depends(require_session),
+    ) -> None:
         bookmark_store().delete(session.user.user_id, issue)
 
     async def oa_resource(uri: str, session: HubSession) -> dict:
         result = await access.rpc(
-            session, "oa", "resources/read", uri, {"uri": uri}
+            session,
+            "oa",
+            "resources/read",
+            uri,
+            {"uri": uri},
         )
         try:
             data = json.loads(result["contents"][0]["text"])
@@ -1085,28 +1511,35 @@ def enterprise_router(
                 return data
         except (KeyError, IndexError, TypeError, ValueError) as error:
             raise HTTPException(
-                status_code=502, detail="Invalid OA resource response"
+                status_code=502,
+                detail="Invalid OA resource response",
             ) from error
         raise HTTPException(
-            status_code=502, detail="Invalid OA resource response"
+            status_code=502,
+            detail="Invalid OA resource response",
         )
 
     async def oa_status(request_key: str, session: HubSession) -> dict:
         return await oa_resource(
-            f"emp://write-requests/status?key={request_key}", session
+            f"emp://write-requests/status?key={request_key}",
+            session,
         )
 
     async def read_oa_timeline(
-        key: str, order_id: str, session: HubSession,
+        key: str,
+        order_id: str,
+        session: HubSession,
     ) -> OATimeline:
         if not access.settings.oa_timeline_enabled:
             raise HTTPException(404, "OA request timeline is not enabled")
         data = await oa_resource(
-            f"emp://write-requests/timeline?key={key}", session
+            f"emp://write-requests/timeline?key={key}",
+            session,
         )
         if not _matching_oa_status(data, order_id):
             raise HTTPException(
-                502, "OA timeline does not match the original request"
+                502,
+                "OA timeline does not match the original request",
             )
         try:
             return OATimeline.model_validate(data)
@@ -1116,13 +1549,16 @@ def enterprise_router(
     async def stored_oa_arguments(key: str, session: HubSession) -> dict:
         try:
             arguments = await run_in_threadpool(
-                request_store().get, session.user.user_id, key
+                request_store().get,
+                session.user.user_id,
+                key,
             )
         except OARequestDataError as error:
             raise HTTPException(status_code=503, detail=str(error)) from error
         if arguments is None:
             raise HTTPException(
-                status_code=404, detail="OA request unavailable"
+                status_code=404,
+                detail="OA request unavailable",
             )
         return arguments
 
@@ -1141,7 +1577,8 @@ def enterprise_router(
                 raise HTTPException(403, "OA approval submission denied")
             if code in ("WRITE_KEY_CONFLICT", "WRITE_REQUEST_STALE"):
                 raise HTTPException(
-                    409, "Original OA request cannot be submitted"
+                    409,
+                    "Original OA request cannot be submitted",
                 )
             if code == "WRITE_QUEUE_LIMIT":
                 raise HTTPException(429, "OA approval queue is full")
@@ -1154,7 +1591,8 @@ def enterprise_router(
                 )
             return result
         raise HTTPException(
-            502, "OA approval submission could not be confirmed"
+            502,
+            "OA approval submission could not be confirmed",
         )
 
     @router.get("/api/hub/enterprise")
@@ -1162,10 +1600,16 @@ def enterprise_router(
         return {
             "knowledge": access.knowledge is not None,
             "jira": "jira" in access.endpoints,
-            **({"jira_browse_url": access.jira_browse_url}
-               if "jira" in access.endpoints and access.jira_browse_url else {}),
-            **({"gitlab": True, "gitlab_browse_url": access.gitlab_browse_url}
-               if "gitlab" in access.endpoints else {}),
+            **(
+                {"jira_browse_url": access.jira_browse_url}
+                if "jira" in access.endpoints and access.jira_browse_url
+                else {}
+            ),
+            **(
+                {"gitlab": True, "gitlab_browse_url": access.gitlab_browse_url}
+                if "gitlab" in access.endpoints
+                else {}
+            ),
             "oa": "oa" in access.endpoints,
             "oa_submit_only_enabled": (
                 oa is not None and access.settings.oa_submit_only_enabled
@@ -1177,7 +1621,8 @@ def enterprise_router(
                 oa is not None and access.settings.oa_timeline_enabled
             ),
             "oa_reconciliation_request_enabled": (
-                oa is not None and access.settings.oa_reconciliation_request_enabled
+                oa is not None
+                and access.settings.oa_reconciliation_request_enabled
             ),
             "chat_tools_enabled": access.settings.chat_tools_enabled,
             "chat_model_managed": access.settings.chat_model_id is not None,
@@ -1209,14 +1654,17 @@ def enterprise_router(
             f"Bearer {access.status_secret}".encode(),
         ):
             raise HTTPException(
-                status_code=401, detail="Workload authentication required"
+                status_code=401,
+                detail="Workload authentication required",
             )
         if not re.fullmatch(
-            r"qwenpaw-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", client_id
+            r"qwenpaw-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}",
+            client_id,
         ):
             return {"active": False}
         user = await run_in_threadpool(
-            auth.current_workload_user, UUID(client_id[8:]).hex
+            auth.current_workload_user,
+            UUID(client_id[8:]).hex,
         )
         return (
             {"active": True, "generation": access.generation(user)}
@@ -1226,7 +1674,8 @@ def enterprise_router(
 
     @router.get("/api/hub/enterprise/knowledge/bases")
     async def knowledge_bases(
-        response: Response, session: HubSession = Depends(require_session),
+        response: Response,
+        session: HubSession = Depends(require_session),
     ):
         response.headers["Cache-Control"] = "private, no-store"
         return await access.bases(session)
@@ -1242,13 +1691,16 @@ def enterprise_router(
         query = q.strip().casefold()
         visible = await access.bases(session)
         matches = [
-            entry for entry in visible
-            if not query or any(
-                query in entry[field].casefold() for field in ("id", "name", "description")
+            entry
+            for entry in visible
+            if not query
+            or any(
+                query in entry[field].casefold()
+                for field in ("id", "name", "description")
             )
         ]
         matches.sort(key=lambda entry: (entry["name"].casefold(), entry["id"]))
-        items = matches[offset:offset + limit]
+        items = matches[offset : offset + limit]
         next_offset = offset + len(items)
         response.headers["Cache-Control"] = "private, no-store"
         return {
@@ -1259,13 +1711,15 @@ def enterprise_router(
 
     @router.post("/api/hub/enterprise/knowledge/search")
     async def knowledge_search(
-        body: KnowledgeQuery, session: HubSession = Depends(require_session)
+        body: KnowledgeQuery,
+        session: HubSession = Depends(require_session),
     ):
         return await access.search(session, body)
 
     @router.post("/api/hub/enterprise/knowledge/plan")
     async def knowledge_plan(
-        body: KnowledgeExcerptQuery, response: Response,
+        body: KnowledgeExcerptQuery,
+        response: Response,
         session: HubSession = Depends(require_session),
     ):
         response.headers["Cache-Control"] = "private, no-store"
@@ -1273,10 +1727,16 @@ def enterprise_router(
 
     @router.post("/api/hub/enterprise/jira/query")
     async def jira(
-        body: JiraQuery, response: Response, session: HubSession = Depends(require_session)
+        body: JiraQuery,
+        response: Response,
+        session: HubSession = Depends(require_session),
     ):
         return await record_console_read(
-            operations, session.user, response, "jira", lambda: access.query_jira(session, body),
+            operations,
+            session.user,
+            response,
+            "jira",
+            lambda: access.query_jira(session, body),
         )
 
     @router.get("/api/hub/enterprise/jira/projects")
@@ -1289,14 +1749,22 @@ def enterprise_router(
         ):
             name = tool.get("name")
             metadata = tool.get("_meta")
-            if name not in ("get_jira_issue", "list_jira_issues", "search_jira_issues") or not isinstance(
-                metadata, dict,
+            if name not in (
+                "get_jira_issue",
+                "list_jira_issues",
+                "search_jira_issues",
+            ) or not isinstance(
+                metadata,
+                dict,
             ):
                 continue
             grants = metadata.get("io.enterprisemcp/jiraProjectGrants")
             if isinstance(grants, list):
                 for grant in grants:
-                    if isinstance(grant, str) and re.fullmatch(_JIRA_PROJECT, grant):
+                    if isinstance(grant, str) and re.fullmatch(
+                        _JIRA_PROJECT,
+                        grant,
+                    ):
                         found.setdefault(grant, set()).add(name)
         return [
             {
@@ -1308,92 +1776,181 @@ def enterprise_router(
             for key, grants in sorted(found.items())
         ]
 
-    @router.get("/api/hub/enterprise/gitlab/projects", dependencies=[Depends(private_response)])
-    async def gitlab_projects(session: HubSession = Depends(require_session)) -> list[dict]:
+    @router.get(
+        "/api/hub/enterprise/gitlab/projects",
+        dependencies=[Depends(private_response)],
+    )
+    async def gitlab_projects(
+        session: HubSession = Depends(require_session),
+    ) -> list[dict]:
         return await access.gitlab_projects(session)
 
     @router.get("/api/hub/enterprise/gitlab/projects/{project}")
     async def gitlab_project(
-        project: GitLabProjectId, response: Response, session: HubSession = Depends(require_session),
+        project: GitLabProjectId,
+        response: Response,
+        session: HubSession = Depends(require_session),
     ) -> GitLabProjectSummary:
         return await record_console_read(
-            operations, session.user, response, "gitlab", lambda: access.gitlab_project(session, project),
+            operations,
+            session.user,
+            response,
+            "gitlab",
+            lambda: access.gitlab_project(session, project),
         )
 
     @router.post("/api/hub/enterprise/gitlab/merge-requests")
     async def gitlab_merge_requests(
-        body: GitLabMergeRequestQuery, response: Response, session: HubSession = Depends(require_session),
+        body: GitLabMergeRequestQuery,
+        response: Response,
+        session: HubSession = Depends(require_session),
     ) -> GitLabMergeRequestPage:
         return await record_console_read(
-            operations, session.user, response, "gitlab", lambda: access.gitlab_merge_requests(session, body),
+            operations,
+            session.user,
+            response,
+            "gitlab",
+            lambda: access.gitlab_merge_requests(session, body),
         )
 
-    @router.get("/api/hub/enterprise/gitlab/projects/{project}/merge-requests/{iid}")
+    @router.get(
+        "/api/hub/enterprise/gitlab/projects/{project}/merge-requests/{iid}",
+    )
     async def gitlab_merge_detail(
-        project: GitLabProjectId, iid: GitLabProjectId, response: Response,
+        project: GitLabProjectId,
+        iid: GitLabProjectId,
+        response: Response,
         session: HubSession = Depends(require_session),
     ) -> GitLabMergeDetail:
         return await record_console_read(
-            operations, session.user, response, "gitlab", lambda: access.gitlab_merge_detail(session, project, iid),
+            operations,
+            session.user,
+            response,
+            "gitlab",
+            lambda: access.gitlab_merge_detail(session, project, iid),
         )
 
     @router.post("/api/hub/enterprise/gitlab/pipelines")
     async def gitlab_pipelines(
-        body: GitLabPipelineQuery, response: Response, session: HubSession = Depends(require_session),
+        body: GitLabPipelineQuery,
+        response: Response,
+        session: HubSession = Depends(require_session),
     ) -> GitLabPipelinePage:
         return await record_console_read(
-            operations, session.user, response, "gitlab", lambda: access.gitlab_pipelines(session, body),
+            operations,
+            session.user,
+            response,
+            "gitlab",
+            lambda: access.gitlab_pipelines(session, body),
         )
 
-    @router.get("/api/hub/enterprise/gitlab/favorites", dependencies=[Depends(private_response)])
-    async def list_gitlab_favorites(session: HubSession = Depends(require_session)) -> dict:
-        rows = await run_in_threadpool(favorite_store().list, session.user.user_id)
+    @router.get(
+        "/api/hub/enterprise/gitlab/favorites",
+        dependencies=[Depends(private_response)],
+    )
+    async def list_gitlab_favorites(
+        session: HubSession = Depends(require_session),
+    ) -> dict:
+        rows = await run_in_threadpool(
+            favorite_store().list,
+            session.user.user_id,
+        )
         if not rows:
             return {"items": []}
         try:
-            granted = {item["project_id"] for item in await access.gitlab_projects(session)}
+            granted = {
+                item["project_id"]
+                for item in await access.gitlab_projects(session)
+            }
         except HTTPException as error:
             if error.status_code == 403:
                 granted = set()
             elif error.status_code in (429, 502, 503, 504):
-                return {"items": [{**row, "status": "unconfirmed"} for row in rows]}
+                return {
+                    "items": [
+                        {**row, "status": "unconfirmed"} for row in rows
+                    ],
+                }
             else:
                 raise
-        return {"items": [
-            {**row, "status": "available" if row["project_id"] in granted else "not_granted"}
-            for row in rows
-        ]}
+        return {
+            "items": [
+                {
+                    **row,
+                    "status": "available"
+                    if row["project_id"] in granted
+                    else "not_granted",
+                }
+                for row in rows
+            ],
+        }
 
-    async def granted_gitlab_project(project: str, session: HubSession) -> dict:
+    async def granted_gitlab_project(
+        project: str,
+        session: HubSession,
+    ) -> dict:
         for item in await access.gitlab_projects(session):
             if item["project_id"] == project:
                 return item
         raise HTTPException(403, "GitLab project unavailable")
 
-    @router.put("/api/hub/enterprise/gitlab/favorites/{project}", status_code=204)
-    async def save_gitlab_favorite(project: GitLabProjectId, session: HubSession = Depends(require_session)) -> None:
+    @router.put(
+        "/api/hub/enterprise/gitlab/favorites/{project}",
+        status_code=204,
+    )
+    async def save_gitlab_favorite(
+        project: GitLabProjectId,
+        session: HubSession = Depends(require_session),
+    ) -> None:
         store = favorite_store()
         await granted_gitlab_project(project, session)
         await run_in_threadpool(store.save, session.user.user_id, project)
 
-    @router.post("/api/hub/enterprise/gitlab/favorites/{project}/open", dependencies=[Depends(private_response)])
-    async def open_gitlab_favorite(project: GitLabProjectId, session: HubSession = Depends(require_session)) -> dict:
-        rows = await run_in_threadpool(favorite_store().list, session.user.user_id)
+    @router.post(
+        "/api/hub/enterprise/gitlab/favorites/{project}/open",
+        dependencies=[Depends(private_response)],
+    )
+    async def open_gitlab_favorite(
+        project: GitLabProjectId,
+        session: HubSession = Depends(require_session),
+    ) -> dict:
+        rows = await run_in_threadpool(
+            favorite_store().list,
+            session.user.user_id,
+        )
         if all(row["project_id"] != project for row in rows):
             raise HTTPException(404, "GitLab favorite unavailable")
         return await granted_gitlab_project(project, session)
 
-    @router.delete("/api/hub/enterprise/gitlab/favorites/{project}", status_code=204)
-    def delete_gitlab_favorite(project: GitLabProjectId, session: HubSession = Depends(require_session)) -> None:
+    @router.delete(
+        "/api/hub/enterprise/gitlab/favorites/{project}",
+        status_code=204,
+    )
+    def delete_gitlab_favorite(
+        project: GitLabProjectId,
+        session: HubSession = Depends(require_session),
+    ) -> None:
         favorite_store().delete(session.user.user_id, project)
 
-    async def jira_search_page(body: JiraSearch, session: HubSession) -> JiraSearchPage:
+    async def jira_search_page(
+        body: JiraSearch,
+        session: HubSession,
+    ) -> JiraSearchPage:
         arguments = {
             "asset_id": body.project,
             **body.model_dump(exclude={"project"}, exclude_none=True),
         }
-        data = await access.tool(session, "jira", "search_jira_issues", arguments)
-        if data.get("code") in ("ASSET_UNAVAILABLE", "CAPABILITY_UNAVAILABLE", "FORBIDDEN"):
+        data = await access.tool(
+            session,
+            "jira",
+            "search_jira_issues",
+            arguments,
+        )
+        if data.get("code") in (
+            "ASSET_UNAVAILABLE",
+            "CAPABILITY_UNAVAILABLE",
+            "FORBIDDEN",
+        ):
             raise HTTPException(403, "Jira project search unavailable")
         try:
             page = JiraSearchPage.model_validate(data)
@@ -1405,28 +1962,47 @@ def enterprise_router(
             or page.start_at != body.start_at
             or len(keys) != len(page.issues)
             or any(key.rsplit("-", 1)[0] != body.project for key in keys)
-            or (page.has_more and (not keys or page.start_at + len(keys) > _JIRA_MAX_OFFSET))
+            or (
+                page.has_more
+                and (not keys or page.start_at + len(keys) > _JIRA_MAX_OFFSET)
+            )
         ):
             raise HTTPException(502, "Jira results do not match the search")
         return page
 
     @router.post("/api/hub/enterprise/jira/search")
     async def search_jira(
-        body: JiraSearch, response: Response, session: HubSession = Depends(require_session),
+        body: JiraSearch,
+        response: Response,
+        session: HubSession = Depends(require_session),
     ) -> JiraSearchPage:
         return await record_console_read(
-            operations, session.user, response, "jira", lambda: jira_search_page(body, session),
+            operations,
+            session.user,
+            response,
+            "jira",
+            lambda: jira_search_page(body, session),
         )
 
     async def read_work_order(order_id: str, session: HubSession) -> dict:
-        return await access.tool(session, "oa", "get_oa_work_order", {"asset_id": order_id})
+        return await access.tool(
+            session,
+            "oa",
+            "get_oa_work_order",
+            {"asset_id": order_id},
+        )
 
     @router.get("/api/hub/enterprise/oa/work-orders/{order_id}")
     async def work_order(
-        order_id: OrderId, response: Response, session: HubSession = Depends(require_session)
+        order_id: OrderId,
+        response: Response,
+        session: HubSession = Depends(require_session),
     ):
         return await record_console_read(
-            operations, session.user, response, "oa",
+            operations,
+            session.user,
+            response,
+            "oa",
             lambda: read_work_order(order_id, session),
         )
 
@@ -1471,7 +2047,10 @@ def enterprise_router(
             await check_reapplication(body, session, retry_of)
         try:
             inserted = await run_in_threadpool(
-                request_store().save, session.user.user_id, arguments, retry_of
+                request_store().save,
+                session.user.user_id,
+                arguments,
+                retry_of,
             )
         except OARequestConflict as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
@@ -1482,11 +2061,16 @@ def enterprise_router(
         if access.settings.oa_submit_only_enabled:
             return await submit_oa_approval(arguments, session)
         return await access.tool(
-            session, "oa", "process_oa_work_order", arguments
+            session,
+            "oa",
+            "process_oa_work_order",
+            arguments,
         )
 
     async def check_reapplication(
-        body: OARequest, session: HubSession, retry_of: str
+        body: OARequest,
+        session: HubSession,
+        retry_of: str,
     ) -> None:
         if not access.settings.oa_submit_only_enabled:
             raise HTTPException(404, "Linked OA reapplication is not enabled")
@@ -1494,16 +2078,25 @@ def enterprise_router(
         if new_key == retry_of:
             raise HTTPException(409, "A new request key is required")
         prior = await stored_oa_arguments(retry_of, session)
-        if prior["asset_id"] != body.order_id or prior["action"] != body.action:
-            raise HTTPException(409, "Original work order and action must match")
+        if (
+            prior["asset_id"] != body.order_id
+            or prior["action"] != body.action
+        ):
+            raise HTTPException(
+                409,
+                "Original work order and action must match",
+            )
         successor = await run_in_threadpool(
-            request_store().successor, session.user.user_id, retry_of
+            request_store().successor,
+            session.user.user_id,
+            retry_of,
         )
         if successor == new_key:
             return
         if successor is not None:
             raise HTTPException(
-                409, "OA request already has a linked reapplication"
+                409,
+                "OA request already has a linked reapplication",
             )
         status = await oa_status(retry_of, session)
         may_reapply = status.get("state") == "EXPIRED" or (
@@ -1512,7 +2105,8 @@ def enterprise_router(
         )
         if not _matching_oa_status(status, body.order_id) or not may_reapply:
             raise HTTPException(
-                409, "OA reapplication requires expiry or confirmed non-execution"
+                409,
+                "OA reapplication requires expiry or confirmed non-execution",
             )
         current = await read_work_order(body.order_id, session)
         if (
@@ -1521,9 +2115,15 @@ def enterprise_router(
             or type(current.get("version")) is not int
             or current["version"] != body.expected_version
         ):
-            raise HTTPException(409, "Refresh the OA work order before reapplying")
+            raise HTTPException(
+                409,
+                "Refresh the OA work order before reapplying",
+            )
 
-    @router.get("/api/hub/enterprise/oa/requests/follow-up", dependencies=[Depends(private_response)])
+    @router.get(
+        "/api/hub/enterprise/oa/requests/follow-up",
+        dependencies=[Depends(private_response)],
+    )
     async def oa_follow_up(
         before: UUID4 | None = None,
         limit: int = Query(default=20, ge=1, le=20),
@@ -1537,17 +2137,29 @@ def enterprise_router(
             row = await run_in_threadpool(store.summary, owner, cursor)
             if row is None or (order_id and row["order_id"] != order_id):
                 raise HTTPException(404, "OA follow-up cursor not found")
-        page = await run_in_threadpool(store.list, owner, cursor, limit, order_id)
+        page = await run_in_threadpool(
+            store.list,
+            owner,
+            cursor,
+            limit,
+            order_id,
+        )
         owned = {
-            item["request_key"]: item["order_id"]
-            for item in page["items"]
+            item["request_key"]: item["order_id"] for item in page["items"]
         }
-        statuses = await collect_oa_statuses(list(owned), owned, True, session, include_follow_up_reason=True)
+        statuses = await collect_oa_statuses(
+            list(owned),
+            owned,
+            True,
+            session,
+            include_follow_up_reason=True,
+        )
         return follow_up_page(page, statuses, datetime.now(timezone.utc))
 
     @router.get("/api/hub/enterprise/oa/requests/{request_key}")
     async def status(
-        request_key: UUID4, session: HubSession = Depends(require_session)
+        request_key: UUID4,
+        session: HubSession = Depends(require_session),
     ):
         return await oa_status(str(request_key), session)
 
@@ -1557,7 +2169,10 @@ def enterprise_router(
         response: Response,
         session: HubSession = Depends(require_session),
     ) -> dict:
-        result = request_store().summary(session.user.user_id, str(request_key))
+        result = request_store().summary(
+            session.user.user_id,
+            str(request_key),
+        )
         if result is None:
             raise HTTPException(404, "OA request unavailable")
         response.headers["Cache-Control"] = "private, no-store"
@@ -1575,13 +2190,16 @@ def enterprise_router(
     ) -> OAStatusReceipt:
         key = str(request_key)
         summary = await run_in_threadpool(
-            request_store().summary, session.user.user_id, key
+            request_store().summary,
+            session.user.user_id,
+            key,
         )
         if summary is None:
             raise HTTPException(404, "OA request unavailable")
         events = (
             (await read_oa_timeline(key, summary["order_id"], session)).events
-            if include_timeline else None
+            if include_timeline
+            else None
         )
         current = await oa_status(key, session)
         state = current.get("state")
@@ -1603,7 +2221,9 @@ def enterprise_router(
                 expires_at=current.get("expires_at"),
                 events=events,
                 reconciliation=(
-                    current.get("reconciliation") if state == "RECONCILED" else None
+                    current.get("reconciliation")
+                    if state == "RECONCILED"
+                    else None
                 ),
                 receipt_outcome=(
                     receipt.get("outcome")
@@ -1614,9 +2234,9 @@ def enterprise_router(
         except ValidationError as error:
             raise HTTPException(502, "Invalid OA status receipt") from error
         response.headers["Cache-Control"] = "private, no-store"
-        response.headers["Content-Disposition"] = (
-            f'attachment; filename="oa-status-{key}.json"'
-        )
+        response.headers[
+            "Content-Disposition"
+        ] = f'attachment; filename="oa-status-{key}.json"'
         return result
 
     @router.get("/api/hub/enterprise/oa/requests/{request_key}/timeline")
@@ -1629,7 +2249,9 @@ def enterprise_router(
             raise HTTPException(404, "OA request timeline is not enabled")
         key = str(request_key)
         owned = await run_in_threadpool(
-            request_store().order_ids, session.user.user_id, [key]
+            request_store().order_ids,
+            session.user.user_id,
+            [key],
         )
         if key not in owned:
             raise HTTPException(404, "OA request unavailable")
@@ -1638,8 +2260,12 @@ def enterprise_router(
         return result
 
     async def collect_oa_statuses(
-        keys: list[str], owned: dict[str, str], include_deadline: bool, session: HubSession,
-        *, include_follow_up_reason: bool = False,
+        keys: list[str],
+        owned: dict[str, str],
+        include_deadline: bool,
+        session: HubSession,
+        *,
+        include_follow_up_reason: bool = False,
     ) -> list[dict[str, str]]:
         statuses: dict[str, dict[str, str]] = {}
 
@@ -1660,9 +2286,16 @@ def enterprise_router(
                 status = {"state": state}
                 if include_follow_up_reason:
                     receipt = current.get("receipt")
-                    if state == "SUCCEEDED" and isinstance(receipt, dict) and receipt.get("outcome") == "STALE":
+                    if (
+                        state == "SUCCEEDED"
+                        and isinstance(receipt, dict)
+                        and receipt.get("outcome") == "STALE"
+                    ):
                         status["reason"] = "stale_receipt"
-                    elif state == "RECONCILED" and current.get("reconciliation") == "NOT_APPLIED":
+                    elif (
+                        state == "RECONCILED"
+                        and current.get("reconciliation") == "NOT_APPLIED"
+                    ):
                         status["reason"] = "not_applied"
                 deadline = current.get("expires_at")
                 if (
@@ -1671,7 +2304,9 @@ def enterprise_router(
                     and isinstance(deadline, str)
                 ):
                     try:
-                        status["expires_at"] = _OA_DEADLINE.validate_python(deadline).isoformat()
+                        status["expires_at"] = _OA_DEADLINE.validate_python(
+                            deadline,
+                        ).isoformat()
                     except ValidationError:
                         pass  # Preserve the confirmed state on older gateways.
                 statuses[key] = status
@@ -1679,7 +2314,7 @@ def enterprise_router(
         try:
             async with asyncio.timeout(12):
                 await asyncio.gather(
-                    *(check(key, order_id) for key, order_id in owned.items())
+                    *(check(key, order_id) for key, order_id in owned.items()),
                 )
         except TimeoutError:
             # Return completed reads. Pending ones stay unconfirmed.
@@ -1687,18 +2322,40 @@ def enterprise_router(
         return [
             {
                 "request_key": key,
-                **statuses.get(key, {"state": "CHECK_FAILED" if key in owned else "UNAVAILABLE"}),
+                **statuses.get(
+                    key,
+                    {
+                        "state": "CHECK_FAILED"
+                        if key in owned
+                        else "UNAVAILABLE",
+                    },
+                ),
             }
             for key in keys
         ]
 
-    @router.post("/api/hub/enterprise/oa/requests/statuses", dependencies=[Depends(private_response)])
+    @router.post(
+        "/api/hub/enterprise/oa/requests/statuses",
+        dependencies=[Depends(private_response)],
+    )
     async def request_statuses(
-        body: OAStatusQuery, session: HubSession = Depends(require_session),
+        body: OAStatusQuery,
+        session: HubSession = Depends(require_session),
     ) -> dict:
         keys = list(dict.fromkeys(str(key) for key in body.request_keys))
-        owned = await run_in_threadpool(request_store().order_ids, session.user.user_id, keys)
-        return {"items": await collect_oa_statuses(keys, owned, body.include_deadline, session)}
+        owned = await run_in_threadpool(
+            request_store().order_ids,
+            session.user.user_id,
+            keys,
+        )
+        return {
+            "items": await collect_oa_statuses(
+                keys,
+                owned,
+                body.include_deadline,
+                session,
+            ),
+        }
 
     @router.post("/api/hub/enterprise/oa/requests/{request_key}/resubmit")
     async def resubmit(
@@ -1745,16 +2402,20 @@ def enterprise_router(
                 "WRITE_REQUEST_STALE",
                 "STATE_CONFLICT",
             ):
-                raise HTTPException(409, "OA approval can no longer be withdrawn")
+                raise HTTPException(
+                    409,
+                    "OA approval can no longer be withdrawn",
+                )
         summary = _oa_write_summary(reply, asset)
         if summary is None or summary["state"] != "WITHDRAWN":
             raise HTTPException(
-                502, "OA approval withdrawal could not be confirmed"
+                502,
+                "OA approval withdrawal could not be confirmed",
             )
         return summary
 
     @router.post(
-        "/api/hub/enterprise/oa/requests/{request_key}/request-reconciliation"
+        "/api/hub/enterprise/oa/requests/{request_key}/request-reconciliation",
     )
     async def request_reconciliation(
         request_key: UUID4,
@@ -1763,7 +2424,8 @@ def enterprise_router(
     ) -> OAReconciliationRequestResult:
         if not access.settings.oa_reconciliation_request_enabled:
             raise HTTPException(
-                404, "OA reconciliation requests are not enabled"
+                404,
+                "OA reconciliation requests are not enabled",
             )
         key = str(request_key)
         original = await stored_oa_arguments(key, session)
@@ -1790,24 +2452,28 @@ def enterprise_router(
                 "STATE_CONFLICT",
             ):
                 raise HTTPException(
-                    409, "OA request no longer needs reconciliation"
+                    409,
+                    "OA request no longer needs reconciliation",
                 )
         if _oa_write_summary(reply, asset) is None:
             raise HTTPException(
-                502, "OA reconciliation request could not be confirmed"
+                502,
+                "OA reconciliation request could not be confirmed",
             )
         try:
             result = OAReconciliationRequestResult.model_validate(data)
         except ValidationError as error:
             raise HTTPException(
-                502, "Invalid OA reconciliation request response"
+                502,
+                "Invalid OA reconciliation request response",
             ) from error
         response.headers["Cache-Control"] = "private, no-store"
         return result
 
     @router.post("/api/hub/enterprise/oa/requests/{request_key}/resume")
     async def resume(
-        request_key: UUID4, session: HubSession = Depends(require_session)
+        request_key: UUID4,
+        session: HubSession = Depends(require_session),
     ):
         key = str(request_key)
         arguments = await stored_oa_arguments(key, session)
@@ -1825,7 +2491,10 @@ def enterprise_router(
                 detail="OA request is not approved for execution",
             )
         return await access.tool(
-            session, "oa", "process_oa_work_order", arguments
+            session,
+            "oa",
+            "process_oa_work_order",
+            arguments,
         )
 
     return router

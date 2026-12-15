@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Authorize each read against the originating employee and runtime."""
 
 from __future__ import annotations
@@ -67,7 +68,7 @@ def require_enterprise_model(
         _, model, _ = catalog.resolve(user_id, model_id)
         if model.get("supports_tool_calling") is False:
             raise PermissionError(
-                "This model does not support enterprise tools"
+                "This model does not support enterprise tools",
             )
     except PermissionError as error:
         raise HTTPException(
@@ -97,7 +98,8 @@ def issue_enterprise_turn(
         ]
         if not services:
             raise HTTPException(
-                403, "No enterprise services are available in this project"
+                403,
+                "No enterprise services are available in this project",
             )
         project_claim["project"] = project.claim()
         if project.skill is not None:
@@ -121,7 +123,8 @@ def issue_enterprise_turn(
             "model_id": access.settings.chat_model_id,
             "jti": query_id,
             "exp": min(
-                session.expires_at, int(time.time()) + TURN_TTL_SECONDS
+                session.expires_at,
+                int(time.time()) + TURN_TTL_SECONDS,
             ),
             **project_claim,
         },
@@ -158,7 +161,8 @@ def enterprise_chat_router(
             or claims.get("model_id") != access.settings.chat_model_id
         ):
             raise HTTPException(
-                401, "Invalid or expired enterprise chat grant"
+                401,
+                "Invalid or expired enterprise chat grant",
             )
         try:
             session = auth.session_from_payload(claims)
@@ -169,14 +173,17 @@ def enterprise_chat_router(
             ) from error
         if session is None:
             raise HTTPException(401, "Employee session is no longer active")
+        services = claims.get("services", [])
         if service is not None and (
-            service not in claims.get("services", [])
+            not isinstance(services, list)
+            or service not in services
             or service not in _services(access)
         ):
             raise HTTPException(403, "Enterprise chat tool is unavailable")
         query_id = claims.get("jti")
         if not isinstance(query_id, str) or not re.fullmatch(
-            QUERY_ID_PATTERN, query_id
+            QUERY_ID_PATTERN,
+            query_id,
         ):
             raise HTTPException(401, "Invalid enterprise query grant")
         require_enterprise_model(access, catalog, session.user.user_id)
@@ -193,10 +200,13 @@ def enterprise_chat_router(
                 )
             ):
                 raise HTTPException(
-                    403, "Project authorization is unavailable"
+                    403,
+                    "Project authorization is unavailable",
                 )
             project = projects.turn(
-                session.user.user_id, claim["id"], claim["session"]
+                session.user.user_id,
+                claim["id"],
+                claim["session"],
             )
             if claim != project.claim() or (
                 service is not None
@@ -204,10 +214,11 @@ def enterprise_chat_router(
             ):
                 raise HTTPException(403, "Project authorization has changed")
             if project.skill is not None and claims.get("operations") != list(
-                project.skill.operations
+                project.skill.operations,
             ):
                 raise HTTPException(
-                    403, "Project skill authorization has changed"
+                    403,
+                    "Project skill authorization has changed",
                 )
         archive = claims.get("archive") is True
         if archive and (history is None or project is None):
@@ -215,7 +226,9 @@ def enterprise_chat_router(
         return _AuthorizedRead(session, query_id, project, archive)
 
     async def read(
-        authority: _AuthorizedRead, operation: ReadOperation, body: BaseModel
+        authority: _AuthorizedRead,
+        operation: ReadOperation,
+        body: BaseModel,
     ):
         started_at = time.monotonic()
         status = 502
@@ -230,7 +243,8 @@ def enterprise_chat_router(
             )
             if authority.project is not None and projects is not None:
                 await run_in_threadpool(
-                    projects.assert_current, authority.project
+                    projects.assert_current,
+                    authority.project,
                 )
             status = read_status(data)
             if (
@@ -242,7 +256,7 @@ def enterprise_chat_router(
                     return {"code": "ASSET_UNAVAILABLE"}
                 if status == 422:
                     return {
-                        "error": "The requested enterprise result is unavailable."
+                        "error": "The requested enterprise result is unavailable.",
                     }
                 if status != 200:
                     raise HTTPException(502, "Enterprise result unavailable")
@@ -299,7 +313,7 @@ def enterprise_chat_router(
     async def knowledge(
         body: KnowledgeQuery,
         authority: _AuthorizedRead = Depends(
-            partial(require_turn, "knowledge")
+            partial(require_turn, "knowledge"),
         ),
     ):
         return await read(authority, "knowledge", body)

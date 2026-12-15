@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Project permissions, private session receipts and encrypted agent notes."""
 
 from __future__ import annotations
@@ -32,7 +33,8 @@ PROJECT_NOTE_CIPHER = "ENTERPRISE_PROJECT_NOTE_CIPHER"
 ProjectId = Annotated[str, StringConstraints(pattern=QUERY_ID_PATTERN)]
 AgentId = Annotated[str, StringConstraints(min_length=1, max_length=128)]
 Title = Annotated[
-    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=100),
 ]
 _SCOPE = "project_id = ? AND owner_user_id = ? AND membership_epoch = ? AND policy_epoch = ?"
 _NOTE_ID = (
@@ -54,7 +56,8 @@ class ProjectResources(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     knowledge: list[KnowledgeBaseId] = Field(
-        default_factory=list, max_length=30
+        default_factory=list,
+        max_length=30,
     )
     jira: list[Project] = Field(default_factory=list, max_length=30)
     gitlab: list[GitLabProjectId] = Field(default_factory=list, max_length=30)
@@ -144,7 +147,7 @@ def connection_scope(access: EnterpriseAccess) -> str:
         access.settings.chat_model_id,
     )
     return hashlib.sha256(
-        json.dumps(identity, sort_keys=True).encode()
+        json.dumps(identity, sort_keys=True).encode(),
     ).hexdigest()
 
 
@@ -178,7 +181,10 @@ class ProjectStore:
         self.skills = skills
 
     def _visible(
-        self, db: sqlite3.Connection, user: str, project: str
+        self,
+        db: sqlite3.Connection,
+        user: str,
+        project: str,
     ) -> sqlite3.Row:
         row = db.execute(
             f"{_VISIBLE_PROJECT} AND p.project_id = ?",
@@ -191,7 +197,10 @@ class ProjectStore:
     @staticmethod
     def _grant(row: sqlite3.Row) -> ProjectGrant:
         return ProjectGrant(
-            *(row[key] for key in _NOTE_ID[:-1]),
+            row["project_id"],
+            row["owner_user_id"],
+            row["membership_epoch"],
+            row["policy_epoch"],
             ProjectResources.model_validate_json(row["resources_json"]),
         )
 
@@ -248,7 +257,8 @@ class ProjectStore:
             revision = 0 if current is None else current["revision"]
             if revision != body.revision:
                 raise HTTPException(
-                    409, "Project has changed. Reload and try again."
+                    409,
+                    "Project has changed. Reload and try again.",
                 )
             if (
                 current is None
@@ -276,7 +286,8 @@ class ProjectStore:
                     is None
                 ):
                     raise HTTPException(
-                        422, "A selected employee is unavailable"
+                        422,
+                        "A selected employee is unavailable",
                     )
             resources = body.resources.model_dump_json()
             active = int(body.active)
@@ -335,7 +346,9 @@ class ProjectStore:
 
     @staticmethod
     def _session(
-        db: sqlite3.Connection, grant: ProjectGrant, session: str
+        db: sqlite3.Connection,
+        grant: ProjectGrant,
+        session: str,
     ) -> sqlite3.Row:
         row = db.execute(
             f"SELECT * FROM hub_enterprise_project_sessions WHERE {_SCOPE} AND session_id = ?",
@@ -346,7 +359,11 @@ class ProjectStore:
         return row
 
     def _turn(
-        self, db: sqlite3.Connection, owner: str, project: str, session: str
+        self,
+        db: sqlite3.Connection,
+        owner: str,
+        project: str,
+        session: str,
     ) -> ProjectTurn:
         grant = self._grant(self._visible(db, owner, project))
         row = self._session(db, grant, session)
@@ -360,7 +377,8 @@ class ProjectStore:
                 db,
                 grant,
                 SkillChoice(
-                    id=selected["skill_id"], version=selected["version"]
+                    id=selected["skill_id"],
+                    version=selected["version"],
                 ),
                 selected["grant_epoch"],
             )
@@ -411,7 +429,9 @@ class ProjectStore:
             return self._turn(db, owner, project, session)
 
     def _assert_current(
-        self, db: sqlite3.Connection, turn: ProjectTurn
+        self,
+        db: sqlite3.Connection,
+        turn: ProjectTurn,
     ) -> None:
         current = self._turn(
             db,
@@ -443,7 +463,7 @@ class ProjectStore:
                                 "id": row["skill_id"],
                                 "version": row["version"],
                                 "name": row["skill_name"],
-                            }
+                            },
                         }
                         if row["skill_id"] is not None
                         else {}
@@ -461,7 +481,10 @@ class ProjectStore:
             ]
 
     def create_session(
-        self, owner: str, project: str, body: ProjectSessionCreate
+        self,
+        owner: str,
+        project: str,
+        body: ProjectSessionCreate,
     ) -> dict:
         with connect_hub_database(self.database) as db:
             db.execute("BEGIN IMMEDIATE")
@@ -514,7 +537,11 @@ class ProjectStore:
             )
 
     def record(
-        self, turn: ProjectTurn, query: str, status: int, duration_ms: int
+        self,
+        turn: ProjectTurn,
+        query: str,
+        status: int,
+        duration_ms: int,
     ) -> None:
         with connect_hub_database(self.database) as db:
             db.execute("BEGIN IMMEDIATE")
@@ -577,7 +604,11 @@ class ProjectStore:
             return self._note(db, turn)
 
     def put_note(
-        self, owner: str, project: str, session: str, body: ProjectNoteUpdate
+        self,
+        owner: str,
+        project: str,
+        session: str,
+        body: ProjectNoteUpdate,
     ) -> dict:
         with connect_hub_database(self.database) as db:
             db.execute("BEGIN IMMEDIATE")
@@ -585,7 +616,8 @@ class ProjectStore:
             current = self._note(db, turn)
             if current["revision"] != body.revision:
                 raise HTTPException(
-                    409, "Project note has changed. Reload and try again."
+                    409,
+                    "Project note has changed. Reload and try again.",
                 )
             if current["text"] == body.text:
                 return current
