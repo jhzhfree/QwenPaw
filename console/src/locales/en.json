@@ -6144,7 +6144,8 @@
       },
       "user": {
         "create": "Created user",
-        "update": "Updated user"
+        "update": "Updated user",
+        "password_reset": "Reset user password"
       },
       "credential": {
         "store": "Stored credential",
@@ -6156,19 +6157,26 @@
       "auth": {
         "register": "Registered Hub user"
       },
-      "model.policy_update": "Updated model settings",
-      "model.connection_create": "Added model provider",
-      "model.connection_update": "Updated model provider",
-      "model.publish": "Published managed model",
-      "model.create": "Added managed model",
-      "model.update": "Updated managed model",
-      "model.test": "Tested model connection",
-      "invitation.create": "Created invitations",
-      "invitation.revoke": "Revoked invitations",
-      "budget.update": "Adjusted token budget",
-      "user.password_reset": "Reset user password",
-      "enterprise.query": "Employee live query",
-      "enterprise.read": "Enterprise data read"
+      "model": {
+        "policy_update": "Updated model settings",
+        "connection_create": "Added model provider",
+        "connection_update": "Updated model provider",
+        "publish": "Published managed model",
+        "create": "Added managed model",
+        "update": "Updated managed model",
+        "test": "Tested model connection"
+      },
+      "invitation": {
+        "create": "Created invitations",
+        "revoke": "Revoked invitations"
+      },
+      "budget": {
+        "update": "Adjusted token budget"
+      },
+      "enterprise": {
+        "query": "Employee live query",
+        "read": "Enterprise data read"
+      }
     },
     "auditOutcomes": {
       "success": "Success",

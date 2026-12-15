@@ -1091,7 +1091,8 @@
       },
       "user": {
         "create": "Người dùng đã tạo",
-        "update": "Người dùng đã cập nhật"
+        "update": "Người dùng đã cập nhật",
+        "password_reset": "Đã đặt lại mật khẩu người dùng"
       },
       "credential": {
         "store": "Thông tin xác thực được lưu trữ",
@@ -1103,17 +1104,22 @@
       "auth": {
         "register": "Người dùng Hub đã đăng ký"
       },
-      "model.policy_update": "Đã cập nhật cài đặt mô hình",
-      "model.connection_create": "Đã thêm nhà cung cấp mô hình",
-      "model.connection_update": "Đã cập nhật nhà cung cấp mô hình",
-      "model.publish": "Đã công bố mô hình tổ chức",
-      "model.create": "Đã thêm mô hình tổ chức",
-      "model.update": "Đã cập nhật mô hình tổ chức",
-      "model.test": "Đã kiểm tra kết nối mô hình",
-      "invitation.create": "Đã tạo lời mời",
-      "invitation.revoke": "Đã thu hồi lời mời",
-      "budget.update": "Đã điều chỉnh ngân sách token",
-      "user.password_reset": "Đã đặt lại mật khẩu người dùng"
+      "model": {
+        "policy_update": "Đã cập nhật cài đặt mô hình",
+        "connection_create": "Đã thêm nhà cung cấp mô hình",
+        "connection_update": "Đã cập nhật nhà cung cấp mô hình",
+        "publish": "Đã công bố mô hình tổ chức",
+        "create": "Đã thêm mô hình tổ chức",
+        "update": "Đã cập nhật mô hình tổ chức",
+        "test": "Đã kiểm tra kết nối mô hình"
+      },
+      "invitation": {
+        "create": "Đã tạo lời mời",
+        "revoke": "Đã thu hồi lời mời"
+      },
+      "budget": {
+        "update": "Đã điều chỉnh ngân sách token"
+      }
     },
     "auditOutcomes": {
       "success": "Thành công",

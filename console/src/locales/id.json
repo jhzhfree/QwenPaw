@@ -1105,7 +1105,8 @@
       },
       "user": {
         "create": "Pengguna yang dibuat",
-        "update": "Pengguna yang diperbarui"
+        "update": "Pengguna yang diperbarui",
+        "password_reset": "Kata sandi pengguna direset"
       },
       "credential": {
         "store": "Kredensial yang disimpan",
@@ -1117,17 +1118,22 @@
       "auth": {
         "register": "Pengguna Hub Terdaftar"
       },
-      "model.policy_update": "Pengaturan model diperbarui",
-      "model.connection_create": "Penyedia model ditambahkan",
-      "model.connection_update": "Penyedia model diperbarui",
-      "model.publish": "Model organisasi diterbitkan",
-      "model.create": "Model organisasi ditambahkan",
-      "model.update": "Model organisasi diperbarui",
-      "model.test": "Koneksi model diuji",
-      "invitation.create": "Undangan dibuat",
-      "invitation.revoke": "Undangan dicabut",
-      "budget.update": "Anggaran token disesuaikan",
-      "user.password_reset": "Kata sandi pengguna direset"
+      "model": {
+        "policy_update": "Pengaturan model diperbarui",
+        "connection_create": "Penyedia model ditambahkan",
+        "connection_update": "Penyedia model diperbarui",
+        "publish": "Model organisasi diterbitkan",
+        "create": "Model organisasi ditambahkan",
+        "update": "Model organisasi diperbarui",
+        "test": "Koneksi model diuji"
+      },
+      "invitation": {
+        "create": "Undangan dibuat",
+        "revoke": "Undangan dicabut"
+      },
+      "budget": {
+        "update": "Anggaran token disesuaikan"
+      }
     },
     "auditOutcomes": {
       "success": "Kesuksesan",

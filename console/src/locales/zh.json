@@ -5148,8 +5148,10 @@
       "reminder": {
         "filter": "仅显示可提醒工单",
         "selectCase": "选择工单 {{id}} 发送提醒",
+        "sendSelected_one": "提醒所选 {{count}} 个工单",
         "sendSelected_other": "提醒所选 {{count}} 个工单",
         "sendOne": "发送提醒",
+        "delivered_one": "已发送 {{count}} 条提醒",
         "delivered_other": "已发送 {{count}} 条提醒",
         "roundCount": "本轮已提醒 {{count}} 次，最多 3 次",
         "lastSent": "上次提醒",
@@ -5210,6 +5212,7 @@
         "title": "支持通知",
         "load": "刷新通知",
         "unreadOnly": "仅显示未读",
+        "count_one": "{{count}} 条未读通知",
         "count_other": "{{count}} 条未读通知",
         "readPage": "将本页标为已读",
         "readOne": "标为已读",
@@ -5457,6 +5460,7 @@
       "queryOn": "即时查询已开启",
       "queryOff": "即时查询未开启",
       "authSource": { "ad": "AD 认证", "local": "本地认证" },
+      "visibleBases_one": "可见知识库 {{count}} 个",
       "visibleBases_other": "可见知识库 {{count}} 个",
       "checkStatus": {
         "ready": "通过",
@@ -5962,7 +5966,8 @@
       },
       "user": {
         "create": "创建用户",
-        "update": "更新用户"
+        "update": "更新用户",
+        "password_reset": "重置用户密码"
       },
       "credential": {
         "store": "保存凭据",
@@ -5974,19 +5979,26 @@
       "auth": {
         "register": "注册 Hub 用户"
       },
-      "model.policy_update": "更新模型设置",
-      "model.connection_create": "添加模型供应商",
-      "model.connection_update": "更新模型供应商",
-      "model.publish": "发布托管模型",
-      "model.create": "添加托管模型",
-      "model.update": "更新托管模型",
-      "model.test": "测试模型连接",
-      "invitation.create": "创建邀请",
-      "invitation.revoke": "撤销邀请",
-      "budget.update": "调整 Token 额度",
-      "user.password_reset": "重置用户密码",
-      "enterprise.query": "员工即时查询",
-      "enterprise.read": "企业数据读取"
+      "model": {
+        "policy_update": "更新模型设置",
+        "connection_create": "添加模型供应商",
+        "connection_update": "更新模型供应商",
+        "publish": "发布托管模型",
+        "create": "添加托管模型",
+        "update": "更新托管模型",
+        "test": "测试模型连接"
+      },
+      "invitation": {
+        "create": "创建邀请",
+        "revoke": "撤销邀请"
+      },
+      "budget": {
+        "update": "调整 Token 额度"
+      },
+      "enterprise": {
+        "query": "员工即时查询",
+        "read": "企业数据读取"
+      }
     },
     "auditOutcomes": {
       "success": "成功",

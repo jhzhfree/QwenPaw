@@ -4627,7 +4627,8 @@
       },
       "user": {
         "create": "Usuário criado",
-        "update": "Usuário atualizado"
+        "update": "Usuário atualizado",
+        "password_reset": "Senha do usuário redefinida"
       },
       "credential": {
         "store": "Credencial armazenada",
@@ -4639,17 +4640,22 @@
       "auth": {
         "register": "Usuário registrado do Hub"
       },
-      "model.policy_update": "Configurações de modelos atualizadas",
-      "model.connection_create": "Provedor de modelos adicionado",
-      "model.connection_update": "Provedor de modelos atualizado",
-      "model.publish": "Modelo da organização publicado",
-      "model.create": "Modelo da organização adicionado",
-      "model.update": "Modelo da organização atualizado",
-      "model.test": "Conexão do modelo testada",
-      "invitation.create": "Convites criados",
-      "invitation.revoke": "Convites revogados",
-      "budget.update": "Orçamento de tokens ajustado",
-      "user.password_reset": "Senha do usuário redefinida"
+      "model": {
+        "policy_update": "Configurações de modelos atualizadas",
+        "connection_create": "Provedor de modelos adicionado",
+        "connection_update": "Provedor de modelos atualizado",
+        "publish": "Modelo da organização publicado",
+        "create": "Modelo da organização adicionado",
+        "update": "Modelo da organização atualizado",
+        "test": "Conexão do modelo testada"
+      },
+      "invitation": {
+        "create": "Convites criados",
+        "revoke": "Convites revogados"
+      },
+      "budget": {
+        "update": "Orçamento de tokens ajustado"
+      }
     },
     "auditOutcomes": {
       "success": "Sucesso",

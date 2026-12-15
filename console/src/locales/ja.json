@@ -4314,7 +4314,8 @@
       },
       "user": {
         "create": "作成されたユーザー",
-        "update": "更新されたユーザー"
+        "update": "更新されたユーザー",
+        "password_reset": "ユーザーのパスワードをリセット"
       },
       "credential": {
         "store": "保存された資格情報",
@@ -4326,17 +4327,22 @@
       "auth": {
         "register": "登録済みの Hub ユーザー"
       },
-      "model.policy_update": "モデル設定を更新",
-      "model.connection_create": "モデルプロバイダーを追加",
-      "model.connection_update": "モデルプロバイダーを更新",
-      "model.publish": "組織モデルを公開",
-      "model.create": "組織モデルを追加",
-      "model.update": "組織モデルを更新",
-      "model.test": "モデル接続をテスト",
-      "invitation.create": "招待コードを生成",
-      "invitation.revoke": "招待コードを取り消し",
-      "budget.update": "トークン予算を調整",
-      "user.password_reset": "ユーザーのパスワードをリセット"
+      "model": {
+        "policy_update": "モデル設定を更新",
+        "connection_create": "モデルプロバイダーを追加",
+        "connection_update": "モデルプロバイダーを更新",
+        "publish": "組織モデルを公開",
+        "create": "組織モデルを追加",
+        "update": "組織モデルを更新",
+        "test": "モデル接続をテスト"
+      },
+      "invitation": {
+        "create": "招待コードを生成",
+        "revoke": "招待コードを取り消し"
+      },
+      "budget": {
+        "update": "トークン予算を調整"
+      }
     },
     "auditOutcomes": {
       "success": "成功",
