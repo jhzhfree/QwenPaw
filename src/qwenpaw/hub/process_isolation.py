@@ -109,6 +109,38 @@ def _runtime_root(record: RuntimeRecord) -> Path:
     return roots.pop()
 
 
+def _native_dependency_roots() -> list[Path]:
+    """Expose Homebrew dylib directories required by Python extensions."""
+    if sys.platform != "darwin" or shutil.which("otool") is None:
+        return []
+    version = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    dynload = Path(sys.base_prefix) / "lib" / version / "lib-dynload"
+    roots: set[Path] = set()
+    for module in sorted(dynload.glob("*.so")):
+        try:
+            result = subprocess.run(
+                ["otool", "-L", str(module)],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=5,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        for line in result.stdout.splitlines()[1:]:
+            dependency = line.strip().split(" (compatibility", 1)[0]
+            if not dependency.startswith("/"):
+                continue
+            path = Path(dependency)
+            if path.parent in {Path("/usr/lib"), Path("/usr/lib/system")}:
+                continue
+            roots.add(path.parent)
+            resolved = path.resolve()
+            if resolved.parent != path.parent:
+                roots.add(resolved.parent)
+    return sorted(roots, key=str)
+
+
 def _read_roots() -> list[Path]:
     source_root = Path(__file__).resolve().parents[2]
     roots = {
@@ -124,6 +156,7 @@ def _read_roots() -> list[Path]:
         source_root,
     }
     roots.update(Path(path).resolve() for path in mimetypes.knownfiles)
+    roots.update(_native_dependency_roots())
     if source_root.name == "src":
         repository_root = source_root.parent
         roots.add(repository_root / "packages" / "qwenpawmail-mcp" / "src")
