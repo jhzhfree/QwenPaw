@@ -2,6 +2,8 @@
 
 2026-12-14 · QwenPaw Hub、Octop、AKB、enterprise-mcp
 
+发版评估与此处的产品规划配套使用，当前候选提交、红项和复验条件见联合检查记录。 [发版前检测报告](HUB_ENTERPRISE_PRE_RELEASE_zh.md)
+
 当前可以面向企业试点交付两条工作路径。Octop 适合以企业微信通讯录和采购审批为主的员工门户。QwenPaw Hub 适合用 AD 或企业单点登录接入研发、产品和测试工作台。两条路径可以共享企业身份源、AKB 和 enterprise-mcp，部署时各自登记员工映射、签发方和下游授权。企业上线以目标目录、业务账套和运维演练的回执为依据。 [企业发布基线](HUB_ENTERPRISE_RELEASE_zh.md) · [两个入口共用员工身份](https://github.com/jhzhfree/Octop/blob/efb05194cccfeb728b9c0c8b11bdff52be2b78f3/docs/ai-tagent/shared-employee-identity.md)
 
 ## 能力与交付差距
@@ -14,7 +16,7 @@
 | 业务系统和执行账号 | enterprise-mcp 管理工具发布、资产范围、执行账号、审批与回执。现有路径覆盖 Jira 查询、OA 查办和采购 ERP，支持按连接配置员工委托及续期。 | 为每套企业 OA、ERP 或项目系统登记字段、权限、账号模式、幂等键和测试账套。用审批过期、冲突、回执丢失和账号撤权逐项验收。 [OA 接入](https://github.com/jhzhfree/enterprise-mcp/blob/6cbd6d0bad99372452306354e9c8f602ae2003c0/docs/oa-work-orders.md) |
 | 领导分派和岗位协作 | QwenPaw 支持任务群、@员工和岗位智能体、跨岗分派、阻塞提醒及进度报告。研发、测试和产品可以在工作台登记阶段与成果。 | 领导需要跨项目汇总，并能从超期、阻塞、待审批和待验收事项进入原任务。企业微信通知要遵循当前项目受众。 [研发交付工作台](HUB_DELIVERY_WORKBENCH_zh.md) |
 | 产品规划与独立测试 | 产品岗可登记调研来源、规划和讨论结论。测试岗可登记用例、缺陷影响、基线结果与验收报告，作为研发交付后续阶段的依据。 | 用获准调研源验收出处和数据时点。接入企业用例系统与缺陷库，建立需求、用例、缺陷及验收记录的可追溯关系。 [岗位流程](HUB_DELIVERY_WORKBENCH_zh.md#岗位流程与验收产物) |
-| 工程执行到阶段验收 | 任务群支持获批后提交到 GitLab 测试分支、运行单测和部署测试环境。阶段负责人可在实现、单测与测试部署阶段引用同任务回执，审批时能核对流水线来源。 | 在客户测试项目复验 GitLab 账号、审批、运行器、部署记录和制品下载。代码变更以登记范围内的单文件局部修订为当前交付范围。 [GitLab 测试交付](https://github.com/jhzhfree/enterprise-mcp/blob/6cbd6d0bad99372452306354e9c8f602ae2003c0/docs/gitlab-test-delivery.md) |
+| 工程执行到阶段验收 | 任务群支持获批后提交到 GitLab 测试分支、运行单测和部署测试环境。阶段负责人可在实现、单测与测试部署阶段引用同任务回执，审批时能核对流水线来源。 | 在客户测试项目复验 GitLab 账号、审批、运行器、部署记录和制品下载。代码变更以登记范围内的单文件局部修订为当前交付范围。 [GitLab 测试交付](https://github.com/jhzhfree/enterprise-mcp/blob/e4b7b412720aca024de3848acfa64a393eb78fbc/docs/gitlab-test-delivery.md) |
 | 制包、备份和生产 | 工作台登记测试报告、生产包摘要、备份回执、目标和执行人，审批遵循独立审核和版本复核。管理员可备份与恢复 Hub 控制面。 | 将产物库和发布系统回执接到同一提交及 SHA-256，验收备份可恢复性、发布失败后的对账及回退。实际生产动作继续使用已有发布系统。 [发布与恢复](HUB_ENTERPRISE_RELEASE_zh.md#备份恢复与回退) |
 
 ## 完善顺序和验收

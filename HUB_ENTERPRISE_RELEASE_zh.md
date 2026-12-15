@@ -1,5 +1,7 @@
 # 企业智能体平台发布基线 RC5
 
+联合发版时以当轮候选提交、实际验证记录和目标企业验收为依据。当前四工程检测结论和可复测用例已单独记录。 [发版前检测报告](HUB_ENTERPRISE_PRE_RELEASE_zh.md) · [发版验收用例](HUB_ENTERPRISE_RELEASE_CASES_zh.md)
+
 身份与会话方面的后续交付见 [企业单点登录 RC2](HUB_OIDC_zh.md) 和 [M447–M546 验收记录](HUB_ENTERPRISE_M447_M546_zh.md)。
 
 项目授权、员工笔记和项目查询回执见 [企业项目工作区 RC3](HUB_PROJECT_WORKSPACES_zh.md) 和 [M547–M646 验收记录](HUB_ENTERPRISE_M547_M646_zh.md)。
@@ -19,7 +21,7 @@
 
 Octop 一期身份模块随 Octop 部署，通过稳定的员工主体、登录接口和工作负载签发接口与业务解耦。QwenPaw Hub 独立接入 AD。涉及两套入口的员工，通过企业主数据显式映射到各系统的内部主体。员工在域主机上可以使用自己的域账号登录 Hub。Windows Kerberos 或浏览器集成认证列入后续发布。
 
-[Octop 一期验收](https://github.com/jhzhfree/Octop/blob/e65253f46c898360aa503ae68efa5ebe733625b6/docs/ai-tagent/phase1-acceptance.md) · [三工程架构设计](https://github.com/jhzhfree/Octop/blob/e65253f46c898360aa503ae68efa5ebe733625b6/docs/design/ai-tagent-platform-design.md)
+[Octop 一期验收](https://github.com/jhzhfree/Octop/blob/efb05194cccfeb728b9c0c8b11bdff52be2b78f3/docs/ai-tagent/phase1-acceptance.md) · [三工程架构设计](https://github.com/jhzhfree/Octop/blob/efb05194cccfeb728b9c0c8b11bdff52be2b78f3/docs/design/ai-tagent-platform-design.md)
 
 ## 功能与数据归属
 
@@ -81,7 +83,7 @@ sequenceDiagram
 
 ## 安装与发布检查
 
-1. 根据交付清单核对 Git 提交、制品和 `SHA256SUMS`。安装入口、AKB、enterprise-mcp 及所需适配器。使用受控 Python 软件源、JDK 21、已验收的数据库和模型连接。为测试及生产分别准备信任链、密钥及业务账套。
+1. 根据交付清单核对 Git 提交、制品和 `SHA256SUMS`。安装入口、AKB、enterprise-mcp 及所需适配器。AKB 后端以 Java 8 验收，enterprise-mcp 使用 JDK 21，QwenPaw Hub 使用 Python 3.11–3.13，Octop 使用 Python 3.12 或以上。使用受控软件源和已验收的数据库及模型连接。为测试及生产分别准备信任链、密钥及业务账套。
 2. 配置反向代理和外部 HTTPS URL。QwenPaw Hub 监听回环地址，通过 [AD 部署指南](HUB_AD_zh.md) 配置 LDAPS、专用会话读账号和管理员组。按目标平台验证个人运行时隔离，Hub 与运行时使用同一交付提交的制品。Docker 部署在清单记录运行时镜像摘要。
 3. 按 [企业应用配置](HUB_ENTERPRISE_zh.md) 启用 AKB、Jira、GitLab 或 OA。为测试员工建立映射和最小业务权限。管理员从 **企业应用 → 接入检查** 运行检查，再由员工执行实际授权和拒绝场景。
 4. 启用 **智能体即时查询** 时，在 Hub 管理中心发布可调用工具的组织模型，并授权试点员工。管理员可从 `GET /api/hub/admin/models` 取得模型的 `id`。在 `QWENPAW_HUB_ENTERPRISE_CONFIG_FILE` 指向的 JSON 中设置 `"chat_tools_enabled": true` 和 `"chat_model_id": "<32 位组织模型 ID>"`，然后重启 Hub。撤销员工的模型授权、禁用连接或使用旧运行时，都会拒绝查询。企业工作台支持直接查询。
@@ -89,7 +91,7 @@ sequenceDiagram
 6. 启用项目问答历史时，在同一 JSON 中设置 `"project_history_enabled": true` 并确认 `project_history_retention_days`。员工在项目会话中选择保存本轮问答。[留存与撤权](HUB_PROJECT_HISTORY_zh.md)
 7. 启用项目共享技能时，在同一 JSON 中设置 `"project_skills_enabled": true` 并更新个人运行时。管理员从 **企业应用 → 项目工作区 → 管理项目共享技能** 发布和授权。[项目共享技能使用指南](HUB_PROJECT_SKILLS_zh.md)
 8. 启用研发交付时，在同一 JSON 中设置 `"project_delivery_enabled": true` 并更新 Hub 及控制台。管理员从 **企业应用 → 研发交付 → 配置项目岗位** 分配项目角色，组织定制研发、质量验证、产品规划和跨岗任务。[研发交付工作台指南](HUB_DELIVERY_WORKBENCH_zh.md)
-8. 在与 Hub 相同的部署环境运行检查。命令给出稳定错误代码，退出码非零表示有待处理项。`--probe-directory` 会实际绑定 LDAPS 并读取配置的搜索根。AKB、MCP、模型及业务回执通过下方场景验收。
+9. 在与 Hub 相同的部署环境运行检查。命令给出稳定错误代码，退出码非零表示有待处理项。`--probe-directory` 会实际绑定 LDAPS 并读取配置的搜索根。AKB、MCP、模型及业务回执通过下方场景验收。
 
 ```bash
 qwenpaw hub-maintenance check --config /etc/qwenpaw/hub.yaml --probe-directory
@@ -108,6 +110,12 @@ qwenpaw hub-maintenance check --config /etc/qwenpaw/hub.yaml --probe-directory
 | OA 写入 | 提交 → 审核 → 续办 → 核对业务回执。复验申请与审批人分离、重放、并发、版本冲突、撤回、对账和撤权。重复续办使用同一幂等键，OA 台账只有一笔办理。 |
 | 采购 ERP | 查询采购知识 → 提交符合成本中心权限的采购申请 → 审批 → 按有效委托写入测试账套 → 交付 ERP 单号。覆盖续期、到期、撤权、账套隔离及超时后对账。 |
 | 运维恢复 | 安装候选版制品并验证升级、备份、恢复、旧认证失效、运行时受控启动和外部业务状态对账。用既有申请和未完成写入复验。 |
+
+### 上线审批与切换
+
+1. 发起发布审批时附四个源码提交、目标拓扑和制品摘要。测试人员为交付范围中的 P0 用例、组件发布门禁及升级恢复演练提供通过记录。审批人核对制品、测试报告、备份回执、目标和执行人。 [发版验收用例](HUB_ENTERPRISE_RELEASE_CASES_zh.md)
+2. 在维护窗口暂停相关写入，记录未完成的 OA、ERP 和 GitLab 请求。确认备份可读及回退所需的配对制品可用。按各组件升级说明迁移，在目标环境复核依赖服务的健康和权限后恢复入口流量。
+3. 切换后用两名权限不同的测试员工验证登录、动态与固定库查询、项目隔离和业务回执。核心用例失败时暂停恢复写入，按已审批方案处理回退。核对外部系统已经确认的业务结果，再恢复正常操作。
 
 ## 备份、恢复与回退
 
