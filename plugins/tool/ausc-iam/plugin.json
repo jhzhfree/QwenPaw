@@ -1,0 +1,90 @@
+{
+  "id": "ausc-iam",
+  "name": "Agent IAM Tool",
+  "version": "1.0.0",
+  "type": "tool",
+  "description": "Bridge agentctl headless subcommands and the ausc-iam Skill into QwenPaw",
+  "description_i18n": {
+    "zh-CN": "把 agentctl 无界面子命令与 ausc-iam Skill 接入 QwenPaw",
+    "en-US": "Bridge agentctl headless subcommands and the ausc-iam Skill into QwenPaw"
+  },
+  "author": "QwenPaw Integration",
+  "entry": {
+    "backend": "plugin.py"
+  },
+  "sdk": {
+    "version": "1.2.0",
+    "capabilities": ["tools", "skills", "config", "logging", "prompts"]
+  },
+  "qwenpaw_version": {
+    "min": "2.3.0"
+  },
+  "meta": {
+    "tools": [
+      {
+        "name": "iam_doctor",
+        "description": "Read-only health check of agentctl engine, IAM server and local identities"
+      },
+      {
+        "name": "iam_object_list",
+        "description": "List local IAM identities"
+      },
+      {
+        "name": "iam_object_verify",
+        "description": "Verify a local identity signature without exchanging a token"
+      },
+      {
+        "name": "iam_object_test",
+        "description": "Full IAM connectivity test: verify, exchange ticket and list tools"
+      },
+      {
+        "name": "iam_tools_list",
+        "description": "List IAM MCP tools available to the selected identity"
+      },
+      {
+        "name": "iam_call",
+        "description": "Call one IAM MCP tool; requires confirm=true for explicit intent"
+      },
+      {
+        "name": "iam_token_apply",
+        "description": "Apply a long-term ticket and save it to a file; never returns the token"
+      },
+      {
+        "name": "iam_object_delete",
+        "description": "Delete a local IAM identity; requires confirm=true"
+      },
+      {
+        "name": "iam_bootstrap",
+        "description": "Install the bundled agentctl engine and configure the default IAM server"
+      },
+      {
+        "name": "iam_install_ca",
+        "description": "Return the bundled root CA path and trust-store install commands; never prints the certificate"
+      },
+      {
+        "name": "iam_register",
+        "description": "Register an IAM identity to gain MCP tools/resources/templates/prompts; requires confirm=true"
+      },
+      {
+        "name": "iam_resources_list",
+        "description": "List authorized resources exposed by the IAM server for the chosen identity"
+      },
+      {
+        "name": "iam_resource_read",
+        "description": "Read one authorized resource by URI from iam_resources_list"
+      },
+      {
+        "name": "iam_mcp_call",
+        "description": "Call an arbitrary MCP method (e.g. prompts/list, resources/templates/list) in object identity mode"
+      },
+      {
+        "name": "iam_browser_status",
+        "description": "Detect browser presentation mode (desktop vs VNC) and dependency status"
+      },
+      {
+        "name": "iam_browser_open",
+        "description": "Open a page in a visible browser or a VNC-backed browser; never echoes the URL"
+      }
+    ]
+  }
+}
