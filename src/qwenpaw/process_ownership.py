@@ -27,9 +27,15 @@ def _instance(process):
     return f"{process.pid}-{int(process.create_time() * 1_000_000)}"
 
 
-def _directory():
+def backend_ownership_directory() -> Path:
+    """Return the shared directory used for backend ownership records."""
     # GUI and terminal launchers can have different TMPDIR values on macOS.
-    directory = Path("/tmp") / f"qwenpaw-shutdown-{os.getuid()}"
+    return Path("/tmp") / f"qwenpaw-shutdown-{os.getuid()}"
+
+
+def prepare_backend_ownership_directory() -> Path:
+    """Create and validate the shared backend ownership directory."""
+    directory = backend_ownership_directory()
     directory.mkdir(mode=0o700, exist_ok=True)
     info = directory.lstat()
     if (
@@ -39,6 +45,10 @@ def _directory():
     ):
         raise PermissionError("Backend ownership directory is not private")
     return directory
+
+
+def _directory():
+    return prepare_backend_ownership_directory()
 
 
 @contextmanager

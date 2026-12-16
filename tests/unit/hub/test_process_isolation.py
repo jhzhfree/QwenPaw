@@ -26,6 +26,7 @@ from qwenpaw.hub.process_isolation import (
     ProcessIsolator,
     UnsupportedProcessIsolator,
 )
+from qwenpaw.process_ownership import backend_ownership_directory
 from tests.unit.hub.factories import runtime_record as _record
 
 
@@ -323,6 +324,43 @@ def test_macos_profile_allows_system_mime_types(
     )
 
     assert f'(allow file-read* (subpath "{allowed_path}"))' in profile
+
+
+def test_macos_profile_allows_backend_ownership_directory(
+    tmp_path: Path,
+) -> None:
+    record = _record(tmp_path)
+    isolator = MacOSSeatbeltIsolator()
+
+    profile = isolator._profile(  # pylint: disable=protected-access
+        record,
+    )
+    ownership_directory = backend_ownership_directory()
+    private_directory = Path("/private") / ownership_directory.relative_to("/")
+
+    for directory in (ownership_directory, private_directory):
+        escaped = isolator._escape(  # pylint: disable=protected-access
+            directory,
+        )
+        assert f'(allow file-write* (subpath "{escaped}"))' in profile
+    assert '(allow file-write* (subpath "/tmp"))' not in profile
+
+
+def test_macos_profile_allows_builtin_hub_plugin_templates(
+    tmp_path: Path,
+) -> None:
+    record = _record(tmp_path)
+    isolator = MacOSSeatbeltIsolator()
+
+    profile = isolator._profile(  # pylint: disable=protected-access
+        record,
+    )
+    templates = Path(__file__).resolve().parents[3] / "plugins" / "hub"
+    escaped = isolator._escape(  # pylint: disable=protected-access
+        templates,
+    )
+
+    assert f'(allow file-read* (subpath "{escaped}"))' in profile
 
 
 @pytest.mark.skipif(
@@ -656,7 +694,9 @@ def test_macos_sandbox_cli_can_reach_only_its_runtime(tmp_path, monkeypatch):
             assert any(row["pid"] == os.getpid()
                        for row in maintenance.live_readers([reader_site]))
             own_directory = maintenance._readers_dir(reader_site) / scope
-            assert list(own_directory.glob("*.lease"))
+            leases = list(own_directory.glob("*.lease"))
+            assert leases
+            assert all(lease.read_text() for lease in leases)
             overlay = Path({str(overlay)!r})
             maintenance.lease_environment([overlay])
             assert any(row["pid"] == os.getpid()
@@ -710,6 +750,8 @@ def test_macos_sandbox_cli_can_reach_only_its_runtime(tmp_path, monkeypatch):
         )
         assert launch.environment["QWENPAW_DEPENDENCY_STATE_DIR"] == str(state)
         assert len(launch.environment["QWENPAW_DEPENDENCY_READER_SCOPE"]) == 64
+        profile_text = Path(launch.command[2]).read_text(encoding="utf-8")
+        assert ".src.dependencies-readers" in profile_text
         result = subprocess.run(
             launch.command,
             env=launch.environment,

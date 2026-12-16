@@ -16,6 +16,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from typing import IO, Any, Mapping, Protocol, Sequence
 
+from ..process_ownership import (
+    backend_ownership_directory,
+    prepare_backend_ownership_directory,
+)
 from .user_profile import runtime_workspace
 from .models import RuntimeRecord
 
@@ -162,6 +166,7 @@ def _read_roots() -> list[Path]:
         roots.add(repository_root / "packages" / "qwenpawmail-mcp" / "src")
         roots.add(repository_root / "website" / "public" / "docs")
         roots.add(repository_root / "console" / "dist")
+        roots.add(repository_root / "plugins" / "hub")
     return sorted((path for path in roots if path.exists()), key=str)
 
 
@@ -349,8 +354,16 @@ class MacOSSeatbeltIsolator(ProcessIsolator):
         ):
             raise ProcessIsolationError("Invalid runtime dependency target.")
         target = canonical(target)
+        prepare_backend_ownership_directory()
         scope = hashlib.sha256(os.fsencode(runtime_root)).hexdigest()
-        sites = tuple(dict.fromkeys((*shared, *host_sites(), target)))
+        pythonpath = tuple(
+            Path(item).resolve()
+            for item in environment.get("PYTHONPATH", "").split(os.pathsep)
+            if item and Path(item).is_dir()
+        )
+        sites = tuple(
+            dict.fromkeys((*shared, *host_sites(), *pythonpath, target)),
+        )
         reader_directories = prepare_reader_scope(sites, scope)
         sandbox_environment = dict(environment)
         sandbox_environment.update(
@@ -371,6 +384,15 @@ class MacOSSeatbeltIsolator(ProcessIsolator):
                 + self._escape(directory)
                 + '"))'
             )
+        for directory in reader_directories:
+            # Readers enumerate every namespace to check host custody, but
+            # only their own namespace may be created or removed.
+            for path in (directory.parent, directory):
+                profile += (
+                    '\n(allow file-read* (subpath "'
+                    + self._escape(path)
+                    + '"))'
+                )
         for directory in reader_directories:
             # Preserve the host-owned namespace boundary itself. Members may
             # create and unlink records, never replace the namespace by a link.
@@ -447,6 +469,14 @@ class MacOSSeatbeltIsolator(ProcessIsolator):
             lines.append(f'(allow file-write* (literal "{path}"))')
         root_value = self._escape(runtime_root)
         lines.append(f'(allow file-write* (subpath "{root_value}"))')
+        ownership_directory = backend_ownership_directory()
+        for directory in (
+            ownership_directory,
+            Path("/private") / ownership_directory.relative_to("/"),
+        ):
+            value = self._escape(directory)
+            lines.append(f'(allow file-read* (subpath "{value}"))')
+            lines.append(f'(allow file-write* (subpath "{value}"))')
         return "\n".join(lines)
 
     def _probe(
