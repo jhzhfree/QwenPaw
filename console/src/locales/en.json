@@ -5135,7 +5135,7 @@
         "approval_reconciled": "An operator recorded the external outcome in the gateway.",
         "approval_rejected": "Gateway approval was rejected.",
         "approval_expired": "Gateway approval expired.",
-        "approval_stale": "Gateway authorization or release changed.",
+        "approval_stale": "The source, authorization, or release changed after the request.",
         "approval_withdrawn": "Gateway approval was withdrawn.",
         "approval_cancelled": "Gateway approval was canceled.",
         "approval_failed": "The gateway could not execute the approval.",

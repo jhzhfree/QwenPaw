@@ -29,6 +29,7 @@ _STATES = {
     "FAILED": "FAILED",
     "DENIED": "FAILED",
     "EXPIRED": "EXPIRED",
+    "STALE": "STALE",
     "UNKNOWN": "UNKNOWN",
 }
 

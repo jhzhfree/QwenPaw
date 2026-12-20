@@ -13,17 +13,25 @@ Hub 企业应用的 Jira、OA 和 GitLab 可以通过 EAC 接入。员工从 **�
 
 1. 在 EAC 部署 GitLab 适配器，发布项目概览、合并请求列表与详情、流水线列表工具。管理员按 GitLab 数字项目 ID 为员工批准发现和调用权限。[EAC GitLab 部署和授权](https://github.com/jhzhfree/eac/blob/feature/qwenpaw-eac-integration/docs/qwenpaw-hub.md#启用-gitlab-查询)
 2. 在 Hub 企业配置设 `"gitlab_read_endpoint": "https://eac.example.org/mcp/qwenpaw/gitlab"` 并重启。员工在 **企业应用 → GitLab** 点击 **加载授权项目**，选择获准项目进行查询，也可以在 **智能体即时查询** 中使用自己的私人智能体。
-3. 使用任务群自动提交代码的实例保留 `gitlab_endpoint` 原有的 enterprise-mcp Modern 地址。查询与交付配置同一套 GitLab 项目标识。只部署 GitLab 查询时配置 `gitlab_read_endpoint` 即可。
+3. 查询与交付配置同一套 GitLab 项目标识。只部署 GitLab 查询时配置 `gitlab_read_endpoint` 即可。
 
 如需回退查询路由，移除 `gitlab_read_endpoint` 并重启 Hub，查询恢复走已配置的 `gitlab_endpoint`。项目收藏按查询连接分别保存，切回原连接可继续使用原收藏。
 
 ## 启用 EAC 测试流水线审批
 
 1. 在 EAC 部署测试流水线连接、登记受保护的测试项目和 CI 摘要，给发起测试的员工批准同一项目的流水线提交和状态工具授权。[部署与授权](https://github.com/jhzhfree/eac/blob/feature/qwenpaw-eac-integration/docs/qwenpaw-hub.md#启用-gitlab-测试流水线审批)
-2. 在已启用任务群 GitLab 测试交付的 Hub 配置中添加 `"gitlab_test_endpoint": "https://eac.example.org/mcp/qwenpaw/gitlab-test"` 并重启。保留 `gitlab_endpoint` 供已有代码提交和原网关任务使用。
+2. 在已启用任务群 GitLab 测试交付的 Hub 配置中添加 `"gitlab_test_endpoint": "https://eac.example.org/mcp/qwenpaw/gitlab-test"` 并重启。分阶段切换的实例可使用原 `gitlab_endpoint` 处理原网关任务。
 3. 测试岗在任务群选择已提交的变更，发起 **运行单测并部署测试环境**。任务群显示 **EAC 审批** 编号。审核人在 EAC **审批与任务** 中核对项目、隔离分支与提交 SHA，再批准执行。群内随后显示作业结果、制品和测试部署确认。
 
 每条测试任务记住所用审批地址。切换地址前应让在途审批完成。移除 `gitlab_test_endpoint` 后，新测试请求走原网关。原 EAC 请求仍可通过对应审批记录核对结果，待执行请求会因原任务授权失效而停止。
+
+## 启用 EAC 代码提交审批
+
+1. 部署 EAC 的代码变更连接，登记基准分支、文件范围和 CI 摘要。为研发员工批准同一 GitLab 项目的源码读取和代码提交工具。[部署与授权](https://github.com/jhzhfree/eac/blob/feature/qwenpaw-eac-integration/docs/qwenpaw-hub.md#启用-gitlab-代码提交审批)
+2. 在 Hub 企业配置中添加 `"gitlab_change_endpoint": "https://eac.example.org/mcp/qwenpaw/gitlab-change"` 并重启。研发岗在任务群选择 **提交测试分支变更**，输入登记文件、起始行和变更要求。审核人在 EAC **审批与任务** 中确认源码版本及替换内容。
+3. 任务群显示隔离分支、完整提交 SHA 和 EAC 审批编号。测试岗可选择该提交发起流水线审批。如果源码版本变化，重新读取后提交新申请。
+
+启用任务群测试交付并配置 `gitlab_read_endpoint`、`gitlab_change_endpoint`、`gitlab_test_endpoint` 后，新建的 GitLab 查询、代码提交和测试任务均可使用 EAC。处理完原网关的在途任务后可移除 `gitlab_endpoint`。分阶段回退时，先配置原 `gitlab_endpoint`，再移除需要切回的 EAC 入口。任务群按创建时的地址追踪已有审批。
 
 ## 使用 EAC 审核并执行 OA 申请
 
@@ -35,4 +43,4 @@ Hub 企业应用的 Jira、OA 和 GitLab 可以通过 EAC 接入。员工从 **�
 
 员工打开 Jira 页加载项目，再查看工单详情或近期列表。打开 OA 页输入工单号，检查标题、状态和版本。在启用即时查询的 Hub 中，可选自己的私人智能体询问同一工单。
 
-在测试环境用两个不同项目的员工分别查询获准工单及 GitLab 项目。交叉查询、查询同项目中他人的 OA 工单，以及停用员工或封禁 EAC 工作负载后的调用，应被拒绝。模拟 Jira、OA 和 GitLab 的整链验收由 EAC 仓库的 `TestQwenPawLive` 驱动。任务群联调覆盖原代码提交、EAC 测试审批、回执对账、失败证据和岗位撤销。QwenPaw 的 `test_delivery_execution.py` 验证只配置原网关执行时的流程。
+在测试环境用两个不同项目的员工分别查询获准工单及 GitLab 项目。交叉查询、查询同项目中他人的 OA 工单，以及停用员工或封禁 EAC 工作负载后的调用，应被拒绝。模拟 Jira、OA 和 GitLab 的整链验收由 EAC 仓库的 `TestQwenPawLive` 驱动。任务群联调覆盖 EAC 代码提交、源码版本变化、测试审批、回执恢复、失败证据和岗位撤销。QwenPaw 的 `test_delivery_execution.py` 验证原网关流程。

@@ -9,7 +9,7 @@ import logging
 import re
 import sqlite3
 import time
-from typing import Annotated, Literal
+from typing import Annotated
 from uuid import UUID
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -25,10 +25,14 @@ from .delivery_workflow import Summary, UserId, WorkMessage
 from .eac_oa import EACApprovalStatus
 from .enterprise import EnterpriseAccess
 from .gitlab import (
+    TEST_CHANGE_APPROVAL,
+    TEST_CHANGE_COMMIT,
+    TEST_CHANGE_SOURCE,
     TEST_PIPELINE_APPROVAL,
     TEST_PIPELINE_START,
     TEST_PIPELINE_STATUS,
     GitLabProjectId,
+    GitLabDeliveryMode,
 )
 
 DELIVERY_EXECUTION_CIPHER = "QWENPAW_HUB_DELIVERY_EXECUTION_CIPHER"
@@ -39,7 +43,7 @@ _FILE_PATTERN = (
 _SHA = re.compile(r"[0-9a-f]{40}")
 _ID = re.compile(r"[1-9][0-9]{0,17}")
 _ROLE = {"change": "engineering", "verify": "qa"}
-_WRITE = {"change": "commit_gitlab_test_change", "verify": TEST_PIPELINE_START}
+_WRITE = {"change": TEST_CHANGE_COMMIT, "verify": TEST_PIPELINE_START}
 _WAITING = {
     "created",
     "waiting_for_resource",
@@ -72,7 +76,7 @@ _RUN_CONTEXT = (
 )
 _RUN_FIELDS = (
     "SELECT t.*, s.requested_by, s.source_revision, s.state AS subtask_state, "
-    "s.work_id, s.token_version, s.policy_epoch, s.membership_epoch, s.grants_json, "
+    "s.work_id, s.token_version, s.policy_epoch, s.membership_epoch, s.grants_json, s.lease_until, "
     "w.project_id, w.repository "
 )
 
@@ -81,7 +85,7 @@ class TestRunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     request_id: UserId
-    mode: Literal["change", "verify"]
+    mode: GitLabDeliveryMode
     asset_id: GitLabProjectId
     instruction: Summary
     file_path: Annotated[str, Field(pattern=_FILE_PATTERN, max_length=180)] | None = (
@@ -263,7 +267,7 @@ class DeliveryExecutions:
                     body.source_run,
                     body.file_path,
                     body.first_line,
-                    self.access.gitlab_test_endpoint if body.mode == "verify" else None,
+                    self.access.gitlab_eac_endpoint(body.mode),
                     int(time.time()) + _TIMEOUT_SECONDS,
                     utc_now(),
                 ),
@@ -333,8 +337,10 @@ class DeliveryExecutions:
                     return HubSession(user, int(time.time()) + 30)
         raise HTTPException(403, "Project test delivery access changed")
 
-    def workload_active(self, user: HubUser, run_id: str, asset: str) -> bool:
-        endpoint = self.access.gitlab_test_endpoint
+    def workload_active(
+        self, user: HubUser, run_id: str, asset: str, mode: GitLabDeliveryMode, source: bool
+    ) -> bool:
+        endpoint = self.access.gitlab_eac_endpoint(mode)
         if endpoint is None:
             return False
         with self.delivery._connect() as db:
@@ -343,17 +349,31 @@ class DeliveryExecutions:
                 _RUN_FIELDS
                 + _RUN_CONTEXT
                 + "WHERE t.run_id = ? AND t.asset_id = ? AND t.eac_endpoint = ? "
-                "AND t.mode = 'verify' AND t.state IN ('submit','approval','pipeline') "
-                "AND t.deadline > ? AND s.requested_by = ? AND s.state = 'delivered'",
-                (run_id, asset, endpoint, int(time.time()), user.user_id),
+                "AND t.mode = ? AND t.deadline > ? AND s.requested_by = ?",
+                (run_id, asset, endpoint, mode, int(time.time()), user.user_id),
             ).fetchone()
-            return row is not None and self._can_execute(db, row, user, asset)
+            if row is None:
+                return False
+            if source:
+                current = (
+                    mode == "change"
+                    and row["state"] == "preparing"
+                    and row["subtask_state"] == "running"
+                    and row["lease_until"] is not None
+                    and row["lease_until"] > utc_now()
+                )
+            else:
+                current = (
+                    row["state"] in ("submit", "approval", "pipeline")
+                    and row["subtask_state"] == "delivered"
+                )
+            return current and self._can_execute(db, row, user, asset)
 
     async def prepare(self, task: dict, run) -> SpecialistOutput:
         asset = run["asset_id"]
         session = await run_in_threadpool(self._session, task, asset)
         endpoint = run["eac_endpoint"]
-        if endpoint is not None and endpoint != self.access.gitlab_test_endpoint:
+        if endpoint is not None and endpoint != self.access.gitlab_eac_endpoint(run["mode"]):
             raise HTTPException(403, "GitLab test delivery connection changed")
         repository = await self.access.gitlab_project(
             session, asset, gitlab_delivery=endpoint is None
@@ -366,14 +386,15 @@ class DeliveryExecutions:
             session = await run_in_threadpool(self._session, task, asset)
             source = await self.access.tool(
                 session,
-                "gitlab",
-                "read_gitlab_delivery_source",
+                "gitlab" if endpoint is None else "gitlab-change",
+                TEST_CHANGE_SOURCE,
                 {
                     "asset_id": asset,
                     "path": run["file_path"],
                     "first": run["first_line"],
                 },
-                gitlab_delivery=True,
+                gitlab_delivery=endpoint is None,
+                gitlab_scope=(run["run_id"], asset) if endpoint is not None else None,
             )
             arguments.update(await self._edit(task, run, source))
             detail = f"{repository.path} · {run['file_path']}:{arguments['line']}"
@@ -547,7 +568,8 @@ class DeliveryExecutions:
             "commit": data["commit"],
         }
         if run["mode"] == "change":
-            if data["branch"] != "qwenpaw-test/" + UUID(approval).hex:
+            branch = run["run_id"] if run["eac_endpoint"] else UUID(approval).hex
+            if data["branch"] != "qwenpaw-test/" + branch:
                 raise ValueError(
                     "Commit receipt does not target the isolated test branch"
                 )
@@ -757,7 +779,8 @@ class DeliveryExecutions:
             )
 
     async def _advance_eac(self, run: dict, session: HubSession, evidence: dict) -> None:
-        if run["eac_endpoint"] != self.access.gitlab_test_endpoint:
+        mode = run["mode"]
+        if run["eac_endpoint"] != self.access.gitlab_eac_endpoint(mode):
             await run_in_threadpool(
                 self._update, run, "blocked", reason="gateway_configuration_changed"
             )
@@ -766,19 +789,29 @@ class DeliveryExecutions:
         arguments = {
             "asset_id": run["asset_id"],
             "run_id": run["run_id"],
-            "branch": args["branch"],
-            "commit": args["commit"],
         }
         state = run["state"]
-        method = {
-            "submit": TEST_PIPELINE_START,
-            "approval": TEST_PIPELINE_APPROVAL,
-            "pipeline": TEST_PIPELINE_STATUS,
-        }[state]
+        if mode == "change":
+            arguments.update(
+                {key: args[key] for key in (
+                    "path", "base_sha", "file_sha", "line", "line_count", "replacement",
+                )},
+                first=run["first_line"],
+            )
+            service = "gitlab-change"
+            method = TEST_CHANGE_COMMIT if state == "submit" else TEST_CHANGE_APPROVAL
+        else:
+            arguments.update(branch=args["branch"], commit=args["commit"])
+            service = "gitlab-test"
+            method = {
+                "submit": TEST_PIPELINE_START,
+                "approval": TEST_PIPELINE_APPROVAL,
+                "pipeline": TEST_PIPELINE_STATUS,
+            }[state]
         session = HubSession(session.user, min(int(time.time()) + 300, run["deadline"]))
         data = await self.access.tool(
             session,
-            "gitlab-test",
+            service,
             method,
             arguments,
             gitlab_scope=(run["run_id"], run["asset_id"]),
@@ -794,9 +827,12 @@ class DeliveryExecutions:
             raise ValueError("Approval does not match the original test request")
         observed = application.state
         if observed == "SUCCEEDED":
-            state, evidence = self._receipt(
-                run, {**arguments, "pipeline_id": str(application.receipt_id)}, args, approval,
+            receipt = (
+                data["change_receipt"]
+                if mode == "change"
+                else {**arguments, "pipeline_id": str(application.receipt_id)}
             )
+            state, evidence = self._receipt(run, receipt, args, approval)
             await run_in_threadpool(
                 self._update, run, state, approval=approval, evidence=evidence
             )

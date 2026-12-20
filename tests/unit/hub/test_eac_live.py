@@ -42,7 +42,6 @@ from tests.unit.hub.test_control_app import (
 from tests.unit.hub.test_delivery_execution import (
     COMMIT,
     FILE,
-    SimulatedGateway,
     _wait,
 )
 from tests.unit.hub.test_delivery_subtasks import _answer
@@ -112,14 +111,14 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(
     oa, jira = gateway + "/mcp/qwenpaw/oa", gateway + "/mcp/qwenpaw/jira"
     gitlab = gateway + "/mcp/qwenpaw/gitlab"
     gitlab_test = gateway + "/mcp/qwenpaw/gitlab-test"
+    gitlab_change = gateway + "/mcp/qwenpaw/gitlab-change"
     config, defaults = configuration
-    legacy = SimulatedGateway()
     test_delivery = {}
     if processing:
         monkeypatch.setattr(delivery_execution, "_POLL_SECONDS", 1)
         test_delivery = {
-            "gitlab_endpoint": defaults["gitlab_endpoint"],
             "gitlab_test_endpoint": gitlab_test,
+            "gitlab_change_endpoint": gitlab_change,
             "gitlab_browse_url": "https://git.example.test",
             "chat_model_id": defaults["chat_model_id"],
             "project_workspaces_enabled": True,
@@ -159,8 +158,6 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(
         return httpx.Response(200, stream=_ProxyStream())
 
     async def forward(request):
-        if request.url.path == "/mcp/acme/gitlab/modern":
-            return legacy.request(request)
         async with httpx.AsyncClient(
             verify=ssl.create_default_context(cafile=cert),
             trust_env=False,
@@ -278,6 +275,7 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(
         ]
         if processing:
             systems.append(("gitlab-test", "gitlab", "qwenpaw-test"))
+            systems.append(("gitlab-change", "gitlab", "qwenpaw-change"))
         for service, directory, platform in systems:
             command(
                 "author",
@@ -333,13 +331,17 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(
                 },
             )
             for (service, name), release in releases.items():
-                if service == "gitlab-test" and project != "PLAT":
+                if (
+                    service in {"gitlab-test", "gitlab-change"}
+                    and project != "PLAT"
+                ):
                     continue
                 suffix = {
                     "jira": "-account",
                     "oa": "-oa",
                     "gitlab": "-gitlab",
                     "gitlab-test": "-gitlab-test",
+                    "gitlab-change": "-gitlab-change",
                 }
                 account = project.lower() + suffix[service]
                 grant = {
@@ -616,9 +618,7 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(
                 ).status_code
                 == 401
             )
-            _check_gitlab_test_delivery(
-                hub, eac, role, admin, alice, bob, legacy
-            )
+            _check_gitlab_test_delivery(hub, eac, role, admin, alice, bob)
             thumb = proof_thumbprint(access.jwk)
             bound = access._token(session, oa, eac=True, confirmation=thumb)
             proof = {
@@ -709,23 +709,26 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(
             _wait_job(eac, role, revoked, "DENIED")
 
 
-def _check_gitlab_test_delivery(hub, eac, role, admin, alice, bob, legacy):
+def _check_gitlab_test_delivery(hub, eac, role, admin, alice, bob):
     auth = hub.app.state.auth_service
     qa = auth.verify_session(alice).user
-    dev = auth.verify_session(bob).user
+    lead = auth.verify_session(bob).user
     qa_headers, lead_headers = _headers(alice), _headers(bob)
-    project, _ = _project(hub, admin, qa, dev, resources={"gitlab": ["101"]})
+    project, _ = _project(hub, admin, qa, lead, resources={"gitlab": ["101"]})
     team = f"{ADMIN}/{project['id']}/delivery/team"
 
-    def assign_team(include_qa=True):
+    def assign_team(include_qa=True, include_engineering=True):
         revision = (
             hub.get(team, headers=admin).raise_for_status().json()["revision"]
         )
-        members = [
-            {"user_id": dev.user_id, "roles": ["leader", "engineering"]}
-        ]
+        members = [{"user_id": lead.user_id, "roles": ["leader"]}]
+        roles = []
         if include_qa:
-            members.append({"user_id": qa.user_id, "roles": ["qa"]})
+            roles.append("qa")
+        if include_engineering:
+            roles.append("engineering")
+        if roles:
+            members.append({"user_id": qa.user_id, "roles": roles})
         hub.put(
             team,
             headers=admin,
@@ -765,53 +768,43 @@ def _check_gitlab_test_delivery(hub, eac, role, admin, alice, bob, legacy):
         )
 
     hub.app.state.model_gateway.transport = httpx.MockTransport(model)
-    source = uuid4().hex
-    hub.post(
-        path,
-        headers=lead_headers,
-        json={
-            "mode": "change",
-            "asset_id": "101",
-            "file_path": FILE,
-            "first_line": 3,
-            "request_id": source,
-            "instruction": "Update the defaults",
-        },
-    ).raise_for_status()
-    _wait(hub, path, lead_headers, source, "approval")
-    legacy.approve(source)
-    original = _wait(hub, path, lead_headers, source, "succeeded")
-    assert original["evidence"]["commit"] == COMMIT
-
-    verify = {
-        "mode": "verify",
+    change = {
+        "mode": "change",
         "asset_id": "101",
-        "source_run": source,
-        "instruction": "Verify the test deployment",
+        "file_path": FILE,
+        "first_line": 3,
+        "instruction": "Update the defaults",
     }
     assert (
         hub.post(
             path,
             headers=qa_headers,
-            json={**verify, "asset_id": "202", "request_id": uuid4().hex},
+            json={**change, "asset_id": "202", "request_id": uuid4().hex},
         ).status_code
         == 403
     )
 
-    def queue():
+    def queue(arguments):
         run = uuid4().hex
         for _ in range(2):
             response = hub.post(
-                path, headers=qa_headers, json={**verify, "request_id": run}
+                path, headers=qa_headers, json={**arguments, "request_id": run}
             )
             assert response.status_code == 202, response.text
         item = _wait(hub, path, lead_headers, run, "approval")
         identifier = item["approval_id"]
         job = _job(eac, role, identifier)
+        assert item["approval_gateway"] == "eac"
         assert job["status"] == "PENDING_APPROVAL"
         assert job["project"] == "101" and job["owner"] == "plat"
         assert job["arguments"]["run_id"] == run
-        assert job["arguments"]["commit"] == COMMIT
+        if arguments["mode"] == "change":
+            assert job["tool"] == "gitlab-change/commit_gitlab_test_change"
+            assert job["arguments"]["base_sha"] == "a" * 40
+            assert job["arguments"]["path"] == FILE
+        else:
+            assert job["tool"] == "gitlab-test/start_gitlab_test_pipeline"
+            assert job["arguments"]["commit"] == COMMIT
         return run, job
 
     def approve(job):
@@ -826,7 +819,27 @@ def _check_gitlab_test_delivery(hub, eac, role, admin, alice, bob, legacy):
             },
         ).raise_for_status()
 
-    run, job = queue()
+    source, job = queue(change)
+    approve(job)
+    original = _wait(hub, path, lead_headers, source, "succeeded")
+    assert original["evidence"]["commit"] == COMMIT
+    assert original["evidence"]["branch"] == f"qwenpaw-test/{source}"
+
+    stale, job = queue(change)
+    approve(job)
+    assert (
+        _wait(hub, path, lead_headers, stale, "blocked")["reason"]
+        == "approval_stale"
+    )
+    assert _job(eac, role, job["id"])["receipt"] == 0
+
+    verify = {
+        "mode": "verify",
+        "asset_id": "101",
+        "source_run": source,
+        "instruction": "Verify the test deployment",
+    }
+    run, job = queue(verify)
     approve(job)
     complete = _wait(hub, path, lead_headers, run, "succeeded")
     assert complete["evidence"]["pipeline_id"] == "300"
@@ -840,13 +853,13 @@ def _check_gitlab_test_delivery(hub, eac, role, admin, alice, bob, legacy):
     ]
     assert _job(eac, role, job["id"])["receipt"] == 300
 
-    run, job = queue()
+    run, job = queue(verify)
     approve(job)
     failed = _wait(hub, path, lead_headers, run, "failed")
     assert failed["reason"] == "script_failure"
     assert failed["evidence"]["deploy_state"] == "created"
 
-    run, job = queue()
+    run, job = queue(verify)
     assign_team(include_qa=False)
     approve(job)
     assert (
@@ -854,7 +867,14 @@ def _check_gitlab_test_delivery(hub, eac, role, admin, alice, bob, legacy):
         == "access_changed"
     )
     assert _wait_job(eac, role, job["id"], "DENIED")["receipt"] == 0
-    assert legacy.writes == ["commit_gitlab_test_change"]
+    run, job = queue(change)
+    assign_team(include_qa=False, include_engineering=False)
+    approve(job)
+    assert (
+        _wait(hub, path, lead_headers, run, "blocked")["reason"]
+        == "access_changed"
+    )
+    assert _wait_job(eac, role, job["id"], "DENIED")["receipt"] == 0
 
 
 def _check_gitlab_queries(hub, root, headers, project):

@@ -57,11 +57,14 @@ from .employee_preferences import (
 )
 from .gitlab import (
     GITLAB_TOOL_FLAGS,
+    TEST_CHANGE_SOURCE,
+    TEST_CHANGE_TOOLS,
     TEST_PIPELINE_TOOLS,
     MERGE_DETAIL_TOOL,
     MERGE_REQUEST_TOOL,
     PIPELINE_TOOL,
     PROJECT_ID_PATTERN,
+    GitLabDeliveryMode,
     PROJECT_TOOL,
     GitLabMergeDetail,
     GitLabMergeRequestPage,
@@ -160,6 +163,7 @@ class EnterpriseSettings(BaseModel):
     gitlab_endpoint: str | None = None
     gitlab_read_endpoint: str | None = None
     gitlab_test_endpoint: str | None = None
+    gitlab_change_endpoint: str | None = None
     gitlab_browse_url: str | None = None
     oa_endpoint: str | None = None
     eac_oa_processing_enabled: bool = Field(default=False, strict=True)
@@ -211,17 +215,27 @@ class EnterpriseSettings(BaseModel):
         ):
             raise ValueError("Project delivery requires project workspaces")
         if self.project_delivery_gitlab_execution_enabled and (
-            not self.project_delivery_enabled or not self.gitlab_endpoint
+            not self.project_delivery_enabled
+            or not (
+                self.gitlab_endpoint
+                or all(
+                    (
+                        self.gitlab_read_endpoint,
+                        self.gitlab_change_endpoint,
+                        self.gitlab_test_endpoint,
+                    )
+                )
+            )
         ):
             raise ValueError(
                 "Test delivery requires project delivery and a GitLab MCP endpoint",
             )
         if (
             self.gitlab_test_endpoint is not None
-            and not self.project_delivery_gitlab_execution_enabled
-        ):
+            or self.gitlab_change_endpoint is not None
+        ) and not self.project_delivery_gitlab_execution_enabled:
             raise ValueError(
-                "EAC test pipelines require GitLab test delivery",
+                "EAC change or test approvals require GitLab test delivery",
             )
         return self
 
@@ -566,12 +580,22 @@ class EnterpriseAccess:
             if settings.gitlab_test_endpoint is not None
             else None
         )
-        if self.gitlab_test_endpoint is not None and key.key_size > 4096:
+        self.gitlab_change_endpoint = (
+            _https(
+                settings.gitlab_change_endpoint, r"/mcp/qwenpaw/gitlab-change"
+            )
+            if settings.gitlab_change_endpoint is not None
+            else None
+        )
+        if (
+            self.gitlab_test_endpoint or self.gitlab_change_endpoint
+        ) and key.key_size > 4096:
             raise ValueError(
-                "EAC test pipelines require an RSA key up to 4096 bits"
+                "EAC GitLab approvals require an RSA key up to 4096 bits"
             )
         if len(settings.instance) > 64 and (
             self.gitlab_test_endpoint is not None
+            or self.gitlab_change_endpoint is not None
             or any(self.uses_eac(kind) for kind in self.endpoints)
         ):
             raise ValueError(
@@ -640,6 +664,13 @@ class EnterpriseAccess:
         suffix = f"/mcp/qwenpaw/{service}"
         return self.endpoints.get(service, "").endswith(suffix)
 
+    def gitlab_eac_endpoint(self, mode: GitLabDeliveryMode) -> str | None:
+        return (
+            self.gitlab_change_endpoint
+            if mode == "change"
+            else self.gitlab_test_endpoint
+        )
+
     def _token(
         self,
         session: HubSession,
@@ -649,6 +680,7 @@ class EnterpriseAccess:
         eac: bool = False,
         confirmation: str | None = None,
         gitlab_scope: tuple[str, str] | None = None,
+        gitlab_source: bool = False,
     ) -> str:
         now = int(time.time())
         expires = min(now + (300 if confirmation else 60), session.expires_at)
@@ -678,6 +710,8 @@ class EnterpriseAccess:
                 identity.update(
                     qwenpaw_delivery_run=run, qwenpaw_delivery_project=project
                 )
+                if gitlab_source:
+                    identity["qwenpaw_delivery_source"] = True
         return jwt.encode(
             dict(
                 iss=self.issuer,
@@ -988,8 +1022,16 @@ class EnterpriseAccess:
             if gitlab_delivery and service == "gitlab"
             else self.endpoints.get(service)
         )
-        if service == "gitlab-test":
-            endpoint = self.gitlab_test_endpoint
+        gitlab_tools = {
+            "gitlab-test": TEST_PIPELINE_TOOLS,
+            "gitlab-change": TEST_CHANGE_TOOLS,
+        }.get(service)
+        if gitlab_tools is not None:
+            endpoint = (
+                self.gitlab_test_endpoint
+                if service == "gitlab-test"
+                else self.gitlab_change_endpoint
+            )
         if endpoint is None:
             raise HTTPException(
                 status_code=404,
@@ -998,10 +1040,9 @@ class EnterpriseAccess:
         request_id = uuid4().hex
         eac = endpoint.endswith(f"/mcp/qwenpaw/{service}")
         if gitlab_scope is not None and not (
-            service == "gitlab-test"
-            and endpoint == self.gitlab_test_endpoint
+            gitlab_tools is not None
             and method == "tools/call"
-            and name in TEST_PIPELINE_TOOLS
+            and name in gitlab_tools
         ):
             raise HTTPException(403, "GitLab test delivery unavailable")
         proof = (
@@ -1027,6 +1068,9 @@ class EnterpriseAccess:
             eac=eac,
             confirmation=proof_thumbprint(self.jwk) if proof else None,
             gitlab_scope=gitlab_scope,
+            gitlab_source=(
+                service == "gitlab-change" and name == TEST_CHANGE_SOURCE
+            ),
         )
         headers = {
             "Authorization": ("DPoP " if proof else "Bearer ") + token,
@@ -1372,7 +1416,10 @@ def enterprise_router(
     vault: TenantCredentialVault,
     operations: HubOperationsStore,
     *,
-    gitlab_run_policy: Callable[[HubUser, str, str], bool] | None = None,
+    gitlab_run_policy: Callable[
+        [HubUser, str, str, GitLabDeliveryMode, bool], bool
+    ]
+    | None = None,
 ) -> APIRouter:
     router = APIRouter()
     presets = (
@@ -1895,6 +1942,8 @@ def enterprise_router(
         authorization: str = Header(default=""),
         delivery_run: str | None = None,
         gitlab_project: str | None = None,
+        gitlab_change: bool = False,
+        gitlab_source: bool = False,
     ):
         if not access.status_secret or not hmac.compare_digest(
             authorization.encode(),
@@ -1913,17 +1962,29 @@ def enterprise_router(
             auth.current_workload_user,
             UUID(client_id[8:]).hex,
         )
-        if delivery_run is not None or gitlab_project is not None:
+        if (
+            delivery_run is not None
+            or gitlab_project is not None
+            or gitlab_change
+            or gitlab_source
+        ):
             if (
                 operation != "policy"
                 or user is None
                 or gitlab_run_policy is None
                 or delivery_run is None
                 or gitlab_project is None
+                or gitlab_source
+                and not gitlab_change
                 or not re.fullmatch(QUERY_ID_PATTERN, delivery_run)
                 or not re.fullmatch(PROJECT_ID_PATTERN, gitlab_project)
                 or not await run_in_threadpool(
-                    gitlab_run_policy, user, delivery_run, gitlab_project
+                    gitlab_run_policy,
+                    user,
+                    delivery_run,
+                    gitlab_project,
+                    "change" if gitlab_change else "verify",
+                    gitlab_source,
                 )
             ):
                 return {"active": False}

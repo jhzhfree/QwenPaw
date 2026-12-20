@@ -4960,7 +4960,7 @@
         "approval_reconciled": "网关已记录人工核对结果。",
         "approval_rejected": "网关审核拒绝。",
         "approval_expired": "网关审批已到期。",
-        "approval_stale": "网关授权或发布版本已变更。",
+        "approval_stale": "原申请依据的源码、授权或发布版本已变更。",
         "approval_withdrawn": "网关审批已撤回。",
         "approval_cancelled": "网关审批已取消。",
         "approval_failed": "网关未能执行审批请求。",

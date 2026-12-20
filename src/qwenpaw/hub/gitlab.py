@@ -27,6 +27,13 @@ TEST_PIPELINE_STATUS = "get_gitlab_test_pipeline"
 TEST_PIPELINE_TOOLS = frozenset(
     (TEST_PIPELINE_START, TEST_PIPELINE_APPROVAL, TEST_PIPELINE_STATUS)
 )
+TEST_CHANGE_SOURCE = "read_gitlab_delivery_source"
+TEST_CHANGE_COMMIT = "commit_gitlab_test_change"
+TEST_CHANGE_APPROVAL = "get_gitlab_change_approval"
+TEST_CHANGE_TOOLS = frozenset(
+    (TEST_CHANGE_SOURCE, TEST_CHANGE_COMMIT, TEST_CHANGE_APPROVAL)
+)
+GitLabDeliveryMode = Literal["change", "verify"]
 GITLAB_TOOL_FLAGS = {
     "summary": PROJECT_TOOL,
     "merge_requests": MERGE_REQUEST_TOOL,
