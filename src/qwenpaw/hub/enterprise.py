@@ -89,7 +89,9 @@ _MCP_VERSION = "2026-07-28"
 _EAC_MCP_VERSION = "2025-11-25"
 _MODERN_MCP_PATH = r"/mcp/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*/modern"
 _EAC_READ_TOOLS = {
-    "jira": frozenset({"get_jira_issue", "list_jira_issues"}),
+    "jira": frozenset(
+        {"get_jira_issue", "list_jira_issues", "search_jira_issues"}
+    ),
     "gitlab": frozenset(GITLAB_TOOL_FLAGS.values()),
     "oa": frozenset({"get_oa_work_order"}),
 }

@@ -9,6 +9,11 @@ Hub 企业应用的 Jira、OA 和 GitLab 可以通过 EAC 接入。员工从 **�
 3. 为 EAC 设置 `EAC_QWENPAW_ISSUER`，其值与 Hub 的 `issuer` 一致。将同一份状态密钥分别挂载到 EAC 的 `EAC_QWENPAW_STATUS_SECRET_FILE` 和 Hub 的 `workload_status_secret_file`。使用至少 32 字节随机值的 base64url 编码。使用企业 CA 时配置 Hub 的 `ca_file` 和 EAC 的 `SSL_CERT_FILE`。
 4. 员工在 Hub 企业应用页复制 `client_id`，管理员从员工资料取得 `user_id`，在 EAC 登记员工工作负载并批准项目订阅。Jira 和 OA 可分别配置业务账号与项目。OA 查询输入采用包含项目键的工单号，例如 `PLAT-42`。[EAC 登记与适配器配置](https://github.com/jhzhfree/eac/blob/feature/qwenpaw-eac-integration/docs/qwenpaw-hub.md)
 
+## 启用 Jira 分页搜索
+
+1. 在 EAC 的 `jira` 系统部署支持分页的 Jira Data Center 适配器，发布 `search_jira_issues`，并为员工批准对应项目的发现和调用权限。Hub 使用已有的 `jira_endpoint`。[EAC 适配器和授权配置](https://github.com/jhzhfree/eac/blob/feature/qwenpaw-eac-integration/docs/qwenpaw-hub.md#启用-jira-分页搜索)
+2. 员工在 **企业应用 → Jira** 点击 **加载获准的项目**，选择项目并留空工单号。选定 **更新时间** 后点击 **查询近期工单**，即可在该项目内查看和翻页。每页最多十条。详情、近期列表与搜索分别使用各自的 EAC 授权。
+
 ## 启用 GitLab 查询
 
 1. 在 EAC 部署 GitLab 适配器，发布项目概览、合并请求列表与详情、流水线列表工具。管理员按 GitLab 数字项目 ID 为员工批准发现和调用权限。[EAC GitLab 部署和授权](https://github.com/jhzhfree/eac/blob/feature/qwenpaw-eac-integration/docs/qwenpaw-hub.md#启用-gitlab-查询)
@@ -41,6 +46,6 @@ Hub 企业应用的 Jira、OA 和 GitLab 可以通过 EAC 接入。员工从 **�
 
 ## 验收方法
 
-员工打开 Jira 页加载项目，再查看工单详情或近期列表。打开 OA 页输入工单号，检查标题、状态和版本。在启用即时查询的 Hub 中，可选自己的私人智能体询问同一工单。
+员工打开 Jira 页加载项目，再查看工单详情、近期列表或按更新时间分页搜索。打开 OA 页输入工单号，检查标题、状态和版本。在启用即时查询的 Hub 中，可选自己的私人智能体询问同一工单。
 
 在测试环境用两个不同项目的员工分别查询获准工单及 GitLab 项目。交叉查询、查询同项目中他人的 OA 工单，以及停用员工或封禁 EAC 工作负载后的调用，应被拒绝。模拟 Jira、OA 和 GitLab 的整链验收由 EAC 仓库的 `TestQwenPawLive` 驱动。任务群联调覆盖 EAC 代码提交、源码版本变化、测试审批、回执恢复、失败证据和岗位撤销。QwenPaw 的 `test_delivery_execution.py` 验证原网关流程。

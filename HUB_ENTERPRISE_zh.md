@@ -43,7 +43,7 @@ RC2 增加企业单点登录、员工会话撤销和 OIDC 部署检查。[企业
 
 ## Jira 与 OA
 
-QwenPaw 可将 Jira 和 OA 工单切换到 EAC。Jira 支持项目发现、详情和近期工单。启用 OA 审批后，员工提交处理申请，EAC 审核通过即执行，员工在「我的申请」查询回执。[QwenPaw 对接 EAC](HUB_EAC_zh.md)
+QwenPaw 可将 Jira 和 OA 工单切换到 EAC。Jira 支持项目发现、详情、近期列表以及按更新时间分页搜索。启用 OA 审批后，员工提交处理申请，EAC 审核通过即执行，员工在「我的申请」查询回执。[QwenPaw 对接 EAC](HUB_EAC_zh.md)
 
 1. 在 enterprise-mcp 为 QwenPaw 配置独立 OAuth 发行方，开启托管工作负载并设置前缀 `qwenpaw`。把 Hub 企业应用页面中的工作负载 ID 登记到员工对应的网关 Agent。Jira 与 OA 都使用这个签发方，分别授予服务和资源范围。
 2. 发布 Jira 工单详情和近期列表工具，按项目键分配权限。员工加载获准项目后可直接查询。留空工单编号时查询该项目近期工单。
@@ -275,6 +275,8 @@ API 可在 `POST /api/hub/enterprise/oa/requests` 中提供可选 `retry_of`。H
 ## 第二十七里程碑 · Jira 项目工单分页
 
 更新 enterprise-mcp 及 Jira 适配器后，将目录示例的 `jira_issue_search` 合入已有连接目录。用 `jira-search-issues.capability.json` 发布 `search_jira_issues`，在员工授权中指定允许查询的项目。它每页最多返回 10 条，只读取该员工获准项目。原详情与最近工单能力继续使用各自的授权。
+
+使用 EAC 的部署可以在同一 Jira 连接发布分页搜索工具，并为员工批准对应项目的搜索订阅。[EAC 分页搜索配置](HUB_EAC_zh.md#启用-jira-分页搜索)
 
 ## 第二十八里程碑 · 按更新时间筛选 Jira 工单
 

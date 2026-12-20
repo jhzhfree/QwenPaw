@@ -294,6 +294,14 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(
                     examples / directory / f"{platform}-manifests.json"
                 ).read_text()
             )
+            if service == "jira":
+                manifests.extend(
+                    json.loads(
+                        (
+                            examples / "jira" / "qwenpaw-search-manifests.json"
+                        ).read_text()
+                    )
+                )
             for manifest in manifests:
                 release = command("author", "candidate", Manifest=manifest)[
                     "id"
@@ -305,6 +313,7 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(
         root = "/api/hub/enterprise"
         gitlab_root = root + "/gitlab"
         gitlab_grants = {}
+        jira_search_grants = {}
         for project, headers in employees.items():
             settings = hub.get(root, headers=headers).raise_for_status().json()
             assert settings["gitlab"] is True
@@ -362,12 +371,19 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(
                 command("reviewer", "grant", ID=subscription)
                 if service == "gitlab":
                     gitlab_grants[project, name] = subscription
+                if name == "search_jira_issues":
+                    jira_search_grants[project] = subscription
 
         for project, headers in employees.items():
             assert hub.get(
                 root + "/jira/projects", headers=headers
             ).raise_for_status().json() == [
-                {"key": project, "query": True, "recent": True},
+                {
+                    "key": project,
+                    "query": True,
+                    "recent": True,
+                    "search": True,
+                },
             ]
             issue = {"project": project, "issue": f"{project}-42"}
             assert (
@@ -388,6 +404,7 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(
             assert [item["issue_key"] for item in recent["issues"]] == [
                 f"{project}-42"
             ]
+            _check_jira_search(hub, root + "/jira/search", headers, project)
             order = (
                 hub.get(
                     root + f"/oa/work-orders/{project}-42", headers=headers
@@ -405,6 +422,25 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(
             _check_gitlab_queries(hub, gitlab_root, headers, project)
 
         alice_headers = employees["PLAT"]
+        for values, status in (
+            ({"project": "FIN", "updated_within_days": 30}, 403),
+            (
+                {"project": "PLAT", "updated_within_days": 90, "start_at": 50},
+                502,
+            ),
+            (
+                {"project": "PLAT", "updated_within_days": 90, "start_at": 60},
+                502,
+            ),
+            ({"project": "PLAT", "updated_within_days": 14}, 422),
+            ({"project": "PLAT", "start_at": 991}, 422),
+        ):
+            assert (
+                hub.post(
+                    root + "/jira/search", headers=alice_headers, json=values
+                ).status_code
+                == status
+            )
         assert (
             hub.get(
                 gitlab_root + "/projects/202",
@@ -528,6 +564,30 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(
         assert access is not None and session is not None
         issued = access._token(session, jira, eac=True)
         ping = {"jsonrpc": "2.0", "id": "ping", "method": "ping"}
+        for invalid in (
+            {"start_at": -1},
+            {"start_at": "10"},
+            {"updated_within_days": 14},
+        ):
+            reply = (
+                eac.post(
+                    jira,
+                    headers=_headers(issued),
+                    json={
+                        **ping,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "search_jira_issues",
+                            "arguments": {"asset_id": "PLAT", **invalid},
+                        },
+                    },
+                )
+                .raise_for_status()
+                .json()
+            )
+            assert reply["result"]["structuredContent"] == {
+                "code": "INVALID_ARGUMENT"
+            }
         assert (
             eac.post(oa, headers=_headers(issued), json=ping).status_code
             == 401
@@ -675,6 +735,46 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(
             gitlab_root + "/projects/101/merge-requests/5",
             headers=alice_headers,
         ).raise_for_status()
+        command("operator", "revoke", ID=jira_search_grants["PLAT"])
+        assert hub.get(
+            root + "/jira/projects", headers=alice_headers
+        ).raise_for_status().json() == [
+            {"key": "PLAT", "query": True, "recent": True}
+        ]
+        assert (
+            hub.post(
+                root + "/jira/search",
+                headers=alice_headers,
+                json={"project": "PLAT"},
+            ).status_code
+            == 403
+        )
+        hub.post(
+            root + "/jira/query",
+            headers=alice_headers,
+            json={"project": "PLAT", "issue": "PLAT-42"},
+        ).raise_for_status()
+        for action, account in (
+            ("discover", "fin-account"),
+            ("invoke", "plat-account"),
+        ):
+            subscription = command(
+                "author",
+                "subscribe",
+                Grant={
+                    "Instance": "qwenpaw-plat",
+                    "Release": releases["jira", "search_jira_issues"],
+                    "Account": account,
+                    "Action": action,
+                    "Expires": int(time.time()) + 300,
+                },
+            )["id"]
+            command("reviewer", "grant", ID=subscription)
+        assert hub.get(
+            root + "/jira/projects", headers=alice_headers
+        ).raise_for_status().json() == [
+            {"key": "PLAT", "query": True, "recent": True}
+        ]
         command("operator", "block", ID="device/qwenpaw-fin")
         assert (
             hub.get(
@@ -707,6 +807,38 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(
         )
         if revoked:
             _wait_job(eac, role, revoked, "DENIED")
+
+
+def _check_jira_search(hub, path, headers, project):
+    for params, keys, more in (
+        ({"updated_within_days": 30}, range(42, 52), True),
+        ({"updated_within_days": 30, "start_at": 10}, range(52, 54), False),
+        ({"updated_within_days": 30, "start_at": 20}, (), False),
+        ({"updated_within_days": 7}, (42,), False),
+        ({"updated_within_days": 90}, (42, 43), False),
+        ({"start_at": 990}, range(1000, 1010), False),
+    ):
+        data = (
+            hub.post(
+                path, headers=headers, json={"project": project, **params}
+            )
+            .raise_for_status()
+            .json()
+        )
+        assert data == {
+            "asset_id": project,
+            "start_at": params.get("start_at", 0),
+            "has_more": more,
+            "issues": [
+                {
+                    "issue_key": f"{project}-{key}",
+                    "summary": f"{project} fixture issue",
+                    "status": "Open",
+                    "issue_type": "Task",
+                }
+                for key in keys
+            ],
+        }
 
 
 def _check_gitlab_test_delivery(hub, eac, role, admin, alice, bob):
