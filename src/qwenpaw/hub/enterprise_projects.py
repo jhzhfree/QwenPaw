@@ -7,6 +7,7 @@ import hashlib
 import json
 import sqlite3
 from dataclasses import dataclass
+from itertools import product
 from pathlib import Path
 from typing import Annotated
 from uuid import uuid4
@@ -135,7 +136,9 @@ class ProjectTurn:
         }
 
 
-def connection_scope(access: EnterpriseAccess) -> str:
+def connection_scope(
+    access: EnterpriseAccess, endpoints: dict[str, str] | None = None
+) -> str:
     """Bind a project to its configured enterprise services and organization model."""
     identity = (
         access.issuer,
@@ -143,12 +146,36 @@ def connection_scope(access: EnterpriseAccess) -> str:
         access.akb_origin,
         access.knowledge.audience if access.knowledge else None,
         access.knowledge.fixed_base if access.knowledge else None,
-        access.endpoints,
+        access.endpoints if endpoints is None else endpoints,
         access.settings.chat_model_id,
     )
     return hashlib.sha256(
         json.dumps(identity, sort_keys=True).encode(),
     ).hexdigest()
+
+
+def cutover_project_scope(access: EnterpriseAccess, database: Path) -> str:
+    if not access.cutover_pairs:
+        return connection_scope(access)
+    services = tuple(access.cutover_pairs)
+    pairs = tuple(access.cutover_pairs.values())
+    equivalent = [
+        connection_scope(
+            access, {**access.endpoints, **dict(zip(services, routes))}
+        )
+        for routes in product(*pairs)
+    ]
+    scope = equivalent[0]
+    # The configured pairs identify the same business installations. Keep the
+    # existing project policy and membership epochs through either switch.
+    placeholders = ",".join("?" for _ in equivalent)
+    with connect_hub_database(database) as db:
+        db.execute(
+            f"UPDATE hub_enterprise_projects SET connection_scope = ? "
+            f"WHERE connection_scope IN ({placeholders}) AND connection_scope <> ?",
+            (scope, *equivalent, scope),
+        )
+    return scope
 
 
 def open_project_note(cipher: Fernet, row: sqlite3.Row) -> str:

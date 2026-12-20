@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import ssl
 import threading
 import time
@@ -123,6 +124,9 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(
     if processing:
         monkeypatch.setattr(delivery_execution, "_POLL_SECONDS", 1)
         test_delivery = {
+            "gateway_cutover": {
+                "gitlab": {"legacy": legacy_gitlab, "eac": gitlab},
+            },
             "gitlab_test_endpoint": gitlab_test,
             "gitlab_change_endpoint": gitlab_change,
             "gitlab_browse_url": "https://git.example.test",
@@ -787,7 +791,17 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(
                 ).status_code
                 == 401
             )
-            _check_gitlab_test_delivery(hub, eac, role, admin, alice, bob)
+            _check_gitlab_test_delivery(
+                hub,
+                eac,
+                role,
+                admin,
+                alice,
+                bob,
+                tmp_path / "control.db",
+                legacy_gitlab,
+                monkeypatch,
+            )
             thumb = proof_thumbprint(access.jwk)
             bound = access._token(session, oa, eac=True, confirmation=thumb)
             proof = {
@@ -978,7 +992,17 @@ def _check_jira_search(hub, path, headers, project):
         }
 
 
-def _check_gitlab_test_delivery(hub, eac, role, admin, alice, bob):
+def _check_gitlab_test_delivery(
+    hub,
+    eac,
+    role,
+    admin,
+    alice,
+    bob,
+    database,
+    legacy_endpoint,
+    monkeypatch,
+):
     auth = hub.app.state.auth_service
     qa = auth.verify_session(alice).user
     lead = auth.verify_session(bob).user
@@ -1121,6 +1145,100 @@ def _check_gitlab_test_delivery(hub, eac, role, admin, alice, bob):
         }
     ]
     assert _job(eac, role, job["id"])["receipt"] == 300
+
+    # Present a receipt from an original gateway without any EAC approval
+    # for this run. The GitLab fixture already holds the external pipeline.
+    legacy_run = uuid4().hex
+    held = threading.Event()
+    held.set()
+    advance = delivery_execution.DeliveryExecutions._advance
+
+    async def hold_import(executor, row):
+        if row["run_id"] == legacy_run and held.is_set():
+            executor._update(row, row["state"])
+            return
+        await advance(executor, row)
+
+    with monkeypatch.context() as importing:
+        importing.setattr(
+            delivery_execution.DeliveryExecutions, "_advance", hold_import
+        )
+        hub.post(
+            path,
+            headers=qa_headers,
+            json={**verify, "request_id": legacy_run},
+        ).raise_for_status()
+        _wait(hub, path, qa_headers, legacy_run, "submit")
+        with sqlite3.connect(database) as db:
+            assert (
+                db.execute(
+                    "UPDATE hub_delivery_test_runs SET eac_endpoint = NULL, legacy_endpoint = ?, "
+                    "state = 'pipeline', observe_only = 1, evidence_json = ?, next_check = 0 "
+                    "WHERE run_id = ? AND state = 'submit' AND submit_started = 0",
+                    (
+                        legacy_endpoint,
+                        json.dumps(complete["evidence"]),
+                        legacy_run,
+                    ),
+                ).rowcount
+                == 1
+            )
+        access = EnterpriseAccess.from_environment()
+        endpoint = access.gitlab_eac_endpoint("verify")
+        bound = access._token(
+            auth.verify_session(alice),
+            endpoint,
+            eac=True,
+            confirmation=proof_thumbprint(access.jwk),
+            gitlab_scope=(legacy_run, "101"),
+            gitlab_observe=True,
+            legacy_pipeline_id="300",
+        )
+        write = (
+            eac.post(
+                endpoint,
+                headers={
+                    "Authorization": f"DPoP {bound}",
+                    "DPoP": sign_proof(
+                        access.key, access.jwk, endpoint, bound
+                    ),
+                },
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "start_gitlab_test_pipeline",
+                        "arguments": {
+                            "asset_id": "101",
+                            "run_id": legacy_run,
+                            "branch": complete["evidence"]["branch"],
+                            "commit": COMMIT,
+                        },
+                    },
+                },
+            )
+            .raise_for_status()
+            .json()
+        )
+        assert write["result"]["structuredContent"] == {
+            "code": "ASSET_UNAVAILABLE"
+        }
+        held.clear()
+        original_pipeline = _wait(
+            hub, path, qa_headers, legacy_run, "succeeded"
+        )
+        assert original_pipeline["evidence"]["pipeline_id"] == "300"
+        assert original_pipeline["evidence"]["monitor_gateway"] == "eac"
+        jobs = (
+            eac.get("/admin/v1/jobs", headers=role("reviewer"))
+            .raise_for_status()
+            .json()
+        )
+        assert all(
+            (row.get("arguments") or {}).get("run_id") != legacy_run
+            for row in jobs
+        )
 
     run, job = queue(verify)
     approve(job)

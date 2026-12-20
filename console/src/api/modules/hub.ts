@@ -264,6 +264,10 @@ export interface DeliveryTestRun {
   state: "preparing" | "submit" | "approval" | "pipeline" | "succeeded" | "failed" | "blocked";
   approval_id: string | null;
   approval_gateway?: "eac";
+  prior_approval_id?: string;
+  observe_only?: boolean;
+  can_migrate?: boolean;
+  can_reconcile?: boolean;
   reason: string | null;
   updated_at: string;
   evidence: {
@@ -271,6 +275,7 @@ export interface DeliveryTestRun {
     branch?: string;
     commit?: string;
     pipeline_id?: string;
+    monitor_gateway?: "legacy" | "eac";
     unit_state?: string;
     deploy_state?: string;
     environment?: string;
@@ -539,6 +544,8 @@ export type HubEmployeeEnterpriseService = Exclude<
   HubEnterpriseService,
   "directory"
 >;
+
+export type HubOAGateway = "legacy" | "eac";
 
 export interface HubEnterpriseCheck<
   Service extends HubEnterpriseService = HubEnterpriseService,
@@ -1137,6 +1144,7 @@ export const hubApi = {
       gitlab_favorite_import_enabled?: boolean;
       oa: boolean;
       oa_read_only?: boolean;
+      oa_history_gateway?: HubOAGateway;
       eac_oa_processing_enabled?: boolean;
       oa_submit_only_enabled?: boolean;
       oa_withdrawal_enabled?: boolean;
@@ -1208,6 +1216,10 @@ export const hubApi = {
   startDeliveryTestRun: (project: string, work: string, input: DeliveryTestRunInput) =>
     request<DeliveryTestRun>(`${deliveryWorkPath(project, work)}/group/test-runs`, {
       method: "POST", body: JSON.stringify(input),
+    }),
+  recoverDeliveryTestRun: (project: string, work: string, runId: string, action: "migrate" | "reconcile") =>
+    request<DeliveryTestRun>(`${deliveryWorkPath(project, work)}/group/test-runs/${encodeURIComponent(runId)}/${action}`, {
+      method: "POST",
     }),
   readDeliveryGroup: (project: string, work: string, through: number) =>
     request<void>(`${deliveryWorkPath(project, work)}/group/read`, {
@@ -1697,41 +1709,46 @@ export const hubApi = {
       `/hub/enterprise/oa/work-orders/${encodeURIComponent(id)}/decisions`,
       { method: "POST", body: JSON.stringify(input) },
     ),
-  enterpriseDecisionStatus: (key: string) =>
+  enterpriseDecisionStatus: (key: string, gateway?: HubOAGateway) =>
     request<Record<string, unknown>>(
-      `/hub/enterprise/oa/requests/${encodeURIComponent(key)}`,
+      `/hub/enterprise/oa/requests/${encodeURIComponent(key)}${gateway ? `?gateway=${gateway}` : ""}`,
     ),
-  enterpriseOARequestMetadata: (key: string) =>
+  enterpriseOARequestMetadata: (key: string, gateway?: HubOAGateway) =>
     request<HubOARequest>(
-      `/hub/enterprise/oa/requests/${encodeURIComponent(key)}/metadata`,
+      `/hub/enterprise/oa/requests/${encodeURIComponent(key)}/metadata${gateway ? `?gateway=${gateway}` : ""}`,
     ),
-  enterpriseOAStatusReceipt: (key: string, includeTimeline = false) =>
-    request<Record<string, unknown>>(
-      `/hub/enterprise/oa/requests/${encodeURIComponent(key)}/status-receipt${
-        includeTimeline ? "?include_timeline=true" : ""
-      }`,
-    ),
-  enterpriseOARequests: (before?: string, orderId?: string) => {
+  enterpriseOAStatusReceipt: (key: string, includeTimeline = false, gateway?: HubOAGateway) => {
+    const params = new URLSearchParams();
+    if (includeTimeline) params.set("include_timeline", "true");
+    if (gateway) params.set("gateway", gateway);
+    const query = params.toString();
+    return request<Record<string, unknown>>(
+      `/hub/enterprise/oa/requests/${encodeURIComponent(key)}/status-receipt${query ? `?${query}` : ""}`,
+    );
+  },
+  enterpriseOARequests: (before?: string, orderId?: string, gateway?: HubOAGateway) => {
     const params = new URLSearchParams();
     if (before) params.set("before", before);
     if (orderId) params.set("order_id", orderId);
+    if (gateway) params.set("gateway", gateway);
     const query = params.toString();
     return request<{ items: HubOARequest[]; next_cursor: string | null }>(
       `/hub/enterprise/oa/requests${query ? `?${query}` : ""}`,
     );
   },
-  enterpriseOARequestStatuses: (keys: string[]) =>
+  enterpriseOARequestStatuses: (keys: string[], gateway?: HubOAGateway) =>
     request<{ items: ({ request_key: string } & HubOARequestStatus)[] }>(
-      "/hub/enterprise/oa/requests/statuses",
+      `/hub/enterprise/oa/requests/statuses${gateway ? `?gateway=${gateway}` : ""}`,
       {
         method: "POST",
         body: JSON.stringify({ request_keys: keys, include_deadline: true }),
       },
     ),
-  enterpriseOAFollowUp: (before?: string, orderId?: string) => {
+  enterpriseOAFollowUp: (before?: string, orderId?: string, gateway?: HubOAGateway) => {
     const params = new URLSearchParams();
     if (before) params.set("before", before);
     if (orderId) params.set("order_id", orderId);
+    if (gateway) params.set("gateway", gateway);
     const query = params.toString();
     return request<HubOAFollowUp>(
       `/hub/enterprise/oa/requests/follow-up${query ? `?${query}` : ""}`,
@@ -1762,9 +1779,9 @@ export const hubApi = {
       `/hub/enterprise/oa/requests/${encodeURIComponent(key)}/withdraw`,
       { method: "POST" },
     ),
-  enterpriseOARequestTimeline: (key: string) =>
+  enterpriseOARequestTimeline: (key: string, gateway?: HubOAGateway) =>
     request<{ events: HubOATimelineEvent[] }>(
-      `/hub/enterprise/oa/requests/${encodeURIComponent(key)}/timeline`,
+      `/hub/enterprise/oa/requests/${encodeURIComponent(key)}/timeline${gateway ? `?gateway=${gateway}` : ""}`,
     ),
   enterpriseRequestOAReconciliation: (key: string) =>
     request<{

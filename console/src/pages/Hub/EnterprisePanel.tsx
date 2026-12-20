@@ -27,6 +27,7 @@ import { useTranslation } from "react-i18next";
 import { agentsApi } from "../../api/modules/agents";
 import {
   hubApi,
+  type HubOAGateway,
   type HubOARequest,
   type HubOARequestState,
   type HubOARequestStatus,
@@ -1458,13 +1459,13 @@ function OAApplicationResult({
   );
 }
 
-async function readOARequestStates(keys: string[]) {
+async function readOARequestStates(keys: string[], ...scope: [HubOAGateway?]) {
   const statuses: Record<string, HubOARequestStatus> = Object.fromEntries(
     keys.map((key) => [key, { state: "CHECK_FAILED" }]),
   );
   if (!keys.length) return statuses;
   try {
-    const page = await hubApi.enterpriseOARequestStatuses(keys);
+    const page = await hubApi.enterpriseOARequestStatuses(keys, ...scope);
     for (const { request_key: key, state, expires_at } of page.items) {
       if (Object.prototype.hasOwnProperty.call(statuses, key))
         statuses[key] = { state, expires_at };
@@ -1475,7 +1476,7 @@ async function readOARequestStates(keys: string[]) {
   return statuses;
 }
 
-function OARequestTimeline({ requestKey }: { requestKey: string }) {
+function OARequestTimeline({ requestKey, gateway }: { requestKey: string; gateway?: HubOAGateway }) {
   const { t } = useTranslation();
   const { busy, error, run } = useAction();
   const [events, setEvents] = useState<HubOATimelineEvent[]>();
@@ -1488,6 +1489,7 @@ function OARequestTimeline({ requestKey }: { requestKey: string }) {
             setEvents(undefined);
             const timeline = await hubApi.enterpriseOARequestTimeline(
               requestKey,
+              ...(gateway ? [gateway] as const : []),
             );
             setEvents(timeline.events);
           })
@@ -1524,11 +1526,13 @@ function OAFollowUp({
   onOpen,
   blocked,
   automaticExecution,
+  gateway,
 }: {
   orderId?: string;
   onOpen: (key: string) => void;
   blocked: boolean;
   automaticExecution: boolean;
+  gateway?: HubOAGateway;
 }) {
   const { t } = useTranslation();
   const { busy, error, run } = useAction();
@@ -1543,7 +1547,7 @@ function OAFollowUp({
     void run(async () => {
       setPage(undefined);
       setCursor(before);
-      setPage(await hubApi.enterpriseOAFollowUp(before, orderId));
+      setPage(await hubApi.enterpriseOAFollowUp(before, orderId, ...(gateway ? [gateway] as const : [])));
     });
   }
 
@@ -1660,6 +1664,7 @@ function OAFollowUp({
 }
 
 function OARequestHistory({
+  gateway,
   formBusy,
   prepareNewRequest,
   automaticExecution,
@@ -1668,8 +1673,9 @@ function OARequestHistory({
   canViewTimeline,
   canRequestReconciliation,
 }: {
+  gateway?: HubOAGateway;
   formBusy: boolean;
-  prepareNewRequest: (request: HubOARequest, linked?: boolean) => Promise<void>;
+  prepareNewRequest?: (request: HubOARequest, linked?: boolean) => Promise<void>;
   automaticExecution: boolean;
   canResubmit: boolean;
   canWithdraw: boolean;
@@ -1691,20 +1697,23 @@ function OARequestHistory({
   const [selection, setSelection] = useState<HubOARequest>();
   const [status, setStatus] = useState<Record<string, unknown>>();
   const [result, setResult] = useState<Record<string, unknown>>();
+  const scope = gateway ? [gateway] as const : [] as const;
 
   useEffect(() => {
     let current = true;
+    const scope = gateway ? [gateway] as const : [] as const;
     setLoading(true);
     setListError("");
     setStates({});
     void (async () => {
       try {
-        const page = await hubApi.enterpriseOARequests(undefined, orderQuery);
+        const page = await hubApi.enterpriseOARequests(undefined, orderQuery, ...scope);
         if (!current) return;
         setItems(page.items);
         setCursor(page.next_cursor);
         const statuses = await readOARequestStates(
           page.items.map((item) => item.request_key),
+          ...scope,
         );
         if (current) setStates(statuses);
       } catch (failure) {
@@ -1720,7 +1729,7 @@ function OARequestHistory({
     return () => {
       current = false;
     };
-  }, [refresh, orderQuery]);
+  }, [refresh, orderQuery, gateway]);
 
   function searchOrder(value: string) {
     setOrderInput(value);
@@ -1748,7 +1757,7 @@ function OARequestHistory({
     setStatus(undefined);
     setResult(undefined);
     void run(async () => {
-      const request = await hubApi.enterpriseOARequestMetadata(key);
+      const request = await hubApi.enterpriseOARequestMetadata(key, ...scope);
       setSelection(request);
       await loadStatus(request.request_key);
     });
@@ -1759,15 +1768,16 @@ function OARequestHistory({
       const receipt = await hubApi.enterpriseOAStatusReceipt(
         key,
         includeTimeline,
+        ...scope,
       );
-      downloadReceipt(`oa-status-${key}.json`, receipt);
+      downloadReceipt(`oa-status-${gateway ? `${gateway}-` : ""}${key}.json`, receipt);
     });
   }
 
   async function loadStatus(key: string) {
     let entry: HubOARequestStatus = { state: "CHECK_FAILED" };
     try {
-      const current = await hubApi.enterpriseDecisionStatus(key);
+      const current = await hubApi.enterpriseDecisionStatus(key, ...scope);
       setStatus(current);
       if (
         typeof current.state === "string" &&
@@ -1796,7 +1806,7 @@ function OARequestHistory({
 
   return (
     <Card
-      title={t("hub.enterprise.myRequests")}
+      title={t(gateway ? `hub.enterprise.oaArchivedRequests.${gateway}` : "hub.enterprise.myRequests")}
       extra={
         <Button
           loading={loading}
@@ -1861,6 +1871,7 @@ function OARequestHistory({
         onOpen={inspectByKey}
         blocked={busy || loading}
         automaticExecution={automaticExecution}
+        gateway={gateway}
       />
       {items.length > 0 && (
         <Select<HubOARequestState | "all">
@@ -1966,6 +1977,7 @@ function OARequestHistory({
               const page = await hubApi.enterpriseOARequests(
                 cursor,
                 orderQuery,
+                ...scope,
               );
               setItems((previous) => [
                 ...previous,
@@ -1979,6 +1991,7 @@ function OARequestHistory({
               setCursor(page.next_cursor);
               const olderStates = await readOARequestStates(
                 page.items.map((item) => item.request_key),
+                ...scope,
               );
               setStates((previous) => ({ ...previous, ...olderStates }));
             })
@@ -2072,6 +2085,7 @@ function OARequestHistory({
             <OARequestTimeline
               key={selection.request_key}
               requestKey={selection.request_key}
+              gateway={gateway}
             />
           )}
           {canResubmit &&
@@ -2097,7 +2111,7 @@ function OARequestHistory({
                 {t("hub.enterprise.resubmitForApproval")}
               </Button>
             )}
-          {(details?.state === "STALE" ||
+          {prepareNewRequest && (details?.state === "STALE" ||
             oaReceiptOutcome(details) === "STALE") && (
             <Button
               disabled={busy || formBusy}
@@ -2106,7 +2120,7 @@ function OARequestHistory({
               {t("hub.enterprise.oaPrepareNewRequest")}
             </Button>
           )}
-          {canResubmit &&
+          {prepareNewRequest && canResubmit &&
             !selection.successor_key &&
             (status?.state === "EXPIRED" ||
               (automaticExecution && status?.state === "WITHDRAWN") ||
@@ -2162,7 +2176,7 @@ function OARequestHistory({
                 </Button>
               </Popconfirm>
             )}
-          {!automaticExecution && (
+          {!gateway && !automaticExecution && (
             <Button
               type="primary"
               aria-label={t("hub.enterprise.resumeApproved")}
@@ -2197,6 +2211,7 @@ function OARequestHistory({
 }
 
 function WorkOrders({
+  historyGateway,
   readOnly,
   automaticExecution,
   canResubmit,
@@ -2204,6 +2219,7 @@ function WorkOrders({
   canViewTimeline,
   canRequestReconciliation,
 }: {
+  historyGateway?: HubOAGateway;
   readOnly: boolean;
   automaticExecution: boolean;
   canResubmit: boolean;
@@ -2223,6 +2239,7 @@ function WorkOrders({
   const [status, setStatus] = useState<Record<string, unknown>>();
   const [revision, setRevision] = useState(0);
   const [preparing, setPreparing] = useState(false);
+  const [showArchive, setShowArchive] = useState(false);
   const attempt = useRef<{ fingerprint: string; key: string } | undefined>(
     undefined,
   );
@@ -2349,11 +2366,31 @@ function WorkOrders({
       <Result data={result} />
     </>
   );
+  const archive = historyGateway && (
+    <>
+      <Button onClick={() => setShowArchive((visible) => !visible)} aria-expanded={showArchive}>
+        {t(showArchive ? "hub.enterprise.hideOAArchive" : `hub.enterprise.oaArchivedRequests.${historyGateway}`)}
+      </Button>
+      {showArchive && (
+        <OARequestHistory
+          key={historyGateway}
+          gateway={historyGateway}
+          formBusy={false}
+          automaticExecution={historyGateway === "eac"}
+          canResubmit={false}
+          canWithdraw={false}
+          canViewTimeline={canViewTimeline}
+          canRequestReconciliation={false}
+        />
+      )}
+    </>
+  );
   if (readOnly) {
     return (
       <Space direction="vertical" style={{ width: "100%" }}>
         {lookup}
         {error && <Alert type="error" message={error} />}
+        {archive}
       </Space>
     );
   }
@@ -2475,6 +2512,7 @@ function WorkOrders({
         canViewTimeline={canViewTimeline}
         canRequestReconciliation={canRequestReconciliation}
       />
+      {archive}
     </Space>
   );
 }
@@ -3181,6 +3219,7 @@ export default function EnterprisePanel({
                 : "workflow"
           }
           readOnly={settings.oa_read_only === true}
+          historyGateway={settings.oa_history_gateway}
           automaticExecution={settings.eac_oa_processing_enabled === true}
           canResubmit={settings.oa_submit_only_enabled === true}
           canWithdraw={settings.oa_withdrawal_enabled === true}

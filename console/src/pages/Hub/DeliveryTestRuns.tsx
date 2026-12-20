@@ -42,6 +42,7 @@ export function TestRunReceipt({ run }: { run: DeliveryTestRun }) {
           {t(`${key}.modes.${run.mode}`)}
         </Typography.Text>
         <Tag color={color}>{t(`${key}.states.${run.state}`)}</Tag>
+        {run.observe_only && <Tag>{t(`${key}.observationOnly`)}</Tag>}
         {approval && run.state === "approval" && (
           <Tag>
             {t(`${key}.approvals.${approval}`, { defaultValue: approval })}
@@ -64,12 +65,20 @@ export function TestRunReceipt({ run }: { run: DeliveryTestRun }) {
           {t(`${key}.${run.approval_gateway === "eac" ? "eacApproval" : "approval"}`)} · {run.approval_id}
         </Typography.Text>
       )}
+      {run.prior_approval_id && (
+        <Typography.Text type="secondary" copyable={{ text: run.prior_approval_id }}>
+          {t(`${key}.priorApproval`)} · {run.prior_approval_id}
+        </Typography.Text>
+      )}
       {evidence.pipeline_id && (
         <Space wrap size={[6, 4]}>
           <Typography.Text>
             {t(`${key}.pipeline`)} #{evidence.pipeline_id}
           </Typography.Text>
           {evidence.environment && <Tag>{evidence.environment}</Tag>}
+          {evidence.monitor_gateway && (
+            <Tag>{t(`${key}.monitorGateway.${evidence.monitor_gateway}`)}</Tag>
+          )}
         </Space>
       )}
       {(evidence.unit_state || evidence.deploy_state) && (
@@ -149,6 +158,8 @@ export default function DeliveryTestRuns({
   const [busy, setBusy] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [submitError, setSubmitError] = useState("");
+  const [recovering, setRecovering] = useState<string>();
+  const [recoveryError, setRecoveryError] = useState("");
   const attempt = useRef<{ request: string; id: string }>();
   const submitting = useRef(false);
   const modes: DeliveryTestMode[] = [];
@@ -223,6 +234,20 @@ export default function DeliveryTestRuns({
     } finally {
       submitting.current = false;
       setBusy(false);
+    }
+  }
+
+  async function recover(runId: string, action: "migrate" | "reconcile") {
+    setRecovering(runId);
+    setRecoveryError("");
+    try {
+      const run = await hubApi.recoverDeliveryTestRun(project, work, runId, action);
+      setRuns((current) => current.map((entry) => entry.run_id === runId ? run : entry));
+      onStarted();
+    } catch (error) {
+      setRecoveryError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setRecovering(undefined);
     }
   }
 
@@ -329,13 +354,27 @@ export default function DeliveryTestRuns({
         )}
         {!assets.length && <Alert type="info" message={t(`${key}.noAsset`)} />}
         {loadError && <Alert type="error" message={loadError} />}
+        {recoveryError && <Alert type="error" message={recoveryError} />}
         <List
           loading={loading}
           dataSource={runs}
           rowKey="run_id"
           locale={{ emptyText: <Empty description={t(`${key}.empty`)} /> }}
           renderItem={(run) => (
-            <List.Item>
+            <List.Item actions={
+              (["migrate", "reconcile"] as const)
+                .filter((action) => action === "migrate" ? run.can_migrate : run.can_reconcile)
+                .map((action) => (
+                  <Button
+                    key={action}
+                    disabled={recovering !== undefined}
+                    loading={recovering === run.run_id}
+                    onClick={() => void recover(run.run_id, action)}
+                  >
+                    {t(`${key}.${action}`)}
+                  </Button>
+                ))
+            }>
               <TestRunReceipt run={run} />
             </List.Item>
           )}

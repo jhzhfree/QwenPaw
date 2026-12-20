@@ -115,7 +115,11 @@ from .enterprise_operations import (
     check_enterprise,
     employee_enterprise_router,
 )
-from .enterprise_projects import PROJECT_NOTE_CIPHER, ProjectStore, connection_scope
+from .enterprise_projects import (
+    PROJECT_NOTE_CIPHER,
+    ProjectStore,
+    cutover_project_scope,
+)
 from .project_history import (
     PROJECT_HISTORY_CIPHER,
     ProjectHistoryStore,
@@ -351,8 +355,11 @@ def create_hub_app(  # pylint: disable=too-many-statements
     skills = None
     history = None
     history_days = None
-    if enterprise is not None and enterprise.settings.project_workspaces_enabled:
-        scope = connection_scope(enterprise)
+    if (
+        enterprise is not None
+        and enterprise.settings.project_workspaces_enabled
+    ):
+        scope = cutover_project_scope(enterprise, operations.database_path)
         if enterprise.settings.project_skills_enabled:
             services = set(enterprise.endpoints)
             if enterprise.knowledge is not None:

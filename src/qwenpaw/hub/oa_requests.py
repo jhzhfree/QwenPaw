@@ -59,6 +59,9 @@ class OARequestStore:
         owner: str,
         arguments: dict[str, Any],
         retry_of: str | None = None,
+        *,
+        archive: OARequestStore | None = None,
+        cleared_archive: frozenset[int] = frozenset(),
     ) -> bool:
         identity = self._identity(owner, arguments["request_key"])
         ciphertext = self.cipher.encrypt(
@@ -67,6 +70,16 @@ class OARequestStore:
             ).encode(),
         )
         with connect_hub_database(self.database) as db:
+            db.execute("BEGIN IMMEDIATE")
+            if archive is not None:
+                for row in archive._conflicts(db, owner, arguments):
+                    if (
+                        row["request_key"] == arguments["request_key"]
+                        or row["sequence"] not in cleared_archive
+                    ):
+                        raise OARequestConflict(
+                            "Check the original OA application before submitting on this connection",
+                        )
             inserted = db.execute(
                 """
                 INSERT INTO hub_oa_requests(
@@ -109,6 +122,23 @@ class OARequestStore:
             ):
                 raise OARequestConflict("OA request key already in use")
             return False
+
+    def _conflicts(self, db, owner: str, arguments: dict) -> list[dict]:
+        rows = db.execute(
+            "SELECT sequence, request_key FROM hub_oa_requests "
+            "WHERE owner_user_id = ? AND service_scope = ? "
+            "AND (request_key = ? OR (order_id = ? AND expected_version = ?))",
+            (
+                *self._identity(owner, arguments["request_key"]),
+                arguments["asset_id"],
+                arguments["expected_version"],
+            ),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def conflicts(self, owner: str, arguments: dict) -> list[dict]:
+        with connect_hub_database(self.database) as db:
+            return self._conflicts(db, owner, arguments)
 
     def successor(self, owner: str, key: str) -> str | None:
         with connect_hub_database(self.database) as db:

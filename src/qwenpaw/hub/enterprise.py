@@ -60,8 +60,11 @@ from .employee_preferences import (
 )
 from .gitlab import (
     GITLAB_TOOL_FLAGS,
+    TEST_CHANGE_APPROVAL,
     TEST_CHANGE_SOURCE,
     TEST_CHANGE_TOOLS,
+    TEST_PIPELINE_APPROVAL,
+    TEST_PIPELINE_STATUS,
     TEST_PIPELINE_TOOLS,
     MERGE_DETAIL_TOOL,
     MERGE_REQUEST_TOOL,
@@ -135,6 +138,7 @@ _OA_STATES = (
 )
 _OA_DEADLINE = TypeAdapter(AwareDatetime)
 OrderId = Annotated[str, StringConstraints(pattern=_ID)]
+OAGateway = Literal["legacy", "eac"]
 Project = Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]{0,49}$")]
 KnowledgeBaseId = Annotated[str, StringConstraints(pattern=_BASE)]
 JiraIssueId = Annotated[str, StringConstraints(pattern=_PROJECT_ITEM_ID)]
@@ -152,6 +156,23 @@ class KnowledgeSettings(BaseModel):
     api_key_file: Path
     fixed_base: str | None = Field(default=None, pattern=_BASE)
     retrieval_concurrency: int = Field(default=8, strict=True, ge=1, le=16)
+
+
+class GatewayPair(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    legacy: str
+    eac: str
+
+
+class GatewayCutover(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    jira: GatewayPair | None = None
+    oa: GatewayPair | None = None
+    gitlab: GatewayPair | None = None
+    eac_gitlab_change: str | None = None
+    eac_gitlab_test: str | None = None
 
 
 class EnterpriseSettings(BaseModel):
@@ -172,6 +193,7 @@ class EnterpriseSettings(BaseModel):
     gitlab_change_endpoint: str | None = None
     gitlab_browse_url: str | None = None
     gitlab_favorite_import_from: str | None = None
+    gateway_cutover: GatewayCutover | None = None
     oa_endpoint: str | None = None
     eac_oa_processing_enabled: bool = Field(default=False, strict=True)
     oa_submit_only_enabled: bool = Field(default=False, strict=True)
@@ -451,6 +473,7 @@ class OAStatusReceipt(BaseModel):
     receipt_outcome: Literal["APPLIED", "STALE"] | None = None
     receipt_id: EACReceiptId | None = None
     events: list[OATimelineEvent] | None = None
+    gateway: OAGateway | None = None
 
 
 def _matching_oa_status(status: dict, order_id: str) -> bool:
@@ -594,6 +617,10 @@ class EnterpriseAccess:
             if settings.gitlab_change_endpoint is not None
             else None
         )
+        self.cutover_pairs: dict[str, tuple[str, str]] = {}
+        self.cutover_delivery: dict[str, str] = {}
+        if settings.gateway_cutover is not None:
+            self._configure_cutover(settings.gateway_cutover)
         if (
             self.gitlab_test_endpoint or self.gitlab_change_endpoint
         ) and key.key_size > 4096:
@@ -695,6 +722,67 @@ class EnterpriseAccess:
             else self.gitlab_test_endpoint
         )
 
+    def _configure_cutover(self, cutover: GatewayCutover) -> None:
+        for service in ("jira", "oa", "gitlab"):
+            pair = getattr(cutover, service)
+            if pair is None:
+                continue
+            endpoints = (
+                _https(pair.legacy, _MODERN_MCP_PATH),
+                _https(pair.eac, rf"/mcp/qwenpaw/{service}"),
+            )
+            if self.endpoints.get(service) not in endpoints:
+                raise ValueError(
+                    f"Active {service} endpoint must match its cutover pair"
+                )
+            self.cutover_pairs[service] = endpoints
+        if cutover.gitlab is None:
+            if cutover.eac_gitlab_change or cutover.eac_gitlab_test:
+                raise ValueError(
+                    "GitLab receipt endpoints require a GitLab cutover pair"
+                )
+            return
+        legacy, reads = self.cutover_pairs["gitlab"]
+        if self.gitlab_delivery_endpoint not in (None, legacy):
+            raise ValueError(
+                "Active legacy GitLab endpoint must match its cutover pair"
+            )
+        for mode, service, configured in (
+            ("change", "gitlab-change", cutover.eac_gitlab_change),
+            ("verify", "gitlab-test", cutover.eac_gitlab_test),
+        ):
+            endpoint = self.gitlab_eac_endpoint(mode)
+            retained = _https(
+                configured or reads.removesuffix("/gitlab") + f"/{service}",
+                rf"/mcp/qwenpaw/{service}",
+            )
+            if endpoint not in (None, retained):
+                raise ValueError(
+                    f"Active {service} endpoint must match its cutover endpoint"
+                )
+            self.cutover_delivery[mode] = retained
+
+    def gitlab_operation_endpoint(
+        self, mode: GitLabDeliveryMode
+    ) -> str | None:
+        return self.gitlab_eac_endpoint(mode) or self.gitlab_delivery_endpoint
+
+    def gitlab_cutover_matches(
+        self, mode: GitLabDeliveryMode, endpoint: str | None
+    ) -> bool:
+        return "gitlab" in self.cutover_pairs and endpoint in (
+            self.cutover_pairs["gitlab"][0],
+            self.cutover_delivery[mode],
+        )
+
+    def archive_endpoint(
+        self, service: str, gateway: Literal["legacy", "eac"]
+    ) -> str | None:
+        pair = self.cutover_pairs.get(service)
+        if pair is None:
+            return None
+        return pair[0] if gateway == "legacy" else pair[1]
+
     def _token(
         self,
         session: HubSession,
@@ -705,6 +793,8 @@ class EnterpriseAccess:
         confirmation: str | None = None,
         gitlab_scope: tuple[str, str] | None = None,
         gitlab_source: bool = False,
+        gitlab_observe: bool = False,
+        legacy_pipeline_id: str | None = None,
     ) -> str:
         now = int(time.time())
         expires = min(now + (300 if confirmation else 60), session.expires_at)
@@ -736,6 +826,10 @@ class EnterpriseAccess:
                 )
                 if gitlab_source:
                     identity["qwenpaw_delivery_source"] = True
+                if gitlab_observe:
+                    identity["qwenpaw_delivery_observe"] = True
+                if legacy_pipeline_id is not None:
+                    identity["qwenpaw_legacy_pipeline"] = legacy_pipeline_id
         return jwt.encode(
             dict(
                 iss=self.issuer,
@@ -1040,6 +1134,9 @@ class EnterpriseAccess:
         *,
         gitlab_delivery: bool = False,
         gitlab_scope: tuple[str, str] | None = None,
+        archive_endpoint: str | None = None,
+        gitlab_observe: bool = False,
+        legacy_pipeline_id: str | None = None,
     ):
         endpoint = (
             self.gitlab_delivery_endpoint
@@ -1056,6 +1153,14 @@ class EnterpriseAccess:
                 if service == "gitlab-test"
                 else self.gitlab_change_endpoint
             )
+        if archive_endpoint is not None:
+            if not self._archive_rpc_allowed(
+                service, method, name, archive_endpoint, gitlab_observe
+            ):
+                raise HTTPException(
+                    403, "Archived gateway operation unavailable"
+                )
+            endpoint = archive_endpoint
         if endpoint is None:
             raise HTTPException(
                 status_code=404,
@@ -1069,10 +1174,39 @@ class EnterpriseAccess:
             and name in gitlab_tools
         ):
             raise HTTPException(403, "GitLab test delivery unavailable")
+        if (
+            gitlab_observe
+            and (
+                gitlab_scope is None
+                or method != "tools/call"
+                or name
+                not in (
+                    TEST_CHANGE_APPROVAL,
+                    TEST_PIPELINE_APPROVAL,
+                    TEST_PIPELINE_STATUS,
+                )
+                or (
+                    legacy_pipeline_id is not None
+                    and (
+                        service != "gitlab-test"
+                        or name != TEST_PIPELINE_STATUS
+                        or not re.fullmatch(
+                            PROJECT_ID_PATTERN, legacy_pipeline_id
+                        )
+                    )
+                )
+            )
+            or legacy_pipeline_id is not None
+            and not gitlab_observe
+        ):
+            raise HTTPException(403, "GitLab receipt lookup unavailable")
         proof = (
             service == "oa"
             and eac
-            and self.settings.eac_oa_processing_enabled
+            and (
+                self.settings.eac_oa_processing_enabled
+                or archive_endpoint is not None
+            )
             and method == "tools/call"
             and name in EAC_OA_APPROVAL_TOOLS
         ) or gitlab_scope is not None
@@ -1095,6 +1229,8 @@ class EnterpriseAccess:
             gitlab_source=(
                 service == "gitlab-change" and name == TEST_CHANGE_SOURCE
             ),
+            gitlab_observe=gitlab_observe,
+            legacy_pipeline_id=legacy_pipeline_id,
         )
         headers = {
             "Authorization": ("DPoP " if proof else "Bearer ") + token,
@@ -1138,6 +1274,49 @@ class EnterpriseAccess:
             )
         raise HTTPException(status_code=502, detail="Invalid MCP result")
 
+    def _archive_rpc_allowed(
+        self,
+        service: str,
+        method: str,
+        name: str | None,
+        endpoint: str,
+        observe: bool,
+    ) -> bool:
+        if service in ("oa", "gitlab") and endpoint == self.archive_endpoint(
+            service, "legacy"
+        ):
+            if method == "resources/read" and name is not None:
+                return bool(
+                    re.fullmatch(
+                        r"emp://write-requests/(status|timeline)\?key=[0-9a-f-]{36}",
+                        name,
+                    )
+                )
+            return (
+                service == "gitlab"
+                and method == "tools/call"
+                and name == TEST_PIPELINE_STATUS
+            )
+        if service == "oa" and endpoint == self.archive_endpoint("oa", "eac"):
+            return method == "tools/call" and name in (
+                EAC_OA_STATUS,
+                EAC_OA_TIMELINE,
+            )
+        if observe and method == "tools/call":
+            if service == "gitlab-change":
+                return (
+                    endpoint == self.cutover_delivery.get("change")
+                    and name == TEST_CHANGE_APPROVAL
+                )
+            if service == "gitlab-test":
+                return endpoint == self.cutover_delivery.get(
+                    "verify"
+                ) and name in (
+                    TEST_PIPELINE_APPROVAL,
+                    TEST_PIPELINE_STATUS,
+                )
+        return False
+
     async def tool(
         self,
         session: HubSession,
@@ -1147,6 +1326,9 @@ class EnterpriseAccess:
         *,
         gitlab_delivery: bool = False,
         gitlab_scope: tuple[str, str] | None = None,
+        archive_endpoint: str | None = None,
+        gitlab_observe: bool = False,
+        legacy_pipeline_id: str | None = None,
     ):
         reply = await self.rpc(
             session,
@@ -1156,6 +1338,9 @@ class EnterpriseAccess:
             {"name": name, "arguments": arguments},
             gitlab_delivery=gitlab_delivery,
             gitlab_scope=gitlab_scope,
+            archive_endpoint=archive_endpoint,
+            gitlab_observe=gitlab_observe,
+            legacy_pipeline_id=legacy_pipeline_id,
         )
         data = reply.get("structuredContent")
         if not isinstance(data, dict):
@@ -1165,7 +1350,13 @@ class EnterpriseAccess:
             )
         if (
             not gitlab_delivery
-            and (gitlab_scope is not None or self.uses_eac(service))
+            and (
+                gitlab_scope is not None
+                or self.uses_eac(service)
+                and archive_endpoint is None
+                or archive_endpoint == self.archive_endpoint("oa", "eac")
+                and archive_endpoint is not None
+            )
             and reply.get("isError") is not False
         ):
             code = data.get("code")
@@ -1335,7 +1526,12 @@ class EnterpriseAccess:
         }
 
     async def eac_oa_tool(
-        self, session: HubSession, arguments: dict, tool: str
+        self,
+        session: HubSession,
+        arguments: dict,
+        tool: str,
+        *,
+        archive_endpoint: str | None = None,
     ) -> dict:
         order = arguments["asset_id"]
         payload = {
@@ -1352,12 +1548,21 @@ class EnterpriseAccess:
                 payload["previous_application"] = arguments[
                     "previous_application"
                 ]
-        return await self.tool(session, "oa", tool, payload)
+        return await self.tool(
+            session, "oa", tool, payload, archive_endpoint=archive_endpoint
+        )
 
     async def eac_oa_application(
-        self, session: HubSession, arguments: dict, tool: str = EAC_OA_STATUS
+        self,
+        session: HubSession,
+        arguments: dict,
+        tool: str = EAC_OA_STATUS,
+        *,
+        archive_endpoint: str | None = None,
     ) -> dict:
-        result = await self.eac_oa_tool(session, arguments, tool)
+        result = await self.eac_oa_tool(
+            session, arguments, tool, archive_endpoint=archive_endpoint
+        )
         try:
             return EACOAStatus.model_validate(result).application(
                 arguments["asset_id"]
@@ -1515,7 +1720,17 @@ def enterprise_router(
     operations: HubOperationsStore,
     *,
     gitlab_run_policy: Callable[
-        [HubUser, str, str, GitLabDeliveryMode, bool], bool
+        [
+            HubUser,
+            str,
+            str,
+            GitLabDeliveryMode,
+            bool,
+            str | None,
+            bool,
+            str | None,
+        ],
+        bool,
     ]
     | None = None,
 ) -> APIRouter:
@@ -1575,23 +1790,40 @@ def enterprise_router(
     oa_withdrawal = (
         legacy_oa or eac_processing
     ) and access.settings.oa_withdrawal_enabled
-    oa_timeline = (
-        legacy_oa or eac_processing
-    ) and access.settings.oa_timeline_enabled
     oa_reconciliation = (
         legacy_oa or eac_processing
     ) and access.settings.oa_reconciliation_request_enabled
-    history = (
-        OARequestStore(
-            vault.database_path,
-            Fernet(vault.get_or_create_system_secret(OA_REQUEST_CIPHER)),
-            f"{access.issuer}\n{access.settings.instance}\n{oa}",
-        )
-        if oa is not None and not oa_read_only
+    active_oa_gateway: OAGateway = "legacy" if legacy_oa else "eac"
+    archive_oa_gateway: OAGateway = "eac" if legacy_oa else "legacy"
+    archive_oa_endpoint = access.archive_endpoint("oa", archive_oa_gateway)
+    oa_timeline = (
+        legacy_oa or eac_processing or archive_oa_endpoint is not None
+    ) and access.settings.oa_timeline_enabled
+    history_cipher = (
+        Fernet(vault.get_or_create_system_secret(OA_REQUEST_CIPHER))
+        if oa is not None
+        and (not oa_read_only or archive_oa_endpoint is not None)
         else None
     )
 
-    def request_store() -> OARequestStore:
+    def oa_store(endpoint: str) -> OARequestStore:
+        assert history_cipher is not None
+        return OARequestStore(
+            vault.database_path,
+            history_cipher,
+            preference_scope + endpoint,
+        )
+
+    history = oa_store(oa) if oa is not None and not oa_read_only else None
+    archive_history = (
+        oa_store(archive_oa_endpoint) if archive_oa_endpoint else None
+    )
+
+    def request_store(gateway: OAGateway | None = None) -> OARequestStore:
+        if gateway is not None and gateway != active_oa_gateway:
+            if archive_history is None:
+                raise HTTPException(404, "Archived OA connection unavailable")
+            return archive_history
         if oa_read_only:
             raise HTTPException(
                 403, "OA processing is unavailable for this connection"
@@ -1928,13 +2160,26 @@ def enterprise_router(
     ) -> None:
         bookmark_store().delete(session.user.user_id, issue)
 
-    async def oa_resource(uri: str, session: HubSession) -> dict:
+    def oa_history_endpoint(gateway: OAGateway | None) -> str | None:
+        if gateway is None or gateway == active_oa_gateway:
+            return None
+        request_store(gateway)
+        return archive_oa_endpoint
+
+    def require_current_oa(gateway: OAGateway | None) -> None:
+        if gateway is not None and gateway != active_oa_gateway:
+            raise HTTPException(403, "Archived OA approvals are read-only")
+
+    async def oa_resource(
+        uri: str, session: HubSession, endpoint: str | None = None
+    ) -> dict:
         result = await access.rpc(
             session,
             "oa",
             "resources/read",
             uri,
             {"uri": uri},
+            archive_endpoint=endpoint,
         )
         try:
             data = json.loads(result["contents"][0]["text"])
@@ -1950,33 +2195,56 @@ def enterprise_router(
             detail="Invalid OA resource response",
         )
 
-    async def oa_status(request_key: str, session: HubSession) -> dict:
-        if eac_processing:
+    async def oa_status(
+        request_key: str, session: HubSession, gateway: OAGateway | None = None
+    ) -> dict:
+        endpoint = oa_history_endpoint(gateway)
+        uses_eac = eac_processing if endpoint is None else gateway == "eac"
+        if uses_eac:
             return await access.eac_oa_application(
-                session, await stored_oa_arguments(request_key, session)
+                session,
+                await stored_oa_arguments(request_key, session, gateway),
+                archive_endpoint=endpoint,
             )
-        return await oa_resource(
+        original = (
+            await stored_oa_arguments(request_key, session, gateway)
+            if archive_history is not None
+            else None
+        )
+        status = await oa_resource(
             f"emp://write-requests/status?key={request_key}",
             session,
+            endpoint,
         )
+        if original and not _matching_oa_status(status, original["asset_id"]):
+            raise HTTPException(
+                502, "OA status does not match the original application"
+            )
+        return status
 
     async def read_oa_timeline(
         key: str,
         order_id: str,
         session: HubSession,
+        gateway: OAGateway | None = None,
     ) -> OATimeline:
-        if not oa_timeline:
+        if not access.settings.oa_timeline_enabled:
             raise HTTPException(404, "OA request timeline is not enabled")
-        if eac_processing:
+        endpoint = oa_history_endpoint(gateway)
+        uses_eac = eac_processing if endpoint is None else gateway == "eac"
+        if uses_eac:
             data = await access.eac_oa_tool(
                 session,
-                await stored_oa_arguments(key, session),
+                await stored_oa_arguments(key, session, gateway),
                 EAC_OA_TIMELINE,
+                archive_endpoint=endpoint,
             )
             matches = data.get("work_order_id") == order_id
         else:
             data = await oa_resource(
-                f"emp://write-requests/timeline?key={key}", session
+                f"emp://write-requests/timeline?key={key}",
+                session,
+                endpoint,
             )
             matches = _matching_oa_status(data, order_id)
         if not matches:
@@ -1989,10 +2257,12 @@ def enterprise_router(
         except ValidationError as error:
             raise HTTPException(502, "Invalid OA timeline response") from error
 
-    async def stored_oa_arguments(key: str, session: HubSession) -> dict:
+    async def stored_oa_arguments(
+        key: str, session: HubSession, gateway: OAGateway | None = None
+    ) -> dict:
         try:
             arguments = await run_in_threadpool(
-                request_store().get,
+                request_store(gateway).get,
                 session.user.user_id,
                 key,
             )
@@ -2004,6 +2274,66 @@ def enterprise_router(
                 detail="OA request unavailable",
             )
         return arguments
+
+    async def persist_oa_arguments(
+        session: HubSession, arguments: dict, retry_of: str | None = None
+    ) -> bool:
+        owner = session.user.user_id
+        cleared: set[int] = set()
+        try:
+            if archive_history is not None:
+                for row in await run_in_threadpool(
+                    archive_history.conflicts, owner, arguments
+                ):
+                    if row["request_key"] == arguments["request_key"]:
+                        raise OARequestConflict(
+                            "OA request key belongs to the original gateway"
+                        )
+                    try:
+                        original = await oa_status(
+                            row["request_key"], session, archive_oa_gateway
+                        )
+                    except HTTPException as error:
+                        raise OARequestConflict(
+                            "The original OA application outcome could not be verified"
+                        ) from error
+                    state = original.get("state")
+                    if state in (
+                        "EXPIRED",
+                        "WITHDRAWN",
+                        "REJECTED",
+                        "CANCELLED",
+                    ) or (
+                        state == "RECONCILED"
+                        and original.get("reconciliation") == "NOT_APPLIED"
+                    ):
+                        cleared.add(row["sequence"])
+            return await run_in_threadpool(
+                request_store().save,
+                owner,
+                arguments,
+                retry_of,
+                archive=archive_history,
+                cleared_archive=frozenset(cleared),
+            )
+        except OARequestConflict as error:
+            raise HTTPException(409, str(error)) from error
+        except OARequestDataError as error:
+            raise HTTPException(503, str(error)) from error
+
+    async def check_stored_oa_write(
+        arguments: dict, session: HubSession
+    ) -> None:
+        if archive_history is None:
+            return
+        stored = await run_in_threadpool(
+            request_store().summary,
+            session.user.user_id,
+            arguments["request_key"],
+        )
+        if stored is None:
+            raise HTTPException(404, "OA request unavailable")
+        await persist_oa_arguments(session, arguments, stored.get("retry_of"))
 
     async def submit_oa_approval(arguments: dict, session: HubSession) -> dict:
         if eac_processing:
@@ -2069,6 +2399,11 @@ def enterprise_router(
                 else {}
             ),
             "oa": "oa" in access.endpoints,
+            **(
+                {"oa_history_gateway": archive_oa_gateway}
+                if archive_history is not None
+                else {}
+            ),
             **({"oa_read_only": True} if oa_read_only else {}),
             **({"eac_oa_processing_enabled": True} if eac_processing else {}),
             "oa_submit_only_enabled": oa_submit_only,
@@ -2103,6 +2438,10 @@ def enterprise_router(
         gitlab_project: str | None = None,
         gitlab_change: bool = False,
         gitlab_source: bool = False,
+        gitlab_endpoint: str | None = None,
+        gitlab_observe: bool = False,
+        gitlab_legacy_pipeline: str | None = None,
+        oa_execution_endpoint: str | None = None,
     ):
         if not access.status_secret or not hmac.compare_digest(
             authorization.encode(),
@@ -2121,12 +2460,23 @@ def enterprise_router(
             auth.current_workload_user,
             UUID(client_id[8:]).hex,
         )
-        if (
+        delivery_scoped = (
             delivery_run is not None
             or gitlab_project is not None
             or gitlab_change
             or gitlab_source
+            or gitlab_endpoint is not None
+            or gitlab_observe
+            or gitlab_legacy_pipeline is not None
+        )
+        if oa_execution_endpoint is not None and (
+            delivery_scoped
+            or operation != "policy"
+            or not access.settings.eac_oa_processing_enabled
+            or oa_execution_endpoint != access.endpoints.get("oa")
         ):
+            return {"active": False}
+        if delivery_scoped:
             if (
                 operation != "policy"
                 or user is None
@@ -2134,7 +2484,9 @@ def enterprise_router(
                 or delivery_run is None
                 or gitlab_project is None
                 or gitlab_source
-                and not gitlab_change
+                and (not gitlab_change or gitlab_observe)
+                or gitlab_legacy_pipeline is not None
+                and (not gitlab_observe or gitlab_change)
                 or not re.fullmatch(QUERY_ID_PATTERN, delivery_run)
                 or not re.fullmatch(PROJECT_ID_PATTERN, gitlab_project)
                 or not await run_in_threadpool(
@@ -2144,6 +2496,9 @@ def enterprise_router(
                     gitlab_project,
                     "change" if gitlab_change else "verify",
                     gitlab_source,
+                    gitlab_endpoint,
+                    gitlab_observe,
+                    gitlab_legacy_pipeline,
                 )
             ):
                 return {"active": False}
@@ -2441,23 +2796,32 @@ def enterprise_router(
     async def decide(
         order_id: OrderId,
         body: Decision,
+        gateway: OAGateway | None = None,
         session: HubSession = Depends(require_session),
     ):
+        require_current_oa(gateway)
+        arguments = {"asset_id": order_id, **body.model_dump(mode="json")}
+        if archive_history is not None and legacy_oa:
+            await persist_oa_arguments(session, arguments)
         return await access.tool(
             session,
             "oa",
             "process_oa_work_order",
-            {"asset_id": order_id, **body.model_dump(mode="json")},
+            arguments,
         )
 
-    @router.get("/api/hub/enterprise/oa/requests")
+    @router.get(
+        "/api/hub/enterprise/oa/requests",
+        dependencies=[Depends(private_response)],
+    )
     def requests(
         before: UUID4 | None = None,
         limit: int = Query(default=20, ge=1, le=50),
         order_id: OrderId | None = None,
+        gateway: OAGateway | None = None,
         session: HubSession = Depends(require_session),
     ):
-        return request_store().list(
+        return request_store(gateway).list(
             session.user.user_id,
             str(before) if before else None,
             limit,
@@ -2467,8 +2831,10 @@ def enterprise_router(
     @router.post("/api/hub/enterprise/oa/requests")
     async def create_request(
         body: OARequest,
+        gateway: OAGateway | None = None,
         session: HubSession = Depends(require_session),
     ):
+        require_current_oa(gateway)
         arguments = {
             "asset_id": body.order_id,
             **body.model_dump(mode="json", exclude={"order_id", "retry_of"}),
@@ -2478,17 +2844,7 @@ def enterprise_router(
             arguments.update(
                 await check_reapplication(body, session, retry_of)
             )
-        try:
-            inserted = await run_in_threadpool(
-                request_store().save,
-                session.user.user_id,
-                arguments,
-                retry_of,
-            )
-        except OARequestConflict as error:
-            raise HTTPException(status_code=409, detail=str(error)) from error
-        except OARequestDataError as error:
-            raise HTTPException(status_code=503, detail=str(error)) from error
+        inserted = await persist_oa_arguments(session, arguments, retry_of)
         if not inserted and not eac_processing:
             return await oa_status(str(body.request_key), session)
         if oa_submit_only:
@@ -2586,9 +2942,10 @@ def enterprise_router(
         before: UUID4 | None = None,
         limit: int = Query(default=20, ge=1, le=20),
         order_id: OrderId | None = None,
+        gateway: OAGateway | None = None,
         session: HubSession = Depends(require_session),
     ) -> dict:
-        store = request_store()
+        store = request_store(gateway)
         owner = session.user.user_id
         cursor = str(before) if before else None
         if cursor:
@@ -2611,23 +2968,29 @@ def enterprise_router(
             True,
             session,
             include_follow_up_reason=True,
+            gateway=gateway,
         )
         return follow_up_page(page, statuses, datetime.now(timezone.utc))
 
-    @router.get("/api/hub/enterprise/oa/requests/{request_key}")
+    @router.get(
+        "/api/hub/enterprise/oa/requests/{request_key}",
+        dependencies=[Depends(private_response)],
+    )
     async def status(
         request_key: UUID4,
+        gateway: OAGateway | None = None,
         session: HubSession = Depends(require_session),
     ):
-        return await oa_status(str(request_key), session)
+        return await oa_status(str(request_key), session, gateway)
 
     @router.get("/api/hub/enterprise/oa/requests/{request_key}/metadata")
     def request_metadata(
         request_key: UUID4,
         response: Response,
+        gateway: OAGateway | None = None,
         session: HubSession = Depends(require_session),
     ) -> dict:
-        result = request_store().summary(
+        result = request_store(gateway).summary(
             session.user.user_id,
             str(request_key),
         )
@@ -2644,22 +3007,27 @@ def enterprise_router(
         request_key: UUID4,
         response: Response,
         include_timeline: bool = False,
+        gateway: OAGateway | None = None,
         session: HubSession = Depends(require_session),
     ) -> OAStatusReceipt:
         key = str(request_key)
         summary = await run_in_threadpool(
-            request_store().summary,
+            request_store(gateway).summary,
             session.user.user_id,
             key,
         )
         if summary is None:
             raise HTTPException(404, "OA request unavailable")
         events = (
-            (await read_oa_timeline(key, summary["order_id"], session)).events
+            (
+                await read_oa_timeline(
+                    key, summary["order_id"], session, gateway
+                )
+            ).events
             if include_timeline
             else None
         )
-        current = await oa_status(key, session)
+        current = await oa_status(key, session, gateway)
         state = current.get("state")
         if (
             not _matching_oa_status(current, summary["order_id"])
@@ -2689,8 +3057,9 @@ def enterprise_router(
                     else None
                 ),
                 receipt_id=current.get("receipt_id")
-                if eac_processing
+                if (gateway or active_oa_gateway) == "eac"
                 else None,
+                gateway=gateway,
             )
         except ValidationError as error:
             raise HTTPException(502, "Invalid OA status receipt") from error
@@ -2704,19 +3073,18 @@ def enterprise_router(
     async def request_timeline(
         request_key: UUID4,
         response: Response,
+        gateway: OAGateway | None = None,
         session: HubSession = Depends(require_session),
     ) -> OATimeline:
-        if not oa_timeline:
-            raise HTTPException(404, "OA request timeline is not enabled")
         key = str(request_key)
         owned = await run_in_threadpool(
-            request_store().order_ids,
+            request_store(gateway).order_ids,
             session.user.user_id,
             [key],
         )
         if key not in owned:
             raise HTTPException(404, "OA request unavailable")
-        result = await read_oa_timeline(key, owned[key], session)
+        result = await read_oa_timeline(key, owned[key], session, gateway)
         response.headers["Cache-Control"] = "private, no-store"
         return result
 
@@ -2727,13 +3095,14 @@ def enterprise_router(
         session: HubSession,
         *,
         include_follow_up_reason: bool = False,
+        gateway: OAGateway | None = None,
     ) -> list[dict[str, str]]:
         statuses: dict[str, dict[str, str]] = {}
 
         async def check(key: str, order_id: str) -> None:
             try:
                 async with oa_status_slots:
-                    current = await oa_status(key, session)
+                    current = await oa_status(key, session, gateway)
             except HTTPException as error:
                 state = (
                     "UNAVAILABLE"
@@ -2801,11 +3170,12 @@ def enterprise_router(
     )
     async def request_statuses(
         body: OAStatusQuery,
+        gateway: OAGateway | None = None,
         session: HubSession = Depends(require_session),
     ) -> dict:
         keys = list(dict.fromkeys(str(key) for key in body.request_keys))
         owned = await run_in_threadpool(
-            request_store().order_ids,
+            request_store(gateway).order_ids,
             session.user.user_id,
             keys,
         )
@@ -2815,6 +3185,7 @@ def enterprise_router(
                 owned,
                 body.include_deadline,
                 session,
+                gateway=gateway,
             ),
         }
 
@@ -2822,20 +3193,25 @@ def enterprise_router(
     async def resubmit(
         request_key: UUID4,
         response: Response,
+        gateway: OAGateway | None = None,
         session: HubSession = Depends(require_session),
     ):
+        require_current_oa(gateway)
         if not oa_submit_only:
             raise HTTPException(404, "OA approval resubmission is not enabled")
         response.headers["Cache-Control"] = "private, no-store"
         arguments = await stored_oa_arguments(str(request_key), session)
+        await check_stored_oa_write(arguments, session)
         return await submit_oa_approval(arguments, session)
 
     @router.post("/api/hub/enterprise/oa/requests/{request_key}/withdraw")
     async def withdraw(
         request_key: UUID4,
         response: Response,
+        gateway: OAGateway | None = None,
         session: HubSession = Depends(require_session),
     ):
+        require_current_oa(gateway)
         if not oa_withdrawal:
             raise HTTPException(404, "OA approval withdrawal is not enabled")
         response.headers["Cache-Control"] = "private, no-store"
@@ -2890,8 +3266,10 @@ def enterprise_router(
     async def request_reconciliation(
         request_key: UUID4,
         response: Response,
+        gateway: OAGateway | None = None,
         session: HubSession = Depends(require_session),
     ) -> OAReconciliationRequestResult:
+        require_current_oa(gateway)
         if not oa_reconciliation:
             raise HTTPException(
                 404,
@@ -2954,8 +3332,10 @@ def enterprise_router(
     @router.post("/api/hub/enterprise/oa/requests/{request_key}/resume")
     async def resume(
         request_key: UUID4,
+        gateway: OAGateway | None = None,
         session: HubSession = Depends(require_session),
     ):
+        require_current_oa(gateway)
         key = str(request_key)
         arguments = await stored_oa_arguments(key, session)
         current = await oa_status(key, session)
@@ -2971,6 +3351,7 @@ def enterprise_router(
                 status_code=409,
                 detail="OA request is not approved for execution",
             )
+        await check_stored_oa_write(arguments, session)
         return await access.tool(
             session,
             "oa",

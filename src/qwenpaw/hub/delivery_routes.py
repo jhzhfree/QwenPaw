@@ -125,6 +125,24 @@ def delivery_router(groups: DeliveryGroups, require_user, require_admin) -> APIR
     ):
         return test_executor().start(project_id, work_id, body, user)
 
+    @router.post(group + "/test-runs/{run_id}/migrate", status_code=202)
+    async def migrate_test_run(
+        project_id: ProjectId,
+        work_id: ProjectId,
+        run_id: ProjectId,
+        user: HubUser = Depends(require_user),
+    ):
+        return await test_executor().migrate(project_id, work_id, run_id, user)
+
+    @router.post(group + "/test-runs/{run_id}/reconcile", status_code=202)
+    def reconcile_test_run(
+        project_id: ProjectId,
+        work_id: ProjectId,
+        run_id: ProjectId,
+        user: HubUser = Depends(require_user),
+    ):
+        return test_executor().reconcile(project_id, work_id, run_id, user)
+
     @router.put(group + "/read", status_code=204)
     def mark_read(
         project_id: ProjectId,

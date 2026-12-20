@@ -41,7 +41,7 @@ Hub 企业应用的 Jira、OA 和 GitLab 可以通过 EAC 接入。员工从 **�
 2. 在已启用任务群 GitLab 测试交付的 Hub 配置中添加 `"gitlab_test_endpoint": "https://eac.example.org/mcp/qwenpaw/gitlab-test"` 并重启。分阶段切换的实例可使用原 `gitlab_endpoint` 处理原网关任务。
 3. 测试岗在任务群选择已提交的变更，发起 **运行单测并部署测试环境**。任务群显示 **EAC 审批** 编号。审核人在 EAC **审批与任务** 中核对项目、隔离分支与提交 SHA，再批准执行。群内随后显示作业结果、制品和测试部署确认。
 
-每条测试任务记住所用审批地址。切换地址前应让在途审批完成。移除 `gitlab_test_endpoint` 后，新测试请求走原网关。原 EAC 请求仍可通过对应审批记录核对结果，待执行请求会因原任务授权失效而停止。
+每条测试任务保留原审批地址。分步切换和回退期间的在途任务处理见下文。
 
 ## 启用 EAC 代码提交审批
 
@@ -49,7 +49,7 @@ Hub 企业应用的 Jira、OA 和 GitLab 可以通过 EAC 接入。员工从 **�
 2. 在 Hub 企业配置中添加 `"gitlab_change_endpoint": "https://eac.example.org/mcp/qwenpaw/gitlab-change"` 并重启。研发岗在任务群选择 **提交测试分支变更**，输入登记文件、起始行和变更要求。审核人在 EAC **审批与任务** 中确认源码版本及替换内容。
 3. 任务群显示隔离分支、完整提交 SHA 和 EAC 审批编号。测试岗可选择该提交发起流水线审批。如果源码版本变化，重新读取后提交新申请。
 
-启用任务群测试交付并配置 `gitlab_read_endpoint`、`gitlab_change_endpoint`、`gitlab_test_endpoint` 后，新建的 GitLab 查询、代码提交和测试任务均可使用 EAC。处理完原网关的在途任务后可移除 `gitlab_endpoint`。分阶段回退时，先配置原 `gitlab_endpoint`，再移除需要切回的 EAC 入口。任务群按创建时的地址追踪已有审批。
+启用任务群测试交付并配置 `gitlab_read_endpoint`、`gitlab_change_endpoint`、`gitlab_test_endpoint` 后，新建的 GitLab 查询、代码提交和测试任务均可使用 EAC。
 
 ## 使用 EAC 审核并执行 OA 申请
 
@@ -59,7 +59,38 @@ Hub 企业应用的 Jira、OA 和 GitLab 可以通过 EAC 接入。员工从 **�
 4. 同步升级 Hub 和 EAC。在现有配置上开启 `oa_withdrawal_enabled`、`oa_timeline_enabled` 和 `oa_reconciliation_request_enabled`，分别启用 **撤回申请**、**查看审批时间线** 和 **请求对账**。员工可以撤回尚未派发的申请，或为执行结果未知的申请请求核对回执。运维人员在 EAC **审批与任务 → 仅看员工发起的待对账任务** 核对原申请。
 5. 已撤回、已过期或经 OA 回执确认未执行的申请可以关联重新申请。Hub 使用当前工单版本，新申请需独立审核。OA 适配器通过原请求的持久化记录确认未执行。[OA 回执合同](https://github.com/jhzhfree/eac/blob/feature/qwenpaw-eac-integration/docs/octop-oa.md#oa-适配器合同)
 
-切换前，已提交到原网关的 OA 审批和 GitLab 交付任务继续在原路径收尾。需要查询这些历史审批时，使用原网关台账。新申请在 EAC 建立独立的审批记录。
+## 切换与回退
+
+在 Hub 企业配置中登记同一业务系统的两个连接。OA 工单编号、Jira 项目标识及 GitLab 数字项目 ID 应在两个网关指向同一套业务数据。保留现有 Hub 实例、SQLite 数据库、签名密钥和密钥库。Hub 按显式登记的地址保留已有项目、任务群和岗位授权。两个网关仍分别校验员工及业务资产授权。
+
+```json
+{
+  "gateway_cutover": {
+    "jira": {
+      "legacy": "https://mcp.example.org/mcp/acme/jira/modern",
+      "eac": "https://eac.example.org/mcp/qwenpaw/jira"
+    },
+    "oa": {
+      "legacy": "https://mcp.example.org/mcp/acme/oa/modern",
+      "eac": "https://eac.example.org/mcp/qwenpaw/oa"
+    },
+    "gitlab": {
+      "legacy": "https://mcp.example.org/mcp/acme/gitlab/modern",
+      "eac": "https://eac.example.org/mcp/qwenpaw/gitlab"
+    }
+  }
+}
+```
+
+GitLab 的审批和回执地址默认采用 EAC GitLab 查询连接的同一主机。写入服务位于其他主机时，在 `gateway_cutover` 中另设 `eac_gitlab_change`、`eac_gitlab_test`，填入对应 EAC 地址。当前使用的服务地址须与登记的连接匹配。
+
+1. 先升级 EAC 和适配器，验证当前员工及项目的最小授权。暂停 Hub 工作者与流量，备份 Hub 数据库和密钥库。在旧网关保留台账、时间线和流水线查询权限。对仍从旧网关执行的审批，与业务管理员共同核对原执行状态。
+2. 启动升级后的 Hub。将 `jira_endpoint`、`oa_endpoint`、`gitlab_read_endpoint` 指向 EAC，启用 `eac_oa_processing_enabled`，并配置 EAC 的 GitLab 提交和测试地址。稳定后可把旧 GitLab 地址从 `gitlab_endpoint` 移到 `gateway_cutover.gitlab.legacy`，保留后者供查询。
+3. 在 **企业应用 → OA 工单 → 旧网关历史审批** 按工单号或申请号查询当前员工在 Hub 保存的历史申请。可查看状态、时间线并下载原审批编号和回执。旧网关直接发起且未由 Hub 保存的申请，通过原台账查询。原请求键保留在原网关。同一员工的相同工单版本只在原审批明确未执行时接受新申请。
+4. 在 **任务群 → GitLab 测试交付** 查看只读跟踪的在途任务。已取得原流水线编号的任务可通过 EAC 跟踪该流水线，回执按仓库、隔离分支、提交 SHA 和流水线编号核对。旧台账确认撤回、过期或对账未执行后，原发起人可选 **迁移并重新审批**，保留任务编号和原审批引用。有网络超时、结果未知或回执不一致时，使用 **核对原回执** 恢复查询，等原网关给出可核验的证据。
+5. 回退时停止当前 Hub 工作者，保留升级后的组件、原数据与 `gateway_cutover`。Jira 和 OA 改回旧地址，停用 EAC OA 审批，GitLab 恢复 `gitlab_endpoint` 并移除需要切回的 EAC 路由。对应查询切回旧网关时移除该服务的收藏导入配置。启动 Hub 后，新申请在旧网关提交。EAC 期间的审批可在 **EAC 历史审批** 查询，GitLab 在途任务仍核对各自的原回执。回退后 EAC 派发会重查当前路由和授权。
+
+完成历史申请和在途任务的留存及对账后，再安排原网关下线。已丢失原回执或无法核实是否执行的任务保持待核对。
 
 ## 验收方法
 
@@ -68,3 +99,5 @@ Hub 企业应用的 Jira、OA 和 GitLab 可以通过 EAC 接入。员工从 **�
 在测试 Hub 中预置两个员工各自的旧书签和收藏，切到 EAC 后，核对只能导入本人且当前授权允许的引用。OA 验收覆盖重复撤回、时间线及状态凭证、重复发起对账、原结果未知时拒绝重申，以及确认未执行后独立审批新申请。
 
 在测试环境用两个不同项目的员工分别查询获准工单及 GitLab 项目。交叉查询、查询同项目中他人的 OA 工单，以及停用员工或封禁 EAC 工作负载后的调用，应被拒绝。模拟 Jira、OA 和 GitLab 的整链验收由 EAC 仓库的 `TestQwenPawLive` 驱动。任务群联调覆盖 EAC 代码提交、源码版本变化、测试审批、回执恢复、失败证据和岗位撤销。QwenPaw 的 `test_delivery_execution.py` 验证原网关流程。
+
+`tests/unit/hub/test_gateway_cutover.py` 使用同一 SQLite 数据库模拟旧网关、EAC 和回退三次启动，核对 OA 原审批可见性与重复写入拦截、GitLab 在途回执、提交结果未知时的行为，以及迁移和回退时的写入计数。

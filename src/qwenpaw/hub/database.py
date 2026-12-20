@@ -82,10 +82,18 @@ def initialize_hub_database(database_path: Path) -> None:
             connection.execute(
                 "ALTER TABLE hub_oa_requests ADD COLUMN retry_of TEXT",
             )
-        if "eac_endpoint" not in _table_columns(connection, "hub_delivery_test_runs"):
-            connection.execute(
-                "ALTER TABLE hub_delivery_test_runs ADD COLUMN eac_endpoint TEXT",
-            )
+        runs = _table_columns(connection, "hub_delivery_test_runs")
+        for column, definition in (
+            ("eac_endpoint", "TEXT"),
+            ("legacy_endpoint", "TEXT"),
+            ("submit_started", "INTEGER"),
+            ("observe_only", "INTEGER NOT NULL DEFAULT 0"),
+            ("handoff_approval_id", "TEXT"),
+        ):
+            if column not in runs:
+                connection.execute(
+                    f"ALTER TABLE hub_delivery_test_runs ADD COLUMN {column} {definition}",
+                )
         connection.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_oa_requests_retry "
             "ON hub_oa_requests(owner_user_id, service_scope, retry_of) "
@@ -658,6 +666,10 @@ CREATE TABLE IF NOT EXISTS hub_delivery_test_runs (
     first_line INTEGER,
     state TEXT NOT NULL,
     eac_endpoint TEXT,
+    legacy_endpoint TEXT,
+    submit_started INTEGER,
+    observe_only INTEGER NOT NULL DEFAULT 0,
+    handoff_approval_id TEXT,
     approval_id TEXT,
     repository_path TEXT,
     payload BLOB,

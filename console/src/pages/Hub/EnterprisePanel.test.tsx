@@ -134,6 +134,53 @@ it("looks up EAC OA work orders without loading the processing queue", async () 
   expect(hubApi.enterpriseOARequests).not.toHaveBeenCalled();
 });
 
+it("looks up archived legacy approvals without offering execution", async () => {
+  const key = "44444444-4444-4444-8444-444444444444";
+  vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({
+    knowledge: false,
+    jira: false,
+    oa: true,
+    oa_read_only: true,
+    oa_history_gateway: "legacy",
+    client_id: "qwenpaw-fixture",
+    issuer: "https://hub.example.test/identity",
+  });
+  vi.mocked(hubApi.enterpriseOARequests).mockResolvedValue({
+    items: [{
+      request_key: key,
+      order_id: "PLAT-42",
+      action: "COMPLETE",
+      expected_version: 3,
+      created_at: "2026-12-20T08:30:00Z",
+    }],
+    next_cursor: null,
+  });
+  vi.mocked(hubApi.enterpriseOARequestStatuses).mockResolvedValue({
+    items: [{ request_key: key, state: "APPROVED" }],
+  });
+  vi.mocked(hubApi.enterpriseDecisionStatus).mockResolvedValueOnce({
+    id: key,
+    asset: "PLAT-42",
+    state: "APPROVED",
+  });
+
+  render(<EnterprisePanel revision={0} />);
+  fireEvent.click(await screen.findByRole("button", {
+    name: "hub.enterprise.oaArchivedRequests.legacy",
+  }));
+  await waitFor(() => expect(hubApi.enterpriseOARequests).toHaveBeenCalledWith(
+    undefined, "", "legacy",
+  ));
+  const inspect = await screen.findByRole("button", { name: "hub.enterprise.inspectOrder" });
+  await waitFor(() => expect(inspect).toBeEnabled());
+  fireEvent.click(inspect);
+  expect(await screen.findByRole("button", {
+    name: "hub.enterprise.oaDownloadStatusReceipt",
+  })).toBeVisible();
+  expect(hubApi.enterpriseDecisionStatus).toHaveBeenCalledWith(key, "legacy");
+  expect(screen.queryByRole("button", { name: "hub.enterprise.resumeApproved" })).toBeNull();
+});
+
 it("shows the EAC receipt without offering manual execution", async () => {
   const key = "44444444-4444-4444-8444-444444444444";
   vi.mocked(hubApi.enterpriseResumeOARequest).mockClear();
