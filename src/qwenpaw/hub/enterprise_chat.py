@@ -23,9 +23,10 @@ from ..enterprise_chat import (
 )
 from .ad_auth import DirectoryUnavailable
 from .auth import HubAuthService, HubDatabaseBusyError, HubSession
-from .enterprise import EnterpriseAccess, JiraQuery, KnowledgeQuery
+from .enterprise import EnterpriseAccess, JiraQuery, JiraSearch, KnowledgeQuery
 from .enterprise_projects import ProjectStore, ProjectTurn
 from .enterprise_reads import (
+    JiraProjectDiscovery,
     WorkOrderQuery,
     read_enterprise_data,
     read_status,
@@ -324,6 +325,20 @@ def enterprise_chat_router(
         authority: _AuthorizedRead = Depends(partial(require_turn, "jira")),
     ):
         return await read(authority, "jira", body)
+
+    @router.post("/jira/projects")
+    async def jira_projects(
+        body: JiraProjectDiscovery,
+        authority: _AuthorizedRead = Depends(partial(require_turn, "jira")),
+    ):
+        return await read(authority, "jira/projects", body)
+
+    @router.post("/jira/search")
+    async def jira_search(
+        body: JiraSearch,
+        authority: _AuthorizedRead = Depends(partial(require_turn, "jira")),
+    ):
+        return await read(authority, "jira/search", body)
 
     @router.post("/oa")
     async def oa(

@@ -6,8 +6,8 @@ import ProjectSkillAdmin from "./ProjectSkillAdmin";
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
-vi.mock("../../api/modules/hub", () => ({
-  projectSkillOperations: ["jira"],
+vi.mock("../../api/modules/hub", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/modules/hub")>()),
   hubApi: {
     adminProjectSkills: vi.fn(),
     adminEnterpriseProjects: vi.fn(),
@@ -17,7 +17,7 @@ vi.mock("../../api/modules/hub", () => ({
   },
 }));
 
-it("saves a draft before publication and keeps unsaved edits out of publishing", async () => {
+it("saves Jira search skill permissions and keeps unsaved edits out of publishing", async () => {
   const draft: HubSkillDetail = {
     id: "skill-1",
     revision: 1,
@@ -25,7 +25,7 @@ it("saves a draft before publication and keeps unsaved edits out of publishing",
       name: "Purchase review",
       description: "Review supplier tickets",
       instructions: "Summarize approval status",
-      operations: ["jira"],
+      operations: ["jira/projects", "jira/search"],
     },
     versions: { items: [], next_before: null },
     grants: [],
@@ -63,9 +63,11 @@ it("saves a draft before publication and keeps unsaved edits out of publishing",
   fireEvent.change(screen.getByLabelText("hub.skills.instructions"), {
     target: { value: draft.draft.instructions },
   });
-  fireEvent.click(
-    screen.getByRole("checkbox", { name: "hub.skills.ops.jira" }),
-  );
+  for (const operation of draft.draft.operations) {
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: `hub.skills.ops.${operation}` }),
+    );
+  }
   fireEvent.click(screen.getByRole("button", { name: "hub.skills.saveDraft" }));
   const publish = await screen.findByRole("button", {
     name: "hub.skills.publish",

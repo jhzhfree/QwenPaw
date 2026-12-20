@@ -514,6 +514,45 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(
         with TestClient(state.model_listener.app) as listener:
             assert (
                 listener.post(
+                    TOOL_PATH + "/jira/projects", json={}
+                ).status_code
+                == 401
+            )
+            assert listener.post(
+                TOOL_PATH + "/jira/projects", headers=runtime_headers, json={}
+            ).raise_for_status().json() == {"projects": ["PLAT"]}
+            page = (
+                listener.post(
+                    TOOL_PATH + "/jira/search",
+                    headers=runtime_headers,
+                    json={
+                        "project": "PLAT",
+                        "updated_within_days": 30,
+                        "start_at": 10,
+                    },
+                )
+                .raise_for_status()
+                .json()
+            )
+            assert page["start_at"] == 10 and not page["has_more"]
+            assert [issue["issue_key"] for issue in page["issues"]] == [
+                "PLAT-52",
+                "PLAT-53",
+            ]
+            for values, expected in (
+                ({"project": "FIN"}, 403),
+                ({"project": "PLAT", "updated_within_days": 14}, 422),
+            ):
+                assert (
+                    listener.post(
+                        TOOL_PATH + "/jira/search",
+                        headers=runtime_headers,
+                        json=values,
+                    ).status_code
+                    == expected
+                )
+            assert (
+                listener.post(
                     TOOL_PATH + "/gitlab/project",
                     headers=runtime_headers,
                     json={"project": "101"},
@@ -666,7 +705,7 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(
             "code": "OA_ACCESS_DENIED"
         }
 
-        revoked = None
+        pending_oa = None
         if processing:
             assert (
                 eac.post(
@@ -687,7 +726,7 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(
             }
             eac.post(oa, headers=proof, json=ping).raise_for_status()
             assert eac.post(oa, headers=proof, json=ping).status_code == 401
-            revoked = _check_approval(
+            pending_oa = _check_approval(
                 hub, eac, employees, role, lost_submissions
             )
 
@@ -736,6 +775,23 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(
             headers=alice_headers,
         ).raise_for_status()
         command("operator", "revoke", ID=jira_search_grants["PLAT"])
+        with TestClient(state.model_listener.app) as listener:
+            assert listener.post(
+                TOOL_PATH + "/jira/projects", headers=runtime_headers, json={}
+            ).raise_for_status().json() == {"projects": []}
+            assert (
+                listener.post(
+                    TOOL_PATH + "/jira/search",
+                    headers=runtime_headers,
+                    json={"project": "PLAT"},
+                ).status_code
+                == 403
+            )
+            listener.post(
+                TOOL_PATH + "/jira",
+                headers=runtime_headers,
+                json={"project": "PLAT", "issue": "PLAT-42"},
+            ).raise_for_status()
         assert hub.get(
             root + "/jira/projects", headers=alice_headers
         ).raise_for_status().json() == [
@@ -795,6 +851,15 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(
             == 403
         )
         identities.pop(alice_identity.object_guid)
+        with TestClient(state.model_listener.app) as listener:
+            assert (
+                listener.post(
+                    TOOL_PATH + "/jira/search",
+                    headers=runtime_headers,
+                    json={"project": "PLAT"},
+                ).status_code
+                == 401
+            )
         assert (
             eac.post(
                 gitlab, headers=_headers(gitlab_token), json=ping
@@ -805,8 +870,9 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(
             eac.post(jira, headers=_headers(issued), json=ping).status_code
             == 401
         )
-        if revoked:
-            _wait_job(eac, role, revoked, "DENIED")
+        if pending_oa is not None:
+            _decide_oa(eac, role, pending_oa).raise_for_status()
+            assert _wait_job(eac, role, pending_oa, "DENIED")["receipt"] == 0
 
 
 def _check_jira_search(hub, path, headers, project):
@@ -1100,6 +1166,20 @@ def _wait_job(eac, role, invocation_id: str, status: str) -> dict:
         time.sleep(0.1)
 
 
+def _decide_oa(eac, role, invocation_id, action="approve", actor="reviewer"):
+    job = _job(eac, role, invocation_id)
+    return eac.post(
+        "/admin/v1/decisions",
+        headers=role(actor),
+        json={
+            "ID": invocation_id,
+            "Action": action,
+            "Digest": job["digest"],
+            "Reason": "QwenPaw approval acceptance",
+        },
+    )
+
+
 def _check_approval(hub, eac, employees, role, lost_submissions) -> str:
     root = "/api/hub/enterprise/oa"
     alice, bob = employees["PLAT"], employees["FIN"]
@@ -1110,19 +1190,6 @@ def _check_approval(hub, eac, employees, role, lost_submissions) -> str:
     def status(original, headers=alice):
         return hub.get(
             root + "/requests/" + original["request_key"], headers=headers
-        )
-
-    def decide(invocation_id, action="approve", actor="reviewer"):
-        job = _job(eac, role, invocation_id)
-        return eac.post(
-            "/admin/v1/decisions",
-            headers=role(actor),
-            json={
-                "ID": invocation_id,
-                "Action": action,
-                "Digest": job["digest"],
-                "Reason": "QwenPaw approval acceptance",
-            },
         )
 
     assert submit(_application("FIN-42")).status_code == 403
@@ -1150,14 +1217,14 @@ def _check_approval(hub, eac, employees, role, lost_submissions) -> str:
         submit(_application("PLAT-42")).raise_for_status().json()["id"]
         == invocation
     )
-    assert decide(invocation, actor="author").status_code == 403
+    assert _decide_oa(eac, role, invocation, actor="author").status_code == 403
     assert (
         hub.get(root + "/work-orders/PLAT-42", headers=alice)
         .raise_for_status()
         .json()["version"]
         == 3
     )
-    decide(invocation).raise_for_status()
+    _decide_oa(eac, role, invocation).raise_for_status()
     _wait_job(eac, role, invocation, "SUCCESS")
     completed = status(original).raise_for_status().json()
     assert completed["state"] == "SUCCEEDED" and completed["receipt_id"] > 0
@@ -1178,7 +1245,7 @@ def _check_approval(hub, eac, employees, role, lost_submissions) -> str:
 
     lost = _application("PLAT-43", "RETURN")
     lost_id = submit(lost).raise_for_status().json()["id"]
-    decide(lost_id).raise_for_status()
+    _decide_oa(eac, role, lost_id).raise_for_status()
     _wait_job(eac, role, lost_id, "UNKNOWN")
     assert status(lost).raise_for_status().json()["state"] == "UNKNOWN"
     reconciled = status(lost).raise_for_status().json()
@@ -1195,10 +1262,12 @@ def _check_approval(hub, eac, employees, role, lost_submissions) -> str:
             for reply in pool.map(submit, [manual] * 4)
         }
     (manual_id,) = duplicate_ids
-    decide(manual_id).raise_for_status()
+    _decide_oa(eac, role, manual_id).raise_for_status()
     _wait_job(eac, role, manual_id, "UNKNOWN")
     checked = (
-        decide(manual_id, "reconcile", "operator").raise_for_status().json()
+        _decide_oa(eac, role, manual_id, "reconcile", "operator")
+        .raise_for_status()
+        .json()
     )
     assert checked["status"] == "SUCCESS"
     assert (
@@ -1206,6 +1275,4 @@ def _check_approval(hub, eac, employees, role, lost_submissions) -> str:
         == checked["receipt"]
     )
 
-    revoked = submit(_application("PLAT-44")).raise_for_status().json()["id"]
-    decide(revoked).raise_for_status()
-    return revoked
+    return submit(_application("PLAT-44")).raise_for_status().json()["id"]

@@ -10,7 +10,13 @@ from pydantic import BaseModel, ConfigDict
 
 from ..enterprise_chat import MAX_TOOL_RESULT_BYTES, ReadOperation
 from .auth import HubSession
-from .enterprise import EnterpriseAccess, JiraQuery, KnowledgeQuery, OrderId
+from .enterprise import (
+    EnterpriseAccess,
+    JiraQuery,
+    JiraSearch,
+    KnowledgeQuery,
+    OrderId,
+)
 from .enterprise_projects import ProjectTurn
 from .gitlab import (
     GitLabMergeDetailQuery,
@@ -18,6 +24,10 @@ from .gitlab import (
     GitLabPipelineQuery,
     GitLabProjectQuery,
 )
+
+
+class JiraProjectDiscovery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
 
 
 class WorkOrderQuery(BaseModel):
@@ -29,6 +39,8 @@ class WorkOrderQuery(BaseModel):
 _INPUTS: dict[ReadOperation, type[BaseModel]] = {
     "knowledge": KnowledgeQuery,
     "jira": JiraQuery,
+    "jira/projects": JiraProjectDiscovery,
+    "jira/search": JiraSearch,
     "oa": WorkOrderQuery,
     "gitlab/project": GitLabProjectQuery,
     "gitlab/merge-requests": GitLabMergeRequestQuery,
@@ -85,6 +97,23 @@ async def _read(
     if isinstance(query, JiraQuery):
         _require_resource(project, "jira", query.project)
         return await access.query_jira(session, query)
+    if isinstance(query, JiraProjectDiscovery):
+        projects = await access.jira_projects(session)
+        return {
+            "projects": [
+                item["key"]
+                for item in projects
+                if item.get("search")
+                and (
+                    project is None
+                    or project.grant.resources.allows("jira", item["key"])
+                )
+            ]
+        }
+    if isinstance(query, JiraSearch):
+        _require_resource(project, "jira", query.project)
+        page = await access.search_jira(session, query)
+        return page.model_dump(mode="json")
     if isinstance(query, WorkOrderQuery):
         _require_resource(project, "oa", query.order_id)
         return await access.query_oa(session, query.order_id)

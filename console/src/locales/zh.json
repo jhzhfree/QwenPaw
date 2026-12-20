@@ -5261,6 +5261,8 @@
       "ops": {
         "knowledge": "AKB 知识检索",
         "jira": "Jira 工单查询",
+        "jira/projects": "发现可搜索的 Jira 项目",
+        "jira/search": "Jira 工单分页搜索",
         "oa": "OA 工单读取",
         "gitlab/project": "GitLab 项目详情",
         "gitlab/merge-requests": "GitLab 合并请求列表",

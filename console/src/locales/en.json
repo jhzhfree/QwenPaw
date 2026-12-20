@@ -5436,6 +5436,8 @@
       "ops": {
         "knowledge": "AKB knowledge search",
         "jira": "Jira issue lookup",
+        "jira/projects": "Jira search project discovery",
+        "jira/search": "Jira paginated issue search",
         "oa": "OA work order read",
         "gitlab/project": "GitLab project details",
         "gitlab/merge-requests": "GitLab merge request list",

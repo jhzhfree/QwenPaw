@@ -20,6 +20,7 @@ from pydantic import (
 from ..enterprise_chat import (
     MAX_SKILL_INSTRUCTIONS,
     QUERY_ID_PATTERN,
+    READ_OPERATIONS,
     ReadOperation,
 )
 from .auth import HubUser
@@ -50,7 +51,9 @@ class SkillDefinition(BaseModel):
             max_length=MAX_SKILL_INSTRUCTIONS,
         ),
     ]
-    operations: list[ReadOperation] = Field(min_length=1, max_length=7)
+    operations: list[ReadOperation] = Field(
+        min_length=1, max_length=len(READ_OPERATIONS)
+    )
 
     @field_validator("operations")
     @classmethod

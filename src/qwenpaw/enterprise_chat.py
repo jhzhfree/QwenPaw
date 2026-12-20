@@ -39,6 +39,8 @@ MAX_HISTORY_RESPONSE_BYTES = 131_072
 ReadOperation = Literal[
     "knowledge",
     "jira",
+    "jira/projects",
+    "jira/search",
     "oa",
     "gitlab/project",
     "gitlab/merge-requests",

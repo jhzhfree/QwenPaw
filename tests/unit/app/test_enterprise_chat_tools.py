@@ -27,20 +27,28 @@ from qwenpaw.runtime.builder import AgentBuilder
 
 
 class QueryModel(ChatModelBase):
-    def __init__(self):
+    def __init__(self, *, detail_only=False):
         super().__init__(None, "fixture", self.Parameters(), stream=False)
         self.formatter = SimpleNamespace(supported_input_media_types=set())
         self.initial_inputs = []
         self.system_inputs = []
+        self.expected_tools = {"query_enterprise_jira"}
+        if not detail_only:
+            self.expected_tools.update(
+                {
+                    "list_enterprise_jira_search_projects",
+                    "search_enterprise_jira",
+                }
+            )
 
     async def count_tokens(self, *args, **kwargs):
         return 1
 
     async def __call__(self, messages, tools=(), **kwargs):
         if len(messages) == 2:
-            assert {tool["function"]["name"] for tool in tools} == {
-                "query_enterprise_jira"
-            }
+            assert {
+                tool["function"]["name"] for tool in tools
+            } == self.expected_tools
             self.initial_inputs.append(messages[-1].get_text_content())
             self.system_inputs.append(messages[0].get_text_content())
             return ChatResponse(
@@ -62,23 +70,70 @@ class QueryModel(ChatModelBase):
         return ChatResponse(content=[TextBlock(text=evidence)], is_last=True)
 
 
+class JiraSearchModel(QueryModel):
+    async def __call__(self, messages, tools=(), **kwargs):
+        if len(messages) == 2:
+            assert {tool["function"]["name"] for tool in tools} == {
+                "list_enterprise_jira_search_projects",
+                "search_enterprise_jira",
+            }
+            self.discovered = False
+            self.initial_inputs.append(messages[-1].get_text_content())
+            self.system_inputs.append(messages[0].get_text_content())
+            return ChatResponse(
+                content=[
+                    ToolCallBlock(
+                        id="discover",
+                        name="list_enterprise_jira_search_projects",
+                        input="{}",
+                    )
+                ],
+                is_last=True,
+            )
+        last = json.dumps(messages[-1].model_dump(), ensure_ascii=False)
+        if not self.discovered:
+            assert "projects" in last and "OPS" in last
+            self.discovered = True
+            return ChatResponse(
+                content=[
+                    ToolCallBlock(
+                        id="search",
+                        name="search_enterprise_jira",
+                        input='{"project":"OPS","updated_within_days":30,"start_at":10}',
+                    )
+                ],
+                is_last=True,
+            )
+        evidence = (
+            "Authorized fixture ticket"
+            if "Authorized fixture ticket" in last
+            else "Fabricated answer after denial"
+        )
+        return ChatResponse(content=[TextBlock(text=evidence)], is_last=True)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "managed_model,project_workspace",
+    "managed_model,project_workspace,jira_search",
     [
-        (None, False),
-        ("a" * 32, False),
-        ("a" * 32, True),
+        (None, False, False),
+        ("a" * 32, False, False),
+        ("a" * 32, True, False),
+        ("a" * 32, True, True),
     ],
 )
 async def test_query_requires_fresh_results_and_never_reuses_previous_context(
     monkeypatch,
     managed_model,
     project_workspace,
+    jira_search,
 ):
     claims = {"services": ["jira"], "model_id": managed_model}
     if project_workspace:
         claims["project"] = {"agent": "fixture"}
+    if jira_search:
+        claims["project"]["skill"] = {"version": 1}
+        claims["operations"] = ["jira/projects", "jira/search"]
     grant = (
         base64.urlsafe_b64encode(
             json.dumps(claims).encode(),
@@ -88,7 +143,7 @@ async def test_query_requires_fresh_results_and_never_reuses_previous_context(
     monkeypatch.setenv("QWENPAW_RUNTIME_INTERNAL_TOKEN", "runtime-boundary")
     monkeypatch.setenv("QWENPAW_HUB_MODEL_TOKEN", "listener-credential")
     monkeypatch.setenv("QWENPAW_HUB_MODEL_URL", "http://hub.test")
-    model = QueryModel()
+    model = JiraSearchModel() if jira_search else QueryModel()
     requests = []
     note_reads = []
     revoked = False
@@ -101,10 +156,15 @@ async def test_query_requires_fresh_results_and_never_reuses_previous_context(
             note_reads.append("context")
             if revoked:
                 return httpx.Response(404)
-            return httpx.Response(
-                200, json={"note": f"Project note {len(note_reads)}"}
-            )
-        assert request.url.path == TOOL_PATH + "/jira"
+            context = {"note": f"Project note {len(note_reads)}"}
+            if jira_search:
+                context["skill_instructions"] = "Find recent Jira issues."
+            return httpx.Response(200, json=context)
+        if request.url.path == TOOL_PATH + "/jira/projects":
+            assert jira_search and json.loads(request.content) == {}
+            return httpx.Response(200, json={"projects": ["OPS"]})
+        path = "/jira/search" if jira_search else "/jira"
+        assert request.url.path == TOOL_PATH + path
         requests.append(json.loads(request.content))
         if len(requests) == 1:
             return httpx.Response(
@@ -216,7 +276,12 @@ async def test_query_requires_fresh_results_and_never_reuses_previous_context(
             assert (
                 await client.post(endpoint, json=body, headers=auth)
             ).status_code == 403
-    assert requests == [{"project": "OPS", "issue": "OPS-7"}] * 2
+    expected = (
+        {"project": "OPS", "updated_within_days": 30, "start_at": 10}
+        if jira_search
+        else {"project": "OPS", "issue": "OPS-7"}
+    )
+    assert requests == [expected] * 2
     if project_workspace:
         assert note_reads == ["context"] * 3
         assert model.initial_inputs[0].startswith("Read OPS-7")

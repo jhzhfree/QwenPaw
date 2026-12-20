@@ -375,8 +375,49 @@ def test_project_query_intersects_service_authority_and_rechecks_before_delivery
                 },
             )
         call = json.loads(request.content)
+        if call["method"] == "tools/list":
+            connector_reads.append("jira projects")
+            return httpx.Response(
+                200,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": call["id"],
+                    "result": {
+                        "tools": [
+                            {
+                                "name": "search_jira_issues",
+                                "_meta": {
+                                    "io.enterprisemcp/jiraProjectGrants": [
+                                        "FIN",
+                                        "OPS",
+                                    ],
+                                },
+                            },
+                        ],
+                    },
+                },
+            )
         connector_reads.append(call["params"]["name"])
         result = {"issue_key": "OPS-7", "summary": "project ticket"}
+        if call["params"]["name"] == "search_jira_issues":
+            assert call["params"]["arguments"] == {
+                "asset_id": "OPS",
+                "updated_within_days": 7,
+                "start_at": 0,
+            }
+            result = {
+                "asset_id": "OPS",
+                "start_at": 0,
+                "has_more": False,
+                "issues": [
+                    {
+                        "issue_key": "OPS-7",
+                        "summary": "project ticket",
+                        "status": "Open",
+                        "issue_type": "Task",
+                    },
+                ],
+            }
         if "/gitlab/" in request.url.path:
             result = {
                 "asset_id": "101",
@@ -494,6 +535,14 @@ def test_project_query_intersects_service_authority_and_rechecks_before_delivery
             )
             assert (
                 listener.post(
+                    f"{TOOL_PATH}/jira/search",
+                    headers=runtime_headers,
+                    json={"project": "FIN"},
+                ).status_code
+                == 403
+            )
+            assert (
+                listener.post(
                     f"{TOOL_PATH}/oa",
                     headers=runtime_headers,
                     json={"order_id": "OA-2"},
@@ -538,6 +587,21 @@ def test_project_query_intersects_service_authority_and_rechecks_before_delivery
                 == 200
             )
             assert connector_reads == ["KB_PURCHASE"]
+            assert listener.post(
+                f"{TOOL_PATH}/jira/projects",
+                headers=runtime_headers,
+                json={},
+            ).raise_for_status().json() == {"projects": ["OPS"]}
+            assert (
+                listener.post(
+                    f"{TOOL_PATH}/jira/search",
+                    headers=runtime_headers,
+                    json={"project": "OPS", "updated_within_days": 7},
+                )
+                .raise_for_status()
+                .json()["issues"][0]["issue_key"]
+                == "OPS-7"
+            )
             assert (
                 listener.post(
                     f"{TOOL_PATH}/jira",
@@ -651,7 +715,7 @@ def test_project_query_runs_personal_agent_through_current_gateway(
     config.write_text(json.dumps(settings))
     runtime = FastAPI()
     runtime.include_router(enterprise_query.router, prefix="/api")
-    model = QueryModel()
+    model = QueryModel(detail_only=skilled)
     requests = []
 
     def build_model(_builder, profile, slot):

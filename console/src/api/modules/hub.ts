@@ -57,8 +57,8 @@ export interface HubProjectSession {
 }
 
 export const projectSkillOperations = [
-  "knowledge", "jira", "oa", "gitlab/project", "gitlab/merge-requests",
-  "gitlab/merge-request", "gitlab/pipelines",
+  "knowledge", "jira", "jira/projects", "jira/search", "oa", "gitlab/project",
+  "gitlab/merge-requests", "gitlab/merge-request", "gitlab/pipelines",
 ] as const;
 
 export type HubSkillOperation = (typeof projectSkillOperations)[number];

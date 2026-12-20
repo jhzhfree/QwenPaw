@@ -1196,6 +1196,38 @@ class EnterpriseAccess:
             params["cursor"] = cursor
         raise HTTPException(502, "Incomplete MCP tool discovery")
 
+    async def jira_projects(self, session: HubSession) -> list[dict]:
+        found: dict[str, set[str]] = {}
+        async for tool in self.listed_tools(
+            session,
+            "jira",
+            metadata={"io.enterprisemcp/includeJiraProjectGrants": True},
+        ):
+            name = tool.get("name")
+            metadata = tool.get("_meta")
+            if name not in (
+                "get_jira_issue",
+                "list_jira_issues",
+                "search_jira_issues",
+            ) or not isinstance(metadata, dict):
+                continue
+            grants = metadata.get("io.enterprisemcp/jiraProjectGrants")
+            if isinstance(grants, list):
+                for grant in grants:
+                    if isinstance(grant, str) and re.fullmatch(
+                        _JIRA_PROJECT, grant
+                    ):
+                        found.setdefault(grant, set()).add(name)
+        return [
+            {
+                "key": key,
+                "query": "get_jira_issue" in grants,
+                "recent": "list_jira_issues" in grants,
+                **({"search": True} if "search_jira_issues" in grants else {}),
+            }
+            for key, grants in sorted(found.items())
+        ]
+
     async def query_jira(self, session: HubSession, query: JiraQuery):
         arguments = {"asset_id": query.project}
         if query.issue:
@@ -1212,6 +1244,40 @@ class EnterpriseAccess:
                 arguments,
             )
         return await self.tool(session, "jira", "list_jira_issues", arguments)
+
+    async def search_jira(
+        self, session: HubSession, query: JiraSearch
+    ) -> JiraSearchPage:
+        arguments = {
+            "asset_id": query.project,
+            **query.model_dump(exclude={"project"}, exclude_none=True),
+        }
+        data = await self.tool(
+            session, "jira", "search_jira_issues", arguments
+        )
+        if data.get("code") in (
+            "ASSET_UNAVAILABLE",
+            "CAPABILITY_UNAVAILABLE",
+            "FORBIDDEN",
+        ):
+            raise HTTPException(403, "Jira project search unavailable")
+        try:
+            page = JiraSearchPage.model_validate(data)
+        except ValidationError as error:
+            raise HTTPException(502, "Invalid Jira search response") from error
+        keys = {item.issue_key for item in page.issues}
+        if (
+            page.asset_id != query.project
+            or page.start_at != query.start_at
+            or len(keys) != len(page.issues)
+            or any(key.rsplit("-", 1)[0] != query.project for key in keys)
+            or (
+                page.has_more
+                and (not keys or page.start_at + len(keys) > _JIRA_MAX_OFFSET)
+            )
+        ):
+            raise HTTPException(502, "Jira results do not match the search")
+        return page
 
     async def query_oa(self, session: HubSession, order_id: str) -> dict:
         if not self.uses_eac("oa"):
@@ -2063,42 +2129,12 @@ def enterprise_router(
             lambda: access.query_jira(session, body),
         )
 
-    @router.get("/api/hub/enterprise/jira/projects")
+    @router.get(
+        "/api/hub/enterprise/jira/projects",
+        dependencies=[Depends(private_response)],
+    )
     async def projects(session: HubSession = Depends(require_session)):
-        found: dict[str, set[str]] = {}
-        async for tool in access.listed_tools(
-            session,
-            "jira",
-            metadata={"io.enterprisemcp/includeJiraProjectGrants": True},
-        ):
-            name = tool.get("name")
-            metadata = tool.get("_meta")
-            if name not in (
-                "get_jira_issue",
-                "list_jira_issues",
-                "search_jira_issues",
-            ) or not isinstance(
-                metadata,
-                dict,
-            ):
-                continue
-            grants = metadata.get("io.enterprisemcp/jiraProjectGrants")
-            if isinstance(grants, list):
-                for grant in grants:
-                    if isinstance(grant, str) and re.fullmatch(
-                        _JIRA_PROJECT,
-                        grant,
-                    ):
-                        found.setdefault(grant, set()).add(name)
-        return [
-            {
-                "key": key,
-                "query": "get_jira_issue" in grants,
-                "recent": "list_jira_issues" in grants,
-                **({"search": True} if "search_jira_issues" in grants else {}),
-            }
-            for key, grants in sorted(found.items())
-        ]
+        return await access.jira_projects(session)
 
     @router.get(
         "/api/hub/enterprise/gitlab/projects",
@@ -2256,44 +2292,6 @@ def enterprise_router(
     ) -> None:
         favorite_store().delete(session.user.user_id, project)
 
-    async def jira_search_page(
-        body: JiraSearch,
-        session: HubSession,
-    ) -> JiraSearchPage:
-        arguments = {
-            "asset_id": body.project,
-            **body.model_dump(exclude={"project"}, exclude_none=True),
-        }
-        data = await access.tool(
-            session,
-            "jira",
-            "search_jira_issues",
-            arguments,
-        )
-        if data.get("code") in (
-            "ASSET_UNAVAILABLE",
-            "CAPABILITY_UNAVAILABLE",
-            "FORBIDDEN",
-        ):
-            raise HTTPException(403, "Jira project search unavailable")
-        try:
-            page = JiraSearchPage.model_validate(data)
-        except ValidationError as error:
-            raise HTTPException(502, "Invalid Jira search response") from error
-        keys = {item.issue_key for item in page.issues}
-        if (
-            page.asset_id != body.project
-            or page.start_at != body.start_at
-            or len(keys) != len(page.issues)
-            or any(key.rsplit("-", 1)[0] != body.project for key in keys)
-            or (
-                page.has_more
-                and (not keys or page.start_at + len(keys) > _JIRA_MAX_OFFSET)
-            )
-        ):
-            raise HTTPException(502, "Jira results do not match the search")
-        return page
-
     @router.post("/api/hub/enterprise/jira/search")
     async def search_jira(
         body: JiraSearch,
@@ -2305,7 +2303,7 @@ def enterprise_router(
             session.user,
             response,
             "jira",
-            lambda: jira_search_page(body, session),
+            lambda: access.search_jira(session, body),
         )
 
     @router.get("/api/hub/enterprise/oa/work-orders/{order_id}")

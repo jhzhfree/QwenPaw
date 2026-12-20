@@ -275,7 +275,7 @@ def test_skill_runtime_contract_and_grant_revocation_during_a_read(
         state = hub.app.state
         signed = request.headers[TURN_HEADER]
         claims = state.auth_service.read_token_payload(signed)
-        assert claims["operations"] == ["gitlab/project"]
+        assert claims["operations"] == ["gitlab/project", "jira"]
         assert DEFINITION["instructions"] not in str(claims)
         runtime_record = next(
             row
@@ -298,6 +298,13 @@ def test_skill_runtime_contract_and_grant_revocation_during_a_read(
                     f"{TOOL_PATH}/gitlab/pipelines", json={"project": "101"}
                 )
             ).status_code == 403
+            for operation, body in (
+                ("jira/projects", {}),
+                ("jira/search", {"project": "OPS"}),
+            ):
+                assert (
+                    await listener.post(f"{TOOL_PATH}/{operation}", json=body)
+                ).status_code == 403
             assert (
                 await listener.post(
                     f"{TOOL_PATH}/gitlab/project", json={"project": "999"}
@@ -344,7 +351,9 @@ def test_skill_runtime_contract_and_grant_revocation_during_a_read(
         admin = _headers(_register(hub, "owner"))
         alice, token = _create_user(hub, "alice")
         employee = _headers(token)
-        project, _ = _project(hub, admin, alice, resources={"gitlab": ["101"]})
+        project, _ = _project(
+            hub, admin, alice, resources={"gitlab": ["101"], "jira": ["OPS"]}
+        )
         skill = _change(hub, admin, _draft(hub, admin), "publish")
         skill = _change(
             hub,
