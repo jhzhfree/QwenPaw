@@ -40,6 +40,16 @@ from starlette.concurrency import run_in_threadpool
 from ..enterprise_chat import QUERY_ID_PATTERN
 from .auth import HubAuthService, HubSession, HubUser
 from .credentials import TenantCredentialVault
+from .eac_oa import (
+    EACInvocationId,
+    EACOAStatus,
+    EACReceiptId,
+    EAC_OA_APPROVAL_TOOLS,
+    EAC_OA_STATUS,
+    EAC_OA_SUBMIT,
+    proof_thumbprint,
+    sign_proof,
+)
 from .employee_preferences import (
     GitLabFavoriteStore,
     JiraBookmarkStore,
@@ -110,6 +120,8 @@ _OA_STATES = (
     "EXPIRED",
     "STALE",
     "WITHDRAWN",
+    "CANCELLED",
+    "FAILED",
 )
 _OA_DEADLINE = TypeAdapter(AwareDatetime)
 OrderId = Annotated[str, StringConstraints(pattern=_ID)]
@@ -146,6 +158,7 @@ class EnterpriseSettings(BaseModel):
     gitlab_endpoint: str | None = None
     gitlab_browse_url: str | None = None
     oa_endpoint: str | None = None
+    eac_oa_processing_enabled: bool = Field(default=False, strict=True)
     oa_submit_only_enabled: bool = Field(default=False, strict=True)
     oa_withdrawal_enabled: bool = Field(default=False, strict=True)
     oa_timeline_enabled: bool = Field(default=False, strict=True)
@@ -395,7 +408,7 @@ class OAStatusQuery(BaseModel):
 
 class OAStatusReceipt(BaseModel):
     request_key: UUID4
-    approval_id: UUID
+    approval_id: UUID | EACInvocationId
     order_id: OrderId
     action: Literal["COMPLETE", "RETURN"]
     expected_version: int
@@ -404,6 +417,7 @@ class OAStatusReceipt(BaseModel):
     expires_at: AwareDatetime | None = None
     reconciliation: Literal["APPLIED", "NOT_APPLIED"] | None = None
     receipt_outcome: Literal["APPLIED", "STALE"] | None = None
+    receipt_id: EACReceiptId | None = None
     events: list[OATimelineEvent] | None = None
 
 
@@ -452,6 +466,12 @@ def _file_text(path: Path) -> str:
 
 def _client_id(user: HubUser) -> str:
     return f"qwenpaw-{UUID(hex=user.user_id)}"
+
+
+def _oa_project(order_id: str) -> str:
+    if not re.fullmatch(_PROJECT_ITEM_ID, order_id):
+        raise HTTPException(422, "Use a project-qualified OA work order ID")
+    return order_id.rsplit("-", 1)[0]
 
 
 def _terms(text: str) -> set[str]:
@@ -528,6 +548,12 @@ class EnterpriseAccess:
             raise ValueError(
                 "EAC requires a Hub instance ID of at most 64 characters"
             )
+        if settings.eac_oa_processing_enabled and (
+            not self.uses_eac("oa") or key.key_size > 4096
+        ):
+            raise ValueError(
+                "EAC OA processing requires its OA endpoint and an RSA key up to 4096 bits"
+            )
         self.jira_browse_url = (
             _https(settings.jira_browse_url, r"(?:/[A-Za-z0-9_-]+)*/?")
             if settings.jira_browse_url is not None
@@ -592,9 +618,10 @@ class EnterpriseAccess:
         *,
         akb: bool = False,
         eac: bool = False,
+        confirmation: str | None = None,
     ) -> str:
         now = int(time.time())
-        expires = min(now + 60, session.expires_at)
+        expires = min(now + (300 if confirmation else 60), session.expires_at)
         if expires <= now:
             raise HTTPException(status_code=401, detail="Hub session expired")
         if akb:
@@ -614,6 +641,8 @@ class EnterpriseAccess:
             )
             if eac:
                 identity["qwenpaw_instance_id"] = self.settings.instance
+            if confirmation:
+                identity["cnf"] = {"jkt": confirmation}
         return jwt.encode(
             dict(
                 iss=self.issuer,
@@ -924,18 +953,33 @@ class EnterpriseAccess:
             )
         request_id = uuid4().hex
         eac = self.uses_eac(service)
+        proof = (
+            service == "oa"
+            and eac
+            and self.settings.eac_oa_processing_enabled
+            and method == "tools/call"
+            and name in EAC_OA_APPROVAL_TOOLS
+        )
         if eac and not (
             method == "tools/list"
             or (method == "tools/call" and name in _EAC_READ_TOOLS[service])
+            or proof
         ):
             raise HTTPException(403, "Enterprise operation unavailable")
         protocol = _EAC_MCP_VERSION if eac else _MCP_VERSION
-        token = self._token(session, endpoint, eac=eac)
+        token = self._token(
+            session,
+            endpoint,
+            eac=eac,
+            confirmation=proof_thumbprint(self.jwk) if proof else None,
+        )
         headers = {
-            "Authorization": "Bearer " + token,
+            "Authorization": ("DPoP " if proof else "Bearer ") + token,
             "Accept": "application/json, text/event-stream",
             "MCP-Protocol-Version": protocol,
         }
+        if proof:
+            headers["DPoP"] = sign_proof(self.key, self.jwk, endpoint, token)
         if not eac:
             headers["Mcp-Method"] = method
             if name is not None:
@@ -992,8 +1036,21 @@ class EnterpriseAccess:
                 detail="Invalid MCP tool result",
             )
         if self.uses_eac(service) and reply.get("isError") is not False:
-            if data.get("code") in ("ASSET_UNAVAILABLE", "OA_ACCESS_DENIED"):
+            code = data.get("code")
+            if code in ("ASSET_UNAVAILABLE", "OA_ACCESS_DENIED"):
                 raise HTTPException(403, "Enterprise access denied")
+            if code == "OA_APPLICATION_NOT_FOUND":
+                raise HTTPException(404, "OA application unavailable")
+            if code == "OA_APPLICATION_CONFLICT":
+                raise HTTPException(
+                    409, "OA application conflicts with the original request"
+                )
+            if code == "OA_WORK_ORDER_VERSION_CHANGED":
+                raise HTTPException(
+                    409, "Refresh the OA work order before applying"
+                )
+            if code == "INVALID_ARGUMENT":
+                raise HTTPException(422, "Invalid enterprise request")
             raise HTTPException(502, "Enterprise service unavailable")
         return data
 
@@ -1045,11 +1102,7 @@ class EnterpriseAccess:
             return await self.tool(
                 session, "oa", "get_oa_work_order", {"asset_id": order_id}
             )
-        if not re.fullmatch(_PROJECT_ITEM_ID, order_id):
-            raise HTTPException(
-                422, "Use a project-qualified OA work order ID"
-            )
-        project = order_id.rsplit("-", 1)[0]
+        project = _oa_project(order_id)
         result = await self.tool(
             session,
             "oa",
@@ -1074,6 +1127,33 @@ class EnterpriseAccess:
             "status": status,
             "version": version,
         }
+
+    async def eac_oa_application(
+        self,
+        session: HubSession,
+        arguments: dict,
+        *,
+        submit: bool = False,
+    ) -> dict:
+        order = arguments["asset_id"]
+        result = await self.tool(
+            session,
+            "oa",
+            EAC_OA_SUBMIT if submit else EAC_OA_STATUS,
+            {
+                "asset_id": _oa_project(order),
+                "work_order_id": order,
+                "expected_version": arguments["expected_version"],
+                "action": arguments["action"],
+                "comment": arguments["comment"],
+            },
+        )
+        try:
+            return EACOAStatus.model_validate(result).application(order)
+        except ValueError as error:
+            raise HTTPException(
+                502, "Invalid EAC approval response"
+            ) from error
 
     async def gitlab_projects(self, session: HubSession) -> list[dict]:
         found: dict[str, set[str]] = {}
@@ -1249,7 +1329,12 @@ def enterprise_router(
     )
     oa_status_slots = asyncio.Semaphore(4)
     oa = access.endpoints.get("oa")
-    oa_read_only = access.uses_eac("oa")
+    legacy_oa = oa is not None and not access.uses_eac("oa")
+    eac_processing = access.settings.eac_oa_processing_enabled
+    oa_read_only = access.uses_eac("oa") and not eac_processing
+    oa_submit_only = eac_processing or (
+        legacy_oa and access.settings.oa_submit_only_enabled
+    )
     history = (
         OARequestStore(
             vault.database_path,
@@ -1595,6 +1680,10 @@ def enterprise_router(
         )
 
     async def oa_status(request_key: str, session: HubSession) -> dict:
+        if eac_processing:
+            return await access.eac_oa_application(
+                session, await stored_oa_arguments(request_key, session)
+            )
         return await oa_resource(
             f"emp://write-requests/status?key={request_key}",
             session,
@@ -1605,7 +1694,7 @@ def enterprise_router(
         order_id: str,
         session: HubSession,
     ) -> OATimeline:
-        if not access.settings.oa_timeline_enabled:
+        if not legacy_oa or not access.settings.oa_timeline_enabled:
             raise HTTPException(404, "OA request timeline is not enabled")
         data = await oa_resource(
             f"emp://write-requests/timeline?key={key}",
@@ -1638,6 +1727,13 @@ def enterprise_router(
         return arguments
 
     async def submit_oa_approval(arguments: dict, session: HubSession) -> dict:
+        if eac_processing:
+            result = await access.eac_oa_application(
+                session, arguments, submit=True
+            )
+            if result["state"] == "PENDING":
+                result["code"] = "WRITE_APPROVAL_REQUIRED"
+            return result
         reply = await access.rpc(
             session,
             "oa",
@@ -1687,18 +1783,16 @@ def enterprise_router(
             ),
             "oa": "oa" in access.endpoints,
             **({"oa_read_only": True} if oa_read_only else {}),
-            "oa_submit_only_enabled": (
-                history is not None and access.settings.oa_submit_only_enabled
-            ),
+            **({"eac_oa_processing_enabled": True} if eac_processing else {}),
+            "oa_submit_only_enabled": oa_submit_only,
             "oa_withdrawal_enabled": (
-                history is not None and access.settings.oa_withdrawal_enabled
+                legacy_oa and access.settings.oa_withdrawal_enabled
             ),
             "oa_timeline_enabled": (
-                history is not None and access.settings.oa_timeline_enabled
+                legacy_oa and access.settings.oa_timeline_enabled
             ),
             "oa_reconciliation_request_enabled": (
-                history is not None
-                and access.settings.oa_reconciliation_request_enabled
+                legacy_oa and access.settings.oa_reconciliation_request_enabled
             ),
             "chat_tools_enabled": access.settings.chat_tools_enabled,
             "chat_model_managed": access.settings.chat_model_id is not None,
@@ -2124,9 +2218,9 @@ def enterprise_router(
             raise HTTPException(status_code=409, detail=str(error)) from error
         except OARequestDataError as error:
             raise HTTPException(status_code=503, detail=str(error)) from error
-        if not inserted:
+        if not inserted and not eac_processing:
             return await oa_status(str(body.request_key), session)
-        if access.settings.oa_submit_only_enabled:
+        if oa_submit_only:
             return await submit_oa_approval(arguments, session)
         return await access.tool(
             session,
@@ -2140,7 +2234,7 @@ def enterprise_router(
         session: HubSession,
         retry_of: str,
     ) -> None:
-        if not access.settings.oa_submit_only_enabled:
+        if not legacy_oa or not oa_submit_only:
             raise HTTPException(404, "Linked OA reapplication is not enabled")
         new_key = str(body.request_key)
         if new_key == retry_of:
@@ -2298,6 +2392,9 @@ def enterprise_router(
                     if state == "SUCCEEDED" and isinstance(receipt, dict)
                     else None
                 ),
+                receipt_id=current.get("receipt_id")
+                if eac_processing
+                else None,
             )
         except ValidationError as error:
             raise HTTPException(502, "Invalid OA status receipt") from error
@@ -2313,7 +2410,7 @@ def enterprise_router(
         response: Response,
         session: HubSession = Depends(require_session),
     ) -> OATimeline:
-        if not access.settings.oa_timeline_enabled:
+        if not legacy_oa or not access.settings.oa_timeline_enabled:
             raise HTTPException(404, "OA request timeline is not enabled")
         key = str(request_key)
         owned = await run_in_threadpool(
@@ -2431,7 +2528,7 @@ def enterprise_router(
         response: Response,
         session: HubSession = Depends(require_session),
     ):
-        if not access.settings.oa_submit_only_enabled:
+        if not oa_submit_only:
             raise HTTPException(404, "OA approval resubmission is not enabled")
         response.headers["Cache-Control"] = "private, no-store"
         arguments = await stored_oa_arguments(str(request_key), session)
@@ -2443,7 +2540,7 @@ def enterprise_router(
         response: Response,
         session: HubSession = Depends(require_session),
     ):
-        if not access.settings.oa_withdrawal_enabled:
+        if not legacy_oa or not access.settings.oa_withdrawal_enabled:
             raise HTTPException(404, "OA approval withdrawal is not enabled")
         response.headers["Cache-Control"] = "private, no-store"
         key = str(request_key)
@@ -2490,7 +2587,10 @@ def enterprise_router(
         response: Response,
         session: HubSession = Depends(require_session),
     ) -> OAReconciliationRequestResult:
-        if not access.settings.oa_reconciliation_request_enabled:
+        if (
+            not legacy_oa
+            or not access.settings.oa_reconciliation_request_enabled
+        ):
             raise HTTPException(
                 404,
                 "OA reconciliation requests are not enabled",
@@ -2551,7 +2651,7 @@ def enterprise_router(
                 status_code=409,
                 detail="OA request does not match the original order",
             )
-        if current.get("state") == "SUCCEEDED":
+        if eac_processing or current.get("state") == "SUCCEEDED":
             return current
         if current.get("state") != "APPROVED":
             raise HTTPException(

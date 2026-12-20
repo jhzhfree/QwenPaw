@@ -98,6 +98,57 @@ it("looks up EAC OA work orders without loading the processing queue", async () 
   expect(hubApi.enterpriseOARequests).not.toHaveBeenCalled();
 });
 
+it("shows the EAC receipt without offering manual execution", async () => {
+  const key = "44444444-4444-4444-8444-444444444444";
+  vi.mocked(hubApi.enterpriseResumeOARequest).mockClear();
+  vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({
+    knowledge: false,
+    jira: false,
+    oa: true,
+    eac_oa_processing_enabled: true,
+    oa_submit_only_enabled: true,
+    client_id: "qwenpaw-fixture",
+    issuer: "https://hub.example.test/identity",
+  });
+  vi.mocked(hubApi.enterpriseOARequests).mockResolvedValue({
+    items: [
+      {
+        request_key: key,
+        order_id: "PLAT-42",
+        action: "COMPLETE",
+        expected_version: 3,
+        created_at: "2026-12-20T08:30:00Z",
+      },
+    ],
+    next_cursor: null,
+  });
+  vi.mocked(hubApi.enterpriseOARequestStatuses).mockResolvedValue({
+    items: [{ request_key: key, state: "SUCCEEDED" }],
+  });
+  vi.mocked(hubApi.enterpriseDecisionStatus).mockResolvedValueOnce({
+    id: "a".repeat(48),
+    asset: "PLAT-42",
+    state: "SUCCEEDED",
+    receipt_id: 2001,
+    receipt: { outcome: "APPLIED" },
+  });
+
+  render(<EnterprisePanel revision={0} />);
+  expect(
+    await screen.findByText("hub.enterprise.eacApprovalHelp"),
+  ).toBeVisible();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "hub.enterprise.inspectOrder" }),
+  );
+  expect(await screen.findByText("2001")).toBeVisible();
+  expect(screen.getByText("hub.enterprise.oaOutcomeApplied")).toBeVisible();
+  expect(
+    screen.queryByRole("button", { name: "hub.enterprise.resumeApproved" }),
+  ).toBeNull();
+  expect(screen.queryByLabelText("hub.enterprise.legacyRequestKey")).toBeNull();
+  expect(hubApi.enterpriseResumeOARequest).not.toHaveBeenCalled();
+});
+
 it("opens a bound project session and hides its note when project access is revoked", async () => {
   vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({
     knowledge: false, jira: false, oa: false,

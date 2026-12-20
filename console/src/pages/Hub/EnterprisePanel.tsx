@@ -1325,6 +1325,8 @@ const oaStateColors: Record<HubOARequestState, string> = {
   EXPIRED: "default",
   STALE: "warning",
   WITHDRAWN: "default",
+  CANCELLED: "default",
+  FAILED: "error",
   UNAVAILABLE: "default",
   CHECK_FAILED: "warning",
 };
@@ -1482,23 +1484,21 @@ function OAFollowUp({
   orderId,
   onOpen,
   blocked,
+  automaticExecution,
 }: {
   orderId?: string;
   onOpen: (key: string) => void;
   blocked: boolean;
+  automaticExecution: boolean;
 }) {
   const { t } = useTranslation();
   const { busy, error, run } = useAction();
   const [page, setPage] = useState<HubOAFollowUp>();
   const [cursor, setCursor] = useState<string>();
   const [group, setGroup] = useState<HubOAFollowUpBucket | "all">("all");
-  const groups = [
-    "ready",
-    "waiting",
-    "attention",
-    "finished",
-    "unconfirmed",
-  ] as const;
+  const groups = (
+    ["ready", "waiting", "attention", "finished", "unconfirmed"] as const
+  ).filter((bucket) => !automaticExecution || bucket !== "ready");
 
   function load(before?: string) {
     void run(async () => {
@@ -1623,6 +1623,7 @@ function OAFollowUp({
 function OARequestHistory({
   formBusy,
   prepareNewRequest,
+  automaticExecution,
   canResubmit,
   canWithdraw,
   canViewTimeline,
@@ -1630,6 +1631,7 @@ function OARequestHistory({
 }: {
   formBusy: boolean;
   prepareNewRequest: (request: HubOARequest, linked?: boolean) => Promise<void>;
+  automaticExecution: boolean;
   canResubmit: boolean;
   canWithdraw: boolean;
   canViewTimeline: boolean;
@@ -1819,6 +1821,7 @@ function OARequestHistory({
         orderId={orderQuery || undefined}
         onOpen={inspectByKey}
         blocked={busy || loading}
+        automaticExecution={automaticExecution}
       />
       {items.length > 0 && (
         <Select<HubOARequestState | "all">
@@ -1827,15 +1830,25 @@ function OARequestHistory({
           onChange={setFilter}
           options={[
             { value: "all", label: t("hub.enterprise.allRequests") },
-            ...(
-              [
-                "APPROVED",
-                "PENDING",
-                "SUCCEEDED",
-                "WITHDRAWN",
-                "EXPIRED",
-                "REJECTED",
-              ] as const
+            ...(automaticExecution
+              ? ([
+                  "PENDING",
+                  "EXECUTING",
+                  "SUCCEEDED",
+                  "UNKNOWN",
+                  "FAILED",
+                  "CANCELLED",
+                  "EXPIRED",
+                  "REJECTED",
+                ] as const)
+              : ([
+                  "APPROVED",
+                  "PENDING",
+                  "SUCCEEDED",
+                  "WITHDRAWN",
+                  "EXPIRED",
+                  "REJECTED",
+                ] as const)
             ).map((state) => ({
               value: state,
               label: t(`hub.enterprise.oaStates.${state}`),
@@ -2054,7 +2067,8 @@ function OARequestHistory({
               {t("hub.enterprise.oaPrepareNewRequest")}
             </Button>
           )}
-          {canResubmit &&
+          {!automaticExecution &&
+            canResubmit &&
             !selection.successor_key &&
             (status?.state === "EXPIRED" ||
               (status?.state === "RECONCILED" &&
@@ -2107,32 +2121,34 @@ function OARequestHistory({
                 </Button>
               </Popconfirm>
             )}
-          <Button
-            type="primary"
-            aria-label={t("hub.enterprise.resumeApproved")}
-            loading={busy}
-            disabled={busy || status?.state !== "APPROVED"}
-            onClick={() =>
-              void run(async () => {
-                setStatus(undefined);
-                setResult(undefined);
-                try {
-                  setResult(
-                    await hubApi.enterpriseResumeOARequest(
+          {!automaticExecution && (
+            <Button
+              type="primary"
+              aria-label={t("hub.enterprise.resumeApproved")}
+              loading={busy}
+              disabled={busy || status?.state !== "APPROVED"}
+              onClick={() =>
+                void run(async () => {
+                  setStatus(undefined);
+                  setResult(undefined);
+                  try {
+                    setResult(
+                      await hubApi.enterpriseResumeOARequest(
+                        selection.request_key,
+                      ),
+                    );
+                  } finally {
+                    const latest = await readOARequestStates([
                       selection.request_key,
-                    ),
-                  );
-                } finally {
-                  const latest = await readOARequestStates([
-                    selection.request_key,
-                  ]);
-                  setStates((previous) => ({ ...previous, ...latest }));
-                }
-              })
-            }
-          >
-            {t("hub.enterprise.resumeApproved")}
-          </Button>
+                    ]);
+                    setStates((previous) => ({ ...previous, ...latest }));
+                  }
+                })
+              }
+            >
+              {t("hub.enterprise.resumeApproved")}
+            </Button>
+          )}
         </Space>
       )}
     </Card>
@@ -2141,12 +2157,14 @@ function OARequestHistory({
 
 function WorkOrders({
   readOnly,
+  automaticExecution,
   canResubmit,
   canWithdraw,
   canViewTimeline,
   canRequestReconciliation,
 }: {
   readOnly: boolean;
+  automaticExecution: boolean;
   canResubmit: boolean;
   canWithdraw: boolean;
   canViewTimeline: boolean;
@@ -2211,7 +2229,7 @@ function WorkOrders({
       setSubmission(undefined);
       const { request_key: legacyKey, ...parameters } = values;
       const id = orderId.trim();
-      if (!retryOf && legacyKey?.trim()) {
+      if (!automaticExecution && !retryOf && legacyKey?.trim()) {
         setSubmission(
           await hubApi.enterpriseDecision(id, {
             ...parameters,
@@ -2321,7 +2339,11 @@ function WorkOrders({
         </Space>
       )}
       <Typography.Text type="secondary">
-        {t("hub.enterprise.approvalHelp")}
+        {t(
+          automaticExecution
+            ? "hub.enterprise.eacApprovalHelp"
+            : "hub.enterprise.approvalHelp",
+        )}
       </Typography.Text>
       <Form
         form={form}
@@ -2362,13 +2384,15 @@ function WorkOrders({
         >
           <Input.TextArea maxLength={256} rows={2} />
         </Form.Item>
-        <Form.Item
-          name="request_key"
-          label={t("hub.enterprise.legacyRequestKey")}
-          hidden={Boolean(retryOf)}
-        >
-          <Input maxLength={36} spellCheck={false} />
-        </Form.Item>
+        {!automaticExecution && (
+          <Form.Item
+            name="request_key"
+            label={t("hub.enterprise.legacyRequestKey")}
+            hidden={Boolean(retryOf)}
+          >
+            <Input maxLength={36} spellCheck={false} />
+          </Form.Item>
+        )}
         <Space wrap>
           <Button
             type="primary"
@@ -2379,17 +2403,19 @@ function WorkOrders({
           >
             {t("hub.enterprise.submit")}
           </Button>
-          <Button
-            disabled={preparing || !key || busy}
-            onClick={() =>
-              void run(async () => {
-                setStatus(undefined);
-                setStatus(await hubApi.enterpriseDecisionStatus(key!.trim()));
-              })
-            }
-          >
-            {t("hub.enterprise.checkApprovalStatus")}
-          </Button>
+          {!automaticExecution && (
+            <Button
+              disabled={preparing || !key || busy}
+              onClick={() =>
+                void run(async () => {
+                  setStatus(undefined);
+                  setStatus(await hubApi.enterpriseDecisionStatus(key!.trim()));
+                })
+              }
+            >
+              {t("hub.enterprise.checkApprovalStatus")}
+            </Button>
+          )}
         </Space>
       </Form>
       {error && <Alert type="error" message={error} />}
@@ -2402,6 +2428,7 @@ function WorkOrders({
         key={revision}
         formBusy={busy || preparing}
         prepareNewRequest={prepareNewRequest}
+        automaticExecution={automaticExecution}
         canResubmit={canResubmit}
         canWithdraw={canWithdraw}
         canViewTimeline={canViewTimeline}
@@ -3092,8 +3119,15 @@ export default function EnterprisePanel({
       key: "oa",
       children: (
         <WorkOrders
-          key={settings.oa_read_only ? "read" : "workflow"}
+          key={
+            settings.eac_oa_processing_enabled
+              ? "eac"
+              : settings.oa_read_only
+                ? "read"
+                : "workflow"
+          }
           readOnly={settings.oa_read_only === true}
+          automaticExecution={settings.eac_oa_processing_enabled === true}
           canResubmit={settings.oa_submit_only_enabled === true}
           canWithdraw={settings.oa_withdrawal_enabled === true}
           canViewTimeline={settings.oa_timeline_enabled === true}

@@ -10,10 +10,12 @@ _BUCKETS = {
     "UNKNOWN": "attention",
     "EXPIRED": "attention",
     "STALE": "attention",
+    "FAILED": "attention",
     "REJECTED": "finished",
     "SUCCEEDED": "finished",
     "RECONCILED": "finished",
     "WITHDRAWN": "finished",
+    "CANCELLED": "finished",
 }
 
 

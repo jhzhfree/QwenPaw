@@ -5588,6 +5588,7 @@
       "submit": "提交办理",
       "checkApprovalStatus": "查审批状态",
       "approvalHelp": "新申请会出现在「我的申请」。批准后打开申请即可按原参数续办。",
+      "eacApprovalHelp": "申请在 EAC 审核，批准后自动执行。可在「我的申请」查看进度和回执。",
       "awaiting": "等待独立审批。",
       "myRequests": "我的申请",
       "oaFollowUp": "申请跟进",
@@ -5634,6 +5635,8 @@
         "EXPIRED": "已过期",
         "STALE": "原审批已失效",
         "WITHDRAWN": "已撤回",
+        "CANCELLED": "已取消",
+        "FAILED": "办理失败",
         "UNAVAILABLE": "状态不可访问",
         "CHECK_FAILED": "状态未能确认"
       },

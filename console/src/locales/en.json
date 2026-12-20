@@ -5766,6 +5766,7 @@
       "submit": "Submit decision",
       "checkApprovalStatus": "Check approval status",
       "approvalHelp": "New requests appear in My requests. After approval, open the request and continue with its original details.",
+      "eacApprovalHelp": "EAC reviews each request and runs it after approval. Check My requests for progress and receipts.",
       "awaiting": "Waiting for independent approval.",
       "myRequests": "My requests",
       "oaFollowUp": "Request follow-up",
@@ -5812,6 +5813,8 @@
         "EXPIRED": "Expired",
         "STALE": "Previous approval invalidated",
         "WITHDRAWN": "Withdrawn",
+        "CANCELLED": "Cancelled",
+        "FAILED": "Processing failed",
         "UNAVAILABLE": "Status inaccessible",
         "CHECK_FAILED": "Status unconfirmed"
       },

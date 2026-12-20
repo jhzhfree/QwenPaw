@@ -7,6 +7,7 @@ import os
 import ssl
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -21,6 +22,7 @@ from fastapi.testclient import TestClient
 
 from qwenpaw.enterprise_chat import QUERY_PATH, TOOL_PATH, TURN_HEADER
 from qwenpaw.hub.ad_auth import DirectoryIdentity
+from qwenpaw.hub.eac_oa import proof_thumbprint, sign_proof
 from qwenpaw.hub.enterprise import EnterpriseAccess
 from tests.unit.hub.test_control_app import (
     _ProxyStream,
@@ -65,6 +67,7 @@ def _issuer_listener(app, origin: str, cert: str):
 
 
 def test_qwenpaw_employee_and_private_runtime_use_eac(tmp_path, monkeypatch):
+    processing = os.environ.get("QWENPAW_EAC_TEST_PROCESSING") == "true"
     origin, gateway, cert = (
         os.environ[f"QWENPAW_EAC_TEST_{name}"]
         for name in ("ORIGIN", "GATEWAY", "CERT")
@@ -93,6 +96,7 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(tmp_path, monkeypatch):
                 "ca_file": cert,
                 "jira_endpoint": jira,
                 "oa_endpoint": oa,
+                "eac_oa_processing_enabled": processing,
                 "oa_submit_only_enabled": True,
                 "chat_tools_enabled": True,
             },
@@ -100,14 +104,45 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(tmp_path, monkeypatch):
     )
     monkeypatch.setenv("QWENPAW_HUB_ENTERPRISE_CONFIG_FILE", str(config))
     turns = []
+    lost_submissions = []
 
     async def runtime(request):
         assert request.url.path == f"/api/{QUERY_PATH}"
         turns.append(request.headers[TURN_HEADER])
         return httpx.Response(200, stream=_ProxyStream())
 
+    async def forward(request):
+        async with httpx.AsyncClient(
+            verify=ssl.create_default_context(cafile=cert),
+            trust_env=False,
+        ) as client:
+            response = await client.post(
+                request.url,
+                headers=request.headers,
+                content=await request.aread(),
+            )
+        args = json.loads(request.content).get("params", {})
+        if (
+            processing
+            and not lost_submissions
+            and response.is_success
+            and args.get("name") == "submit_oa_processing"
+            and args["arguments"]["work_order_id"] == "PLAT-42"
+        ):
+            reply = response.json()["result"]["structuredContent"]
+            if reply.get("invocation_id"):
+                lost_submissions.append(reply["invocation_id"])
+                raise httpx.ReadError(
+                    "accepted application response lost", request=request
+                )
+        return response
+
     with (
-        _client(tmp_path, httpx.MockTransport(runtime)) as hub,
+        _client(
+            tmp_path,
+            httpx.MockTransport(runtime),
+            enterprise_transport=httpx.MockTransport(forward),
+        ) as hub,
         _issuer_listener(hub.app, origin, cert),
         httpx.Client(
             base_url=gateway,
@@ -168,6 +203,18 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(tmp_path, monkeypatch):
 
         examples = Path(os.environ["QWENPAW_EAC_TEST_EXAMPLES"])
         releases = {}
+        if processing:
+            policy = command(
+                "author",
+                "policyDraft",
+                Policy={
+                    "Environment": "test",
+                    "Organization": "corp",
+                    "MaxRisk": "R2",
+                },
+            )["id"]
+            command("reviewer", "policyApprove", ID=policy)
+            command("operator", "policyActivate", ID=policy)
         for service in ("jira", "oa"):
             command(
                 "author",
@@ -195,9 +242,10 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(tmp_path, monkeypatch):
         root = "/api/hub/enterprise"
         for project, headers in employees.items():
             settings = hub.get(root, headers=headers).raise_for_status().json()
+            assert settings.get("oa_read_only", False) is not processing
+            assert settings["oa_submit_only_enabled"] is processing
             assert (
-                settings["oa_read_only"]
-                and not settings["oa_submit_only_enabled"]
+                settings.get("eac_oa_processing_enabled", False) is processing
             )
             client_id = settings["client_id"]
             instance = "qwenpaw-" + project.lower()
@@ -229,7 +277,9 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(tmp_path, monkeypatch):
                 }
                 if name == "submit_oa_processing":
                     command("author", "subscribe", expected=403, Grant=grant)
-                    continue
+                    if not processing or project != "PLAT":
+                        continue
+                    command("operator", "enableQwenPawProof", ID=instance)
                 subscription = command("author", "subscribe", Grant=grant)[
                     "id"
                 ]
@@ -300,20 +350,15 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(tmp_path, monkeypatch):
                 ).status_code
                 == 403
             )
-        assert (
-            hub.post(
-                root + "/oa/requests",
-                headers=alice_headers,
-                json={
-                    "order_id": "PLAT-42",
-                    "expected_version": 3,
-                    "action": "COMPLETE",
-                    "comment": "Checked",
-                    "request_key": str(uuid4()),
-                },
-            ).status_code
-            == 403
-        )
+        if not processing:
+            assert (
+                hub.post(
+                    root + "/oa/requests",
+                    headers=alice_headers,
+                    json=_application("PLAT-42"),
+                ).status_code
+                == 403
+            )
 
         state = hub.app.state
         hub.post(
@@ -412,6 +457,20 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(tmp_path, monkeypatch):
             "code": "OA_ACCESS_DENIED"
         }
 
+        revoked = None
+        if processing:
+            thumb = proof_thumbprint(access.jwk)
+            bound = access._token(session, oa, eac=True, confirmation=thumb)
+            proof = {
+                "Authorization": f"DPoP {bound}",
+                "DPoP": sign_proof(access.key, access.jwk, oa, bound),
+            }
+            eac.post(oa, headers=proof, json=ping).raise_for_status()
+            assert eac.post(oa, headers=proof, json=ping).status_code == 401
+            revoked = _check_approval(
+                hub, eac, employees, role, lost_submissions
+            )
+
         command("operator", "block", ID="device/qwenpaw-fin")
         assert (
             hub.get(
@@ -430,3 +489,145 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(tmp_path, monkeypatch):
             eac.post(jira, headers=_headers(issued), json=ping).status_code
             == 401
         )
+        if revoked:
+            _wait_job(eac, role, revoked, "DENIED")
+
+
+def _application(order: str, action: str = "COMPLETE") -> dict:
+    return {
+        "order_id": order,
+        "expected_version": 3,
+        "action": action,
+        "comment": "Checked",
+        "request_key": str(uuid4()),
+    }
+
+
+def _job(eac, role, invocation_id: str) -> dict:
+    jobs = (
+        eac.get("/admin/v1/jobs", headers=role("reviewer"))
+        .raise_for_status()
+        .json()
+    )
+    return next(row for row in jobs if row["id"] == invocation_id)
+
+
+def _wait_job(eac, role, invocation_id: str, status: str) -> dict:
+    deadline = time.monotonic() + 15
+    while True:
+        job = _job(eac, role, invocation_id)
+        if job["status"] == status:
+            return job
+        assert time.monotonic() < deadline, job
+        time.sleep(0.1)
+
+
+def _check_approval(hub, eac, employees, role, lost_submissions) -> str:
+    root = "/api/hub/enterprise/oa"
+    alice, bob = employees["PLAT"], employees["FIN"]
+
+    def submit(original, headers=alice):
+        return hub.post(root + "/requests", headers=headers, json=original)
+
+    def status(original, headers=alice):
+        return hub.get(
+            root + "/requests/" + original["request_key"], headers=headers
+        )
+
+    def decide(invocation_id, action="approve", actor="reviewer"):
+        job = _job(eac, role, invocation_id)
+        return eac.post(
+            "/admin/v1/decisions",
+            headers=role(actor),
+            json={
+                "ID": invocation_id,
+                "Action": action,
+                "Digest": job["digest"],
+                "Reason": "QwenPaw approval acceptance",
+            },
+        )
+
+    assert submit(_application("FIN-42")).status_code == 403
+    assert submit(_application("PLAT-99")).status_code == 403
+    assert submit(_application("FIN-42"), headers=bob).status_code == 403
+    assert (
+        submit({**_application("PLAT-42"), "expected_version": 4}).status_code
+        == 409
+    )
+
+    original = _application("PLAT-42")
+    assert submit(original).status_code == 502
+    (invocation,) = lost_submissions
+    pending = status(original).raise_for_status().json()
+    assert pending["state"] == "PENDING" and pending["id"] == invocation
+    assert pending["expires_at"]
+    assert status(original, headers=bob).status_code == 404
+    assert submit({**original, "comment": "Different"}).status_code == 409
+    assert (
+        submit({**_application("PLAT-42"), "comment": "Different"}).status_code
+        == 409
+    )
+    assert submit(original).raise_for_status().json()["id"] == invocation
+    assert (
+        submit(_application("PLAT-42")).raise_for_status().json()["id"]
+        == invocation
+    )
+    assert decide(invocation, actor="author").status_code == 403
+    assert (
+        hub.get(root + "/work-orders/PLAT-42", headers=alice)
+        .raise_for_status()
+        .json()["version"]
+        == 3
+    )
+    decide(invocation).raise_for_status()
+    _wait_job(eac, role, invocation, "SUCCESS")
+    completed = status(original).raise_for_status().json()
+    assert completed["state"] == "SUCCEEDED" and completed["receipt_id"] > 0
+    assert completed["receipt"] == {"outcome": "APPLIED"}
+    assert submit(original).raise_for_status().json() == completed
+    receipt = (
+        hub.get(
+            root + "/requests/" + original["request_key"] + "/status-receipt",
+            headers=alice,
+        )
+        .raise_for_status()
+        .json()
+    )
+    assert (
+        receipt["approval_id"] == invocation
+        and receipt["receipt_id"] == completed["receipt_id"]
+    )
+
+    lost = _application("PLAT-43", "RETURN")
+    lost_id = submit(lost).raise_for_status().json()["id"]
+    decide(lost_id).raise_for_status()
+    _wait_job(eac, role, lost_id, "UNKNOWN")
+    assert status(lost).raise_for_status().json()["state"] == "UNKNOWN"
+    reconciled = status(lost).raise_for_status().json()
+    assert (
+        reconciled["state"] == "SUCCEEDED"
+        and reconciled["receipt_id"] != completed["receipt_id"]
+    )
+    assert submit(lost).raise_for_status().json() == reconciled
+
+    manual = _application("PLAT-45")
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        duplicate_ids = {
+            reply.raise_for_status().json()["id"]
+            for reply in pool.map(submit, [manual] * 4)
+        }
+    (manual_id,) = duplicate_ids
+    decide(manual_id).raise_for_status()
+    _wait_job(eac, role, manual_id, "UNKNOWN")
+    checked = (
+        decide(manual_id, "reconcile", "operator").raise_for_status().json()
+    )
+    assert checked["status"] == "SUCCESS"
+    assert (
+        status(manual).raise_for_status().json()["receipt_id"]
+        == checked["receipt"]
+    )
+
+    revoked = submit(_application("PLAT-44")).raise_for_status().json()["id"]
+    decide(revoked).raise_for_status()
+    return revoked

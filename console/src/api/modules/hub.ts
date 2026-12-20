@@ -403,6 +403,8 @@ export type HubOARequestState =
   | "EXPIRED"
   | "STALE"
   | "WITHDRAWN"
+  | "CANCELLED"
+  | "FAILED"
   | "UNAVAILABLE"
   | "CHECK_FAILED";
 
@@ -1132,6 +1134,7 @@ export const hubApi = {
       gitlab_browse_url?: string | null;
       oa: boolean;
       oa_read_only?: boolean;
+      eac_oa_processing_enabled?: boolean;
       oa_submit_only_enabled?: boolean;
       oa_withdrawal_enabled?: boolean;
       oa_timeline_enabled?: boolean;
