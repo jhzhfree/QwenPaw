@@ -505,6 +505,8 @@ Hub 为知识摘录实际查询生成回执编号，并记录请求状态、耗�
 
 在现有 `QWENPAW_HUB_ENTERPRISE_CONFIG_FILE` 文件中添加 `gitlab_endpoint`，指向企业网关 Modern MCP，例如 `https://mcp.example.internal/mcp/acme/gitlab/modern`。可选 `gitlab_browse_url` 指定员工浏览器访问的 HTTPS GitLab 根路径，例如 `https://git.example.internal/gitlab`。Hub 沿用已配置的工作负载签名和校验密钥。
 
+使用 EAC 时，可通过 `gitlab_read_endpoint` 接入 GitLab 查询。任务群的审批执行仍使用 `gitlab_endpoint`。[QwenPaw 接入 EAC](HUB_EAC_zh.md#启用-gitlab-查询)
+
 | 里程碑 | 可验收行为 |
 | --- | --- |
 | M113 | 网关按两项 GitLab 工具分别返回员工获准访问的项目 ID。 |

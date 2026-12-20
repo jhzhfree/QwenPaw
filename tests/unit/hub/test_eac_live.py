@@ -1,4 +1,4 @@
-"""Live Hub and EAC acceptance with scoped Jira and OA fixtures."""
+"""Live Hub and EAC acceptance with scoped Jira, OA and GitLab fixtures."""
 
 from __future__ import annotations
 
@@ -34,8 +34,10 @@ from tests.unit.hub.test_control_app import (
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("QWENPAW_EAC_TEST_GATEWAY"),
-    reason="requires EAC's disposable Jira and OA fixtures",
+    reason="requires EAC's disposable business system fixtures",
 )
+
+GITLAB_PROJECTS = {"PLAT": "101", "FIN": "202"}
 
 
 @contextmanager
@@ -85,6 +87,7 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(tmp_path, monkeypatch):
     )
     status_path.write_text(os.environ["QWENPAW_EAC_TEST_STATUS_SECRET"])
     oa, jira = gateway + "/mcp/qwenpaw/oa", gateway + "/mcp/qwenpaw/jira"
+    gitlab = gateway + "/mcp/qwenpaw/gitlab"
     config = tmp_path / "enterprise.json"
     config.write_text(
         json.dumps(
@@ -95,6 +98,7 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(tmp_path, monkeypatch):
                 "workload_status_secret_file": str(status_path),
                 "ca_file": cert,
                 "jira_endpoint": jira,
+                "gitlab_read_endpoint": gitlab,
                 "oa_endpoint": oa,
                 "eac_oa_processing_enabled": processing,
                 "oa_submit_only_enabled": True,
@@ -215,7 +219,11 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(tmp_path, monkeypatch):
             )["id"]
             command("reviewer", "policyApprove", ID=policy)
             command("operator", "policyActivate", ID=policy)
-        for service in ("jira", "oa"):
+        for service, platform in (
+            ("jira", "octop"),
+            ("oa", "octop"),
+            ("gitlab", "qwenpaw"),
+        ):
             command(
                 "author",
                 "system",
@@ -229,7 +237,7 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(tmp_path, monkeypatch):
                 },
             )
             manifests = json.loads(
-                (examples / service / "octop-manifests.json").read_text()
+                (examples / service / f"{platform}-manifests.json").read_text()
             )
             for manifest in manifests:
                 release = command("author", "candidate", Manifest=manifest)[
@@ -240,8 +248,11 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(tmp_path, monkeypatch):
                 releases[(service, manifest["Tool"])] = release
 
         root = "/api/hub/enterprise"
+        gitlab_root = root + "/gitlab"
+        gitlab_grants = {}
         for project, headers in employees.items():
             settings = hub.get(root, headers=headers).raise_for_status().json()
+            assert settings["gitlab"] is True
             assert settings.get("oa_read_only", False) is not processing
             assert settings["oa_submit_only_enabled"] is processing
             assert (
@@ -265,9 +276,8 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(tmp_path, monkeypatch):
                 },
             )
             for (service, name), release in releases.items():
-                account = project.lower() + (
-                    "-account" if service == "jira" else "-oa"
-                )
+                suffix = {"jira": "-account", "oa": "-oa", "gitlab": "-gitlab"}
+                account = project.lower() + suffix[service]
                 grant = {
                     "Instance": instance,
                     "Release": release,
@@ -284,6 +294,8 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(tmp_path, monkeypatch):
                     "id"
                 ]
                 command("reviewer", "grant", ID=subscription)
+                if service == "gitlab":
+                    gitlab_grants[project, name] = subscription
 
         for project, headers in employees.items():
             assert hub.get(
@@ -324,8 +336,28 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(tmp_path, monkeypatch):
                 "status": "PENDING",
                 "version": 3,
             }
+            _check_gitlab_queries(hub, gitlab_root, headers, project)
 
         alice_headers = employees["PLAT"]
+        assert (
+            hub.get(
+                gitlab_root + "/projects/202",
+                headers=alice_headers,
+            ).status_code
+            == 403
+        )
+        assert (
+            hub.post(
+                gitlab_root + "/pipelines",
+                headers=alice_headers,
+                json={
+                    "project": "101",
+                    "status": "failed",
+                    "ref": "wrong-scope",
+                },
+            ).status_code
+            == 502
+        )
         report = (
             hub.post(root + "/me/check", headers=alice_headers)
             .raise_for_status()
@@ -335,6 +367,8 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(tmp_path, monkeypatch):
             "status": "ready",
             "visible_tools": ["get_oa_work_order"],
         }
+        assert report["checks"]["gitlab"]["status"] == "ready"
+        assert report["checks"]["gitlab"]["project_count"] == 1
         assert (
             hub.post(
                 root + "/jira/query",
@@ -378,6 +412,24 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(tmp_path, monkeypatch):
         with TestClient(state.model_listener.app) as listener:
             assert (
                 listener.post(
+                    TOOL_PATH + "/gitlab/project",
+                    headers=runtime_headers,
+                    json={"project": "101"},
+                )
+                .raise_for_status()
+                .json()["path"]
+                == "acme/project-101"
+            )
+            assert (
+                listener.post(
+                    TOOL_PATH + "/gitlab/merge-request",
+                    headers=runtime_headers,
+                    json={"project": "202", "iid": "5"},
+                ).status_code
+                == 403
+            )
+            assert (
+                listener.post(
                     TOOL_PATH + "/jira",
                     headers=runtime_headers,
                     json={"project": "PLAT", "issue": "PLAT-42"},
@@ -414,6 +466,37 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(tmp_path, monkeypatch):
             eac.post(oa, headers=_headers(issued), json=ping).status_code
             == 401
         )
+        assert (
+            eac.post(gitlab, headers=_headers(issued), json=ping).status_code
+            == 401
+        )
+        gitlab_token = access._token(session, gitlab, eac=True)
+        for name, arguments, code in (
+            (
+                "start_gitlab_test_pipeline",
+                {"asset_id": "101"},
+                "ASSET_UNAVAILABLE",
+            ),
+            (
+                "list_gitlab_merge_requests",
+                {"asset_id": "101", "page": 101},
+                "INVALID_ARGUMENT",
+            ),
+        ):
+            rejected = (
+                eac.post(
+                    gitlab,
+                    headers=_headers(gitlab_token),
+                    json={
+                        **ping,
+                        "method": "tools/call",
+                        "params": {"name": name, "arguments": arguments},
+                    },
+                )
+                .raise_for_status()
+                .json()
+            )
+            assert rejected["result"]["structuredContent"] == {"code": code}
         other_hub = EnterpriseAccess(
             access.settings.model_copy(update={"instance": "other-hub"})
         )
@@ -471,7 +554,57 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(tmp_path, monkeypatch):
                 hub, eac, employees, role, lost_submissions
             )
 
+        command(
+            "operator",
+            "revoke",
+            ID=gitlab_grants["PLAT", "get_gitlab_merge_request"],
+        )
+        assert (
+            hub.get(gitlab_root + "/projects", headers=alice_headers)
+            .raise_for_status()
+            .json()[0]["merge_detail"]
+            is False
+        )
+        assert (
+            hub.get(
+                gitlab_root + "/projects/101/merge-requests/5",
+                headers=alice_headers,
+            ).status_code
+            == 403
+        )
+        for action, account in (
+            ("discover", "fin-gitlab"),
+            ("invoke", "plat-gitlab"),
+        ):
+            subscription = command(
+                "author",
+                "subscribe",
+                Grant={
+                    "Instance": "qwenpaw-plat",
+                    "Release": releases["gitlab", "get_gitlab_merge_request"],
+                    "Account": account,
+                    "Action": action,
+                    "Expires": int(time.time()) + 300,
+                },
+            )["id"]
+            command("reviewer", "grant", ID=subscription)
+        assert (
+            hub.get(gitlab_root + "/projects", headers=alice_headers)
+            .raise_for_status()
+            .json()[0]["merge_detail"]
+            is False
+        )
+        hub.get(
+            gitlab_root + "/projects/101/merge-requests/5",
+            headers=alice_headers,
+        ).raise_for_status()
         command("operator", "block", ID="device/qwenpaw-fin")
+        assert (
+            hub.get(
+                gitlab_root + "/projects/202", headers=employees["FIN"]
+            ).status_code
+            == 403
+        )
         assert (
             hub.get(
                 root + "/jira/projects", headers=employees["FIN"]
@@ -486,11 +619,79 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(tmp_path, monkeypatch):
         )
         identities.pop(alice_identity.object_guid)
         assert (
+            eac.post(
+                gitlab, headers=_headers(gitlab_token), json=ping
+            ).status_code
+            == 401
+        )
+        assert (
             eac.post(jira, headers=_headers(issued), json=ping).status_code
             == 401
         )
         if revoked:
             _wait_job(eac, role, revoked, "DENIED")
+
+
+def _check_gitlab_queries(hub, root, headers, project):
+    asset = GITLAB_PROJECTS[project]
+    assert hub.get(
+        root + "/projects", headers=headers
+    ).raise_for_status().json() == [
+        {
+            "project_id": asset,
+            "summary": True,
+            "merge_requests": True,
+            "merge_detail": True,
+            "pipelines": True,
+        }
+    ]
+    asset_url = root + f"/projects/{asset}"
+    assert hub.get(asset_url, headers=headers).raise_for_status().json() == {
+        "asset_id": asset,
+        "path": f"acme/project-{asset}",
+        "name": f"Fixture {asset}",
+        "default_branch": "main",
+        "archived": False,
+    }
+    for page, state, count, more in (
+        (1, "opened", 1, True),
+        (2, "opened", 0, False),
+        (1, "merged", 1, False),
+    ):
+        result = (
+            hub.post(
+                root + "/merge-requests",
+                headers=headers,
+                json={"project": asset, "state": state, "page": page},
+            )
+            .raise_for_status()
+            .json()
+        )
+        assert (result["page"], result["has_more"]) == (page, more)
+        assert [row["state"] for row in result["merge_requests"]] == [
+            state
+        ] * count
+    detail = (
+        hub.get(asset_url + "/merge-requests/5", headers=headers)
+        .raise_for_status()
+        .json()
+    )
+    assert detail["iid"] == "5" and detail["draft"] is True
+    assert detail["source_branch"] == "feature/check"
+    assert "description" not in detail and "subject" not in detail
+    pipelines = (
+        hub.post(
+            root + "/pipelines",
+            headers=headers,
+            json={"project": asset, "status": "failed", "ref": "main"},
+        )
+        .raise_for_status()
+        .json()
+    )
+    assert len(pipelines["pipelines"]) == 1
+    row = pipelines["pipelines"][0]
+    assert (row["id"], row["status"], row["ref"]) == ("18", "failed", "main")
+    assert "variables" not in row
 
 
 def _application(order: str, action: str = "COMPLETE") -> dict:

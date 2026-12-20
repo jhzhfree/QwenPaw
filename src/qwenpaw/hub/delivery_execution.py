@@ -326,7 +326,9 @@ class DeliveryExecutions:
     async def prepare(self, task: dict, run) -> SpecialistOutput:
         asset = run["asset_id"]
         session = await run_in_threadpool(self._session, task, asset)
-        repository = await self.access.gitlab_project(session, asset)
+        repository = await self.access.gitlab_project(
+            session, asset, gitlab_delivery=True
+        )
         declared = await run_in_threadpool(self._repository, task)
         if repository.archived or declared not in (repository.asset_id, repository.path):
             raise ValueError("GitLab asset does not match the task repository")
@@ -342,6 +344,7 @@ class DeliveryExecutions:
                     "path": run["file_path"],
                     "first": run["first_line"],
                 },
+                gitlab_delivery=True,
             )
             arguments.update(await self._edit(task, run, source))
             detail = f"{repository.path} · {run['file_path']}:{arguments['line']}"
@@ -603,6 +606,7 @@ class DeliveryExecutions:
                     "gitlab",
                     "get_gitlab_test_pipeline",
                     {"asset_id": asset, "pipeline_id": evidence["pipeline_id"]},
+                    gitlab_delivery=True,
                 )
                 state, evidence, reason = self._pipeline(run, data, evidence)
                 await run_in_threadpool(
@@ -618,6 +622,7 @@ class DeliveryExecutions:
                     "io.enterprisemcp/writeRequests/submit",
                     None,
                     {"name": tool, "arguments": args},
+                    gitlab_delivery=True,
                 )
                 if reply.get("isError"):
                     code = reply.get("structuredContent", {}).get("code")
@@ -646,7 +651,12 @@ class DeliveryExecutions:
                 return
             uri = f"emp://write-requests/status?key={args['request_key']}"
             reply = await self.access.rpc(
-                session, "gitlab", "resources/read", uri, {"uri": uri}
+                session,
+                "gitlab",
+                "resources/read",
+                uri,
+                {"uri": uri},
+                gitlab_delivery=True,
             )
             data = json.loads(reply["contents"][0]["text"])
             self._checked_approval(run, data, tool)
@@ -659,6 +669,7 @@ class DeliveryExecutions:
                     "tools/call",
                     tool,
                     {"name": tool, "arguments": args},
+                    gitlab_delivery=True,
                 )
                 if reply.get("isError"):
                     # The ledger can resolve interruptions without replaying an unknown write.

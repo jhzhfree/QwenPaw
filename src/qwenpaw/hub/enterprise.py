@@ -86,6 +86,7 @@ _EAC_MCP_VERSION = "2025-11-25"
 _MODERN_MCP_PATH = r"/mcp/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*/modern"
 _EAC_READ_TOOLS = {
     "jira": frozenset({"get_jira_issue", "list_jira_issues"}),
+    "gitlab": frozenset(GITLAB_TOOL_FLAGS.values()),
     "oa": frozenset({"get_oa_work_order"}),
 }
 _MCP_WRITE_SUBMIT = "io.enterprisemcp/writeRequests/submit"
@@ -156,6 +157,7 @@ class EnterpriseSettings(BaseModel):
     jira_endpoint: str | None = None
     jira_browse_url: str | None = None
     gitlab_endpoint: str | None = None
+    gitlab_read_endpoint: str | None = None
     gitlab_browse_url: str | None = None
     oa_endpoint: str | None = None
     eac_oa_processing_enabled: bool = Field(default=False, strict=True)
@@ -531,17 +533,25 @@ class EnterpriseAccess:
         self.endpoints = {
             kind: _https(
                 endpoint,
-                rf"(?:{_MODERN_MCP_PATH}|/mcp/qwenpaw/{kind})"
-                if kind in _EAC_READ_TOOLS
-                else _MODERN_MCP_PATH,
+                rf"(?:{_MODERN_MCP_PATH}|/mcp/qwenpaw/{kind})",
             )
             for kind, endpoint in (
                 ("jira", settings.jira_endpoint),
-                ("gitlab", settings.gitlab_endpoint),
                 ("oa", settings.oa_endpoint),
             )
             if endpoint is not None
         }
+        self.gitlab_delivery_endpoint = (
+            _https(settings.gitlab_endpoint, _MODERN_MCP_PATH)
+            if settings.gitlab_endpoint is not None
+            else None
+        )
+        if settings.gitlab_read_endpoint is not None:
+            self.endpoints["gitlab"] = _https(
+                settings.gitlab_read_endpoint, r"/mcp/qwenpaw/gitlab"
+            )
+        elif self.gitlab_delivery_endpoint is not None:
+            self.endpoints["gitlab"] = self.gitlab_delivery_endpoint
         if len(settings.instance) > 64 and any(
             self.uses_eac(kind) for kind in self.endpoints
         ):
@@ -944,15 +954,21 @@ class EnterpriseAccess:
         method: str,
         name: str | None,
         params: dict,
+        *,
+        gitlab_delivery: bool = False,
     ):
-        endpoint = self.endpoints.get(service)
+        endpoint = (
+            self.gitlab_delivery_endpoint
+            if gitlab_delivery and service == "gitlab"
+            else self.endpoints.get(service)
+        )
         if endpoint is None:
             raise HTTPException(
                 status_code=404,
                 detail="Enterprise application is not configured",
             )
         request_id = uuid4().hex
-        eac = self.uses_eac(service)
+        eac = endpoint.endswith(f"/mcp/qwenpaw/{service}")
         proof = (
             service == "oa"
             and eac
@@ -1021,6 +1037,8 @@ class EnterpriseAccess:
         service: str,
         name: str,
         arguments: dict,
+        *,
+        gitlab_delivery: bool = False,
     ):
         reply = await self.rpc(
             session,
@@ -1028,6 +1046,7 @@ class EnterpriseAccess:
             "tools/call",
             name,
             {"name": name, "arguments": arguments},
+            gitlab_delivery=gitlab_delivery,
         )
         data = reply.get("structuredContent")
         if not isinstance(data, dict):
@@ -1035,7 +1054,11 @@ class EnterpriseAccess:
                 status_code=502,
                 detail="Invalid MCP tool result",
             )
-        if self.uses_eac(service) and reply.get("isError") is not False:
+        if (
+            not gitlab_delivery
+            and self.uses_eac(service)
+            and reply.get("isError") is not False
+        ):
             code = data.get("code")
             if code in ("ASSET_UNAVAILABLE", "OA_ACCESS_DENIED"):
                 raise HTTPException(403, "Enterprise access denied")
@@ -1196,12 +1219,15 @@ class EnterpriseAccess:
         self,
         session: HubSession,
         project: str,
+        *,
+        gitlab_delivery: bool = False,
     ) -> GitLabProjectSummary:
         data = await self.tool(
             session,
             "gitlab",
             PROJECT_TOOL,
             {"asset_id": project},
+            gitlab_delivery=gitlab_delivery,
         )
         return parse_result(GitLabProjectSummary, data, project)
 

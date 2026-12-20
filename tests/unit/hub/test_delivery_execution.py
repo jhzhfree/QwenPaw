@@ -32,11 +32,35 @@ class SimulatedGateway:
         self.pipelines = {}
 
     def request(self, request):
-        assert request.url.path == "/mcp/acme/gitlab/modern"
         token = request.headers["Authorization"].split()[1]
-        actor = jwt.decode(token, options={"verify_signature": False})["sub"]
+        claims = jwt.decode(token, options={"verify_signature": False})
+        actor = claims["sub"]
         body = json.loads(request.content)
         method, params = body["method"], body["params"]
+        assert claims["aud"] == str(request.url)
+        if request.url.path == "/mcp/qwenpaw/gitlab":
+            assert claims["qwenpaw_instance_id"] == "workspace-test"
+            assert method == "tools/call" and params["name"] == "get_gitlab_project"
+            assert params["arguments"] == {"asset_id": "101"}
+            return httpx.Response(
+                200,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {
+                        "isError": False,
+                        "structuredContent": {
+                            "asset_id": "101",
+                            "name": "Pricing",
+                            "path": "acme/migrated-pricing",
+                            "default_branch": "main",
+                            "archived": False,
+                        },
+                    },
+                },
+            )
+        assert request.url.path == "/mcp/acme/gitlab/modern"
+        assert "qwenpaw_instance_id" not in claims
         if method == "resources/read":
             key = params["uri"].split("=")[1]
             entry = self.approvals[key]
@@ -169,6 +193,7 @@ def test_commit_verify_failure_and_revocation_in_the_task_group(
                 **settings,
                 "project_delivery_enabled": True,
                 "project_delivery_gitlab_execution_enabled": True,
+                "gitlab_read_endpoint": "https://eac.example.test/mcp/qwenpaw/gitlab",
                 "gitlab_browse_url": "https://git.example.test",
             }
         )
@@ -186,6 +211,13 @@ def test_commit_verify_failure_and_revocation_in_the_task_group(
         }
         identities = {name: _create_user(client, name) for name in names}
         headers = {name: _headers(identity[1]) for name, identity in identities.items()}
+        assert (
+            client.get(
+                "/api/hub/enterprise/gitlab/projects/101",
+                headers=headers["dev"],
+            ).raise_for_status().json()["path"]
+            == "acme/migrated-pricing"
+        )
         project, project_input = _project(
             client,
             admin,
