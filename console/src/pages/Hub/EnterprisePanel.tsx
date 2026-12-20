@@ -55,6 +55,7 @@ import { downloadReceipt } from "./pageUtils";
 import EnterpriseGitLab from "./EnterpriseGitLab";
 import EnterpriseProjects from "./EnterpriseProjects";
 import DeliveryWorkbench from "./DeliveryWorkbench";
+import LegacyGatewayArchive from "./LegacyGatewayArchive";
 import EnterpriseSupportCases, {
   EnterpriseAccessSnapshots,
 } from "./EnterpriseSupportCases";
@@ -1402,6 +1403,16 @@ function OAApplicationResult({
   const expiry = approvalDeadline(data.state, data.expires_at);
   return (
     <>
+      {typeof data.archived_at === "string" && (
+        <Tag>{t("hub.legacyArchive.sealed")}</Tag>
+      )}
+      {typeof data.reviewed_at === "string" && (
+        <Typography.Text type="secondary">
+          {t("hub.legacyArchive.reviewedAt", {
+            date: new Date(data.reviewed_at).toLocaleString(),
+          })}
+        </Typography.Text>
+      )}
       {outcome === "APPLIED" && (
         <Alert type="success" message={t("hub.enterprise.oaOutcomeApplied")} />
       )}
@@ -1802,6 +1813,7 @@ function OARequestHistory({
       ? items
       : items.filter((item) => states[item.request_key]?.state === filter);
   const details = result ?? status;
+  const archived = typeof details?.archived_at === "string";
   const selectedState = selection && states[selection.request_key]?.state;
 
   return (
@@ -2025,9 +2037,9 @@ function OARequestHistory({
           )}
           <OAApplicationResult
             data={details}
-            canRequestReconciliation={canRequestReconciliation}
+            canRequestReconciliation={canRequestReconciliation && !archived}
           />
-          {typeof status?.id === "string" && (
+          {(typeof status?.id === "string" || archived) && (
             <Space wrap>
               <Button
                 disabled={busy || formBusy}
@@ -2049,7 +2061,7 @@ function OARequestHistory({
               )}
             </Space>
           )}
-          {canRequestReconciliation &&
+          {!archived && canRequestReconciliation &&
             status?.state === "UNKNOWN" &&
             !status.reconciliation_requested_at && (
               <Button
@@ -2111,7 +2123,7 @@ function OARequestHistory({
                 {t("hub.enterprise.resubmitForApproval")}
               </Button>
             )}
-          {prepareNewRequest && (details?.state === "STALE" ||
+          {!archived && prepareNewRequest && (details?.state === "STALE" ||
             oaReceiptOutcome(details) === "STALE") && (
             <Button
               disabled={busy || formBusy}
@@ -2120,7 +2132,7 @@ function OARequestHistory({
               {t("hub.enterprise.oaPrepareNewRequest")}
             </Button>
           )}
-          {prepareNewRequest && canResubmit &&
+          {!archived && prepareNewRequest && canResubmit &&
             !selection.successor_key &&
             (status?.state === "EXPIRED" ||
               (automaticExecution && status?.state === "WITHDRAWN") ||
@@ -2141,7 +2153,7 @@ function OARequestHistory({
                 )}
               </Button>
             )}
-          {canWithdraw &&
+          {!archived && canWithdraw &&
             (status?.state === "PENDING" || status?.state === "APPROVED") && (
               <Popconfirm
                 key={selection.request_key}
@@ -2176,7 +2188,7 @@ function OARequestHistory({
                 </Button>
               </Popconfirm>
             )}
-          {!gateway && !automaticExecution && (
+          {!gateway && !archived && !automaticExecution && (
             <Button
               type="primary"
               aria-label={t("hub.enterprise.resumeApproved")}
@@ -3296,6 +3308,19 @@ export default function EnterprisePanel({
                 destroyOnHidden: true,
                 children: <DeliveryWorkbench admin={admin} gitlabEnabled={settings.gitlab}
                   gitlabExecution={settings.project_delivery_gitlab_execution_enabled} />,
+              }]
+            : []),
+          ...(admin && settings.legacy_archive_services?.length
+            ? [{
+                key: "legacy-archive",
+                label: t("hub.legacyArchive.title"),
+                destroyOnHidden: true,
+                children: (
+                  <LegacyGatewayArchive
+                    services={settings.legacy_archive_services}
+                    offline={settings.legacy_gateway_offline === true}
+                  />
+                ),
               }]
             : []),
           {

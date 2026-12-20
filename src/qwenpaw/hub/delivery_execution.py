@@ -24,6 +24,7 @@ from .delivery_subtasks import DeliverySubtasks, SpecialistOutput
 from .delivery_workflow import Summary, UserId, WorkMessage
 from .eac_oa import EACApprovalStatus
 from .enterprise import EnterpriseAccess
+from .gateway_archive import LegacyArchives
 from .gitlab import (
     TEST_CHANGE_APPROVAL,
     TEST_CHANGE_COMMIT,
@@ -74,6 +75,7 @@ _RECOVERABLE = {
     "invalid_gateway_receipt",
     "gateway_handoff_ready",
 }
+_ARCHIVED_UNCERTAIN = {"legacy_reconciliation_required", "legacy_reconciled"}
 _ACTIVE = ("preparing", "submit", "approval", "pipeline")
 _POLL_SECONDS = 5
 _LEASE_SECONDS = 120
@@ -143,12 +145,17 @@ class _Edit(BaseModel):
 
 class DeliveryExecutions:
     def __init__(
-        self, subtasks: DeliverySubtasks, access: EnterpriseAccess, cipher: Fernet
+        self,
+        subtasks: DeliverySubtasks,
+        access: EnterpriseAccess,
+        cipher: Fernet,
+        legacy_archives: LegacyArchives | None = None,
     ):
         self.subtasks = subtasks
         self.delivery = subtasks.delivery
         self.access = access
         self.cipher = cipher
+        self.legacy_archives = legacy_archives
         self._pin_existing_runs()
 
     @staticmethod
@@ -246,6 +253,37 @@ class DeliveryExecutions:
                 items.append(item)
             return {"items": items}
 
+    def receipt(
+        self, project: str, work: str, run_id: str, actor: HubUser
+    ) -> dict:
+        with self.delivery._connect() as db:
+            db.execute("BEGIN")
+            self.delivery._require_roles(db, project, actor)
+            self.delivery._work(db, project, work)
+            run = db.execute(
+                _RUN_FIELDS
+                + _RUN_CONTEXT
+                + "WHERE t.run_id = ? AND s.work_id = ?",
+                (run_id, work),
+            ).fetchone()
+        if run is None:
+            raise HTTPException(404, "GitLab test run unavailable")
+        result = self._public(run)
+        if self.legacy_archives is not None:
+            archived = self.legacy_archives.get(
+                "gitlab", run["requested_by"], run_id
+            )
+            if archived is not None:
+                result["legacy_archive"] = {
+                    "captured_at": archived["captured_at"],
+                    "approval_id": archived["approval"]["id"],
+                    "approval_state": archived["approval"]["state"],
+                    "receipt": archived["approval"].get("receipt"),
+                    "outcome": archived["outcome"],
+                    "reviewed_at": archived["reviewed_at"],
+                }
+        return result
+
     def start(
         self, project: str, work: str, body: TestRunRequest, actor: HubUser
     ) -> dict:
@@ -284,6 +322,7 @@ class DeliveryExecutions:
                         409, "The test delivery request key is already in use"
                     )
                 return self._public(existing)
+            blocked_replays = _RECOVERABLE | _ARCHIVED_UNCERTAIN
             if (
                 body.source_run is not None
                 and db.execute(
@@ -302,9 +341,9 @@ class DeliveryExecutions:
                     "SELECT 1 FROM hub_delivery_test_runs WHERE source_run = ? "
                     "AND (observe_only = 1 OR handoff_approval_id IS NOT NULL) "
                     "AND (state IN ('submit','approval','pipeline') OR reason IN ("
-                    + ",".join("?" for _ in _RECOVERABLE)
+                    + ",".join("?" for _ in blocked_replays)
                     + ") OR reason = 'access_changed') LIMIT 1",
-                    (body.source_run, *_RECOVERABLE),
+                    (body.source_run, *blocked_replays),
                 ).fetchone()
                 is not None
             ):
@@ -1010,6 +1049,24 @@ class DeliveryExecutions:
         return args
 
     async def _legacy_approval(self, run, session: HubSession) -> dict:
+        archived = await run_in_threadpool(self._archived_legacy, run)
+        if archived is not None:
+            if archived["needs_review"]:
+                raise HTTPException(
+                    409,
+                    "The archived outcome does not release the original approval",
+                )
+            return archived["approval"]
+        return await self._read_legacy_approval(run, session)
+
+    def _archived_legacy(self, run) -> dict | None:
+        if self.legacy_archives is None or run["eac_endpoint"] is not None:
+            return None
+        return self.legacy_archives.get(
+            "gitlab", run["requested_by"], run["run_id"]
+        )
+
+    async def _read_legacy_approval(self, run, session: HubSession) -> dict:
         uri = f"emp://write-requests/status?key={UUID(run['run_id'])}"
         origin = run["legacy_endpoint"]
         if origin is None:
@@ -1028,6 +1085,118 @@ class DeliveryExecutions:
             else None,
         )
         return json.loads(reply["contents"][0]["text"])
+
+    def _archive_run(self, run_id: str):
+        with self.delivery._connect() as db:
+            row = db.execute(
+                _RUN_FIELDS + _RUN_CONTEXT + "WHERE t.run_id = ?",
+                (run_id,),
+            ).fetchone()
+            if row is None:
+                raise HTTPException(404, "Original GitLab run unavailable")
+            return dict(row)
+
+    async def capture_legacy(self, row) -> tuple[dict, bool]:
+        run = await run_in_threadpool(self._archive_run, row["request_key"])
+        # A handoff retains the legacy approval separately from its EAC successor.
+        original = {
+            **run,
+            "eac_endpoint": None,
+            "observe_only": 1,
+            "approval_id": run["handoff_approval_id"]
+            or (run["approval_id"] if run["eac_endpoint"] is None else None),
+            "legacy_endpoint": self.access.archive_endpoint(
+                "gitlab", "legacy"
+            ),
+        }
+        approval = {
+            "id": original["approval_id"],
+            "asset": run["asset_id"],
+            "tool": _WRITE[run["mode"]],
+            "state": "UNKNOWN",
+        }
+        evidence = json.loads(run["evidence_json"])
+        try:
+            if (
+                run["eac_endpoint"] is None
+                and evidence.get("approval_state") == "SUCCEEDED"
+            ):
+                receipt = {
+                    "asset_id": run["asset_id"],
+                    "branch": evidence["branch"],
+                    "commit": evidence["commit"],
+                }
+                if run["mode"] == "verify":
+                    receipt["pipeline_id"] = evidence["pipeline_id"]
+                data = {**approval, "state": "SUCCEEDED", "receipt": receipt}
+            else:
+                session = await run_in_threadpool(
+                    self._session, run, run["asset_id"]
+                )
+                data = await self._read_legacy_approval(original, session)
+            identifier = self._checked_approval(
+                original, data, approval["tool"]
+            )
+            approval.update(id=identifier, state=data["state"])
+            if data["state"] == "RECONCILED" and data.get(
+                "reconciliation"
+            ) in ("APPLIED", "NOT_APPLIED"):
+                approval["reconciliation"] = data["reconciliation"]
+            if data["state"] == "SUCCEEDED":
+                args = await run_in_threadpool(self._run_arguments, original)
+                self._receipt(original, data["receipt"], args, identifier)
+                receipt = data["receipt"]
+                approval["receipt"] = {
+                    field: receipt[field]
+                    for field in (
+                        "asset_id",
+                        "branch",
+                        "commit",
+                        "pipeline_id",
+                    )
+                    if field in receipt
+                }
+        except (
+            HTTPException,
+            InvalidToken,
+            KeyError,
+            IndexError,
+            TypeError,
+            ValueError,
+        ):
+            return {"approval": {**approval, "state": "UNKNOWN"}}, True
+        settled = (
+            self._legacy_released(approval)
+            or approval["state"] == "REJECTED"
+            or "receipt" in approval
+        )
+        return {"approval": approval}, not settled
+
+    def review_legacy(self, db, run_id: str, outcome: str) -> None:
+        if (
+            outcome == "NOT_APPLIED"
+            and db.execute(
+                "SELECT 1 FROM hub_delivery_test_runs WHERE run_id = ? AND eac_endpoint IS NULL "
+                "AND json_extract(evidence_json, '$.approval_state') = 'SUCCEEDED'",
+                (run_id,),
+            ).fetchone()
+        ):
+            raise HTTPException(
+                409, "An authoritative GitLab receipt is already recorded"
+            )
+        row = db.execute(
+            "UPDATE hub_delivery_test_runs SET state = 'blocked', reason = 'legacy_reconciled', "
+            "observe_only = 1, payload = NULL, evidence_json = json_set(evidence_json, '$.manual_outcome', ?), "
+            "next_check = 0, updated_at = ? WHERE run_id = ? AND eac_endpoint IS NULL "
+            "AND state NOT IN ('succeeded','failed','pipeline') RETURNING *",
+            (outcome, utc_now(), run_id),
+        ).fetchone()
+        if row is not None:
+            context = db.execute(
+                "SELECT s.work_id, s.source_revision FROM hub_delivery_subtasks s WHERE subtask_id = ?",
+                (row["subtask_id"],),
+            ).fetchone()
+            self._publish(db, {**dict(row), **dict(context)})
 
     async def _legacy_pipeline(
         self, run, session: HubSession, evidence: dict
@@ -1167,9 +1336,22 @@ class DeliveryExecutions:
             )
 
     async def _advance_legacy(self, run: dict, session: HubSession) -> None:
+        archived = await run_in_threadpool(self._archived_legacy, run)
+        if archived is not None and archived["needs_review"]:
+            await run_in_threadpool(
+                self._update,
+                run,
+                "blocked",
+                reason="legacy_reconciliation_required",
+            )
+            return
         args = self._run_arguments(run)
         tool = _WRITE[run["mode"]]
-        if run["state"] == "submit" and not run["observe_only"]:
+        if (
+            archived is None
+            and run["state"] == "submit"
+            and not run["observe_only"]
+        ):
             reply = await self.access.rpc(
                 session,
                 "gitlab",
@@ -1203,10 +1385,18 @@ class DeliveryExecutions:
                 evidence={"approval_state": data["state"]},
             )
             return
-        data = await self._legacy_approval(run, session)
+        data = (
+            archived["approval"]
+            if archived is not None
+            else await self._read_legacy_approval(run, session)
+        )
         approval = self._checked_approval(run, data, tool)
         status = data["state"]
-        if status == "APPROVED" and not run["observe_only"]:
+        if (
+            archived is None
+            and status == "APPROVED"
+            and not run["observe_only"]
+        ):
             session = await run_in_threadpool(
                 self._session, run, run["asset_id"]
             )

@@ -58,6 +58,7 @@ from .employee_preferences import (
     JiraBookmarkStore,
     KnowledgePresetStore,
 )
+from .gateway_archive import LegacyArchives, legacy_archive_router
 from .gitlab import (
     GITLAB_TOOL_FLAGS,
     TEST_CHANGE_APPROVAL,
@@ -139,6 +140,9 @@ _OA_STATES = (
 _OA_DEADLINE = TypeAdapter(AwareDatetime)
 OrderId = Annotated[str, StringConstraints(pattern=_ID)]
 OAGateway = Literal["legacy", "eac"]
+LegacyOAReceiptId = Annotated[
+    str, StringConstraints(min_length=1, max_length=36)
+]
 Project = Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]{0,49}$")]
 KnowledgeBaseId = Annotated[str, StringConstraints(pattern=_BASE)]
 JiraIssueId = Annotated[str, StringConstraints(pattern=_PROJECT_ITEM_ID)]
@@ -173,6 +177,7 @@ class GatewayCutover(BaseModel):
     gitlab: GatewayPair | None = None
     eac_gitlab_change: str | None = None
     eac_gitlab_test: str | None = None
+    legacy_offline: bool = Field(default=False, strict=True)
 
 
 class EnterpriseSettings(BaseModel):
@@ -462,7 +467,7 @@ class OAStatusQuery(BaseModel):
 
 class OAStatusReceipt(BaseModel):
     request_key: UUID4
-    approval_id: UUID | EACInvocationId
+    approval_id: UUID | EACInvocationId | None
     order_id: OrderId
     action: Literal["COMPLETE", "RETURN"]
     expected_version: int
@@ -471,9 +476,20 @@ class OAStatusReceipt(BaseModel):
     expires_at: AwareDatetime | None = None
     reconciliation: Literal["APPLIED", "NOT_APPLIED"] | None = None
     receipt_outcome: Literal["APPLIED", "STALE"] | None = None
-    receipt_id: EACReceiptId | None = None
+    receipt_id: EACReceiptId | LegacyOAReceiptId | None = None
     events: list[OATimelineEvent] | None = None
     gateway: OAGateway | None = None
+    archived_at: AwareDatetime | None = None
+    original_state: str | None = None
+    reviewed_at: AwareDatetime | None = None
+
+
+class LegacyOAReceipt(BaseModel):
+    asset_id: OrderId
+    status: Literal["PENDING", "COMPLETED", "RETURNED"]
+    version: int = Field(strict=True, ge=1, le=1_000_000_000)
+    outcome: Literal["APPLIED", "STALE"]
+    receipt_id: LegacyOAReceiptId
 
 
 def _matching_oa_status(status: dict, order_id: str) -> bool:
@@ -619,8 +635,29 @@ class EnterpriseAccess:
         )
         self.cutover_pairs: dict[str, tuple[str, str]] = {}
         self.cutover_delivery: dict[str, str] = {}
+        self.legacy_offline = (
+            settings.gateway_cutover is not None
+            and settings.gateway_cutover.legacy_offline
+        )
         if settings.gateway_cutover is not None:
             self._configure_cutover(settings.gateway_cutover)
+        if self.legacy_offline and (
+            not self.cutover_pairs.keys() & {"oa", "gitlab"}
+            or any(not self.uses_eac(service) for service in self.endpoints)
+            or (
+                "oa" in self.cutover_pairs
+                and not settings.eac_oa_processing_enabled
+            )
+            or (
+                settings.project_delivery_gitlab_execution_enabled
+                and not (
+                    self.gitlab_change_endpoint and self.gitlab_test_endpoint
+                )
+            )
+        ):
+            raise ValueError(
+                "Legacy retirement requires cutover mappings and active EAC routes"
+            )
         if (
             self.gitlab_test_endpoint or self.gitlab_change_endpoint
         ) and key.key_size > 4096:
@@ -1166,6 +1203,10 @@ class EnterpriseAccess:
                 status_code=404,
                 detail="Enterprise application is not configured",
             )
+        if self.legacy_offline and not endpoint.endswith(
+            f"/mcp/qwenpaw/{service}"
+        ):
+            raise HTTPException(503, "The legacy gateway is offline")
         request_id = uuid4().hex
         eac = endpoint.endswith(f"/mcp/qwenpaw/{service}")
         if gitlab_scope is not None and not (
@@ -1719,6 +1760,10 @@ def enterprise_router(
     vault: TenantCredentialVault,
     operations: HubOperationsStore,
     *,
+    legacy_archives: LegacyArchives | None = None,
+    require_admin=None,
+    capture_gitlab=None,
+    publish_gitlab=None,
     gitlab_run_policy: Callable[
         [
             HubUser,
@@ -2195,9 +2240,164 @@ def enterprise_router(
             detail="Invalid OA resource response",
         )
 
+    async def sealed_oa(
+        key: str,
+        session: HubSession,
+        gateway: OAGateway | None = None,
+    ) -> dict | None:
+        if (
+            legacy_archives is None
+            or (gateway or active_oa_gateway) != "legacy"
+        ):
+            return None
+        return await run_in_threadpool(
+            legacy_archives.get,
+            "oa",
+            session.user.user_id,
+            key,
+        )
+
+    async def reject_sealed_oa(
+        key: str,
+        session: HubSession,
+        asset: str | None = None,
+        version: int | None = None,
+    ) -> None:
+        if legacy_oa and await run_in_threadpool(
+            request_store().sealed,
+            session.user.user_id,
+            key,
+            asset,
+            version,
+        ):
+            raise HTTPException(
+                409, "The original OA application is sealed in the archive"
+            )
+
+    async def capture_legacy(service, row) -> tuple[dict, bool]:
+        if service == "gitlab":
+            if capture_gitlab is None:
+                raise HTTPException(
+                    409, "Enable GitLab test delivery to collect its archive"
+                )
+            return await capture_gitlab(row)
+        original = {
+            "tool": "process_oa_work_order",
+            "asset": row["asset"],
+            "state": "UNKNOWN",
+        }
+        user = await run_in_threadpool(
+            auth.current_workload_user, row["owner_user_id"]
+        )
+        if user is None:
+            return {"approval": original}, True
+        endpoint = access.archive_endpoint("oa", "legacy")
+        session = HubSession(user, int(time.time()) + 60)
+        key = row["request_key"]
+        try:
+            status = await oa_resource(
+                f"emp://write-requests/status?key={key}",
+                session,
+                endpoint,
+            )
+            if (
+                not _matching_oa_status(status, row["asset"])
+                or status["state"] not in _OA_STATES
+            ):
+                raise ValueError(
+                    "Original OA approval does not match the request"
+                )
+            original.update(id=str(UUID(status["id"])), state=status["state"])
+            if status.get("expires_at"):
+                original["expires_at"] = _OA_DEADLINE.validate_python(
+                    status["expires_at"]
+                ).isoformat()
+            if status["state"] == "RECONCILED" and status.get(
+                "reconciliation"
+            ) in ("APPLIED", "NOT_APPLIED"):
+                original["reconciliation"] = status["reconciliation"]
+        except (
+            HTTPException,
+            ValidationError,
+            KeyError,
+            TypeError,
+            ValueError,
+        ):
+            return {"approval": {**original, "state": "UNKNOWN"}}, True
+
+        if original["state"] == "SUCCEEDED":
+            try:
+                receipt = LegacyOAReceipt.model_validate(status.get("receipt"))
+                arguments = await stored_oa_arguments(key, session, "legacy")
+                expected_status = (
+                    "COMPLETED"
+                    if arguments["action"] == "COMPLETE"
+                    else "RETURNED"
+                )
+                if receipt.asset_id == row["asset"] and (
+                    receipt.outcome == "STALE"
+                    or (
+                        receipt.status == expected_status
+                        and receipt.version > arguments["expected_version"]
+                    )
+                ):
+                    original["receipt"] = receipt.model_dump()
+            except (HTTPException, ValidationError):
+                pass
+        data = {"approval": original}
+        if access.settings.oa_timeline_enabled:
+            try:
+                timeline = await oa_resource(
+                    f"emp://write-requests/timeline?key={key}",
+                    session,
+                    endpoint,
+                )
+                if (
+                    _matching_oa_status(timeline, row["asset"])
+                    and str(UUID(timeline["id"])) == original["id"]
+                ):
+                    data["events"] = OATimeline.model_validate(
+                        timeline
+                    ).model_dump(mode="json")["events"]
+            except (
+                HTTPException,
+                ValidationError,
+                KeyError,
+                TypeError,
+                ValueError,
+            ):
+                pass
+        settled = (
+            original["state"]
+            in ("REJECTED", "EXPIRED", "WITHDRAWN", "CANCELLED")
+            or (
+                original["state"] == "RECONCILED"
+                and original.get("reconciliation") == "NOT_APPLIED"
+            )
+            or "receipt" in original
+        )
+        return data, not settled
+
     async def oa_status(
         request_key: str, session: HubSession, gateway: OAGateway | None = None
     ) -> dict:
+        archived = await sealed_oa(request_key, session, gateway)
+        if archived is not None:
+            approval = archived["approval"]
+            result = {
+                **approval,
+                "archived_at": archived["captured_at"],
+                "original_state": approval["state"],
+            }
+            if archived["outcome"] is not None:
+                result.update(
+                    state="RECONCILED",
+                    reconciliation=archived["outcome"],
+                    reviewed_at=archived["reviewed_at"],
+                )
+            elif archived["needs_review"]:
+                result.update(state="UNKNOWN", reconciliation=None)
+            return result
         endpoint = oa_history_endpoint(gateway)
         uses_eac = eac_processing if endpoint is None else gateway == "eac"
         if uses_eac:
@@ -2230,6 +2430,14 @@ def enterprise_router(
     ) -> OATimeline:
         if not access.settings.oa_timeline_enabled:
             raise HTTPException(404, "OA request timeline is not enabled")
+        archived = await sealed_oa(key, session, gateway)
+        if archived is not None:
+            if "events" not in archived:
+                raise HTTPException(
+                    404,
+                    "The original OA timeline was unavailable at collection",
+                )
+            return OATimeline.model_validate({"events": archived["events"]})
         endpoint = oa_history_endpoint(gateway)
         uses_eac = eac_processing if endpoint is None else gateway == "eac"
         if uses_eac:
@@ -2306,6 +2514,7 @@ def enterprise_router(
                     ) or (
                         state == "RECONCILED"
                         and original.get("reconciliation") == "NOT_APPLIED"
+                        and original.get("reviewed_at") is None
                     ):
                         cleared.add(row["sequence"])
             return await run_in_threadpool(
@@ -2399,6 +2608,16 @@ def enterprise_router(
                 else {}
             ),
             "oa": "oa" in access.endpoints,
+            **(
+                {"legacy_archive_services": list(legacy_archives.scopes)}
+                if legacy_archives
+                else {}
+            ),
+            **(
+                {"legacy_gateway_offline": True}
+                if access.legacy_offline
+                else {}
+            ),
             **(
                 {"oa_history_gateway": archive_oa_gateway}
                 if archive_history is not None
@@ -2803,6 +3022,10 @@ def enterprise_router(
         arguments = {"asset_id": order_id, **body.model_dump(mode="json")}
         if archive_history is not None and legacy_oa:
             await persist_oa_arguments(session, arguments)
+        elif legacy_oa:
+            await reject_sealed_oa(
+                str(body.request_key), session, order_id, body.expected_version
+            )
         return await access.tool(
             session,
             "oa",
@@ -2861,6 +3084,7 @@ def enterprise_router(
         session: HubSession,
         retry_of: str,
     ) -> dict:
+        await reject_sealed_oa(retry_of, session)
         if not oa_submit_only:
             raise HTTPException(404, "Linked OA reapplication is not enabled")
         new_key = str(body.request_key)
@@ -3032,6 +3256,7 @@ def enterprise_router(
         if (
             not _matching_oa_status(current, summary["order_id"])
             or state not in _OA_STATES
+            or (current.get("id") is None and not current.get("archived_at"))
         ):
             raise HTTPException(502, "OA status does not match the request")
         receipt = current.get("receipt")
@@ -3056,10 +3281,17 @@ def enterprise_router(
                     if state == "SUCCEEDED" and isinstance(receipt, dict)
                     else None
                 ),
-                receipt_id=current.get("receipt_id")
-                if (gateway or active_oa_gateway) == "eac"
-                else None,
+                receipt_id=(
+                    current.get("receipt_id")
+                    if (gateway or active_oa_gateway) == "eac"
+                    else receipt.get("receipt_id")
+                    if current.get("archived_at") and receipt
+                    else None
+                ),
                 gateway=gateway,
+                archived_at=current.get("archived_at"),
+                original_state=current.get("original_state"),
+                reviewed_at=current.get("reviewed_at"),
             )
         except ValidationError as error:
             raise HTTPException(502, "Invalid OA status receipt") from error
@@ -3197,6 +3429,7 @@ def enterprise_router(
         session: HubSession = Depends(require_session),
     ):
         require_current_oa(gateway)
+        await reject_sealed_oa(str(request_key), session)
         if not oa_submit_only:
             raise HTTPException(404, "OA approval resubmission is not enabled")
         response.headers["Cache-Control"] = "private, no-store"
@@ -3212,6 +3445,7 @@ def enterprise_router(
         session: HubSession = Depends(require_session),
     ):
         require_current_oa(gateway)
+        await reject_sealed_oa(str(request_key), session)
         if not oa_withdrawal:
             raise HTTPException(404, "OA approval withdrawal is not enabled")
         response.headers["Cache-Control"] = "private, no-store"
@@ -3270,6 +3504,7 @@ def enterprise_router(
         session: HubSession = Depends(require_session),
     ) -> OAReconciliationRequestResult:
         require_current_oa(gateway)
+        await reject_sealed_oa(str(request_key), session)
         if not oa_reconciliation:
             raise HTTPException(
                 404,
@@ -3336,6 +3571,7 @@ def enterprise_router(
         session: HubSession = Depends(require_session),
     ):
         require_current_oa(gateway)
+        await reject_sealed_oa(str(request_key), session)
         key = str(request_key)
         arguments = await stored_oa_arguments(key, session)
         current = await oa_status(key, session)
@@ -3359,4 +3595,10 @@ def enterprise_router(
             arguments,
         )
 
+    if legacy_archives is not None and require_admin is not None:
+        router.include_router(
+            legacy_archive_router(
+                legacy_archives, require_admin, capture_legacy, publish_gitlab
+            )
+        )
     return router

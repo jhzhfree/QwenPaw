@@ -118,6 +118,17 @@ def delivery_router(groups: DeliveryGroups, require_user, require_admin) -> APIR
     def test_runs(project_id: ProjectId, work_id: ProjectId, user: HubUser = Depends(require_user)):
         return test_executor().list(project_id, work_id, user)
 
+    @router.get(group + "/test-runs/{run_id}/receipt")
+    def test_run_receipt(
+        project_id: ProjectId,
+        work_id: ProjectId,
+        run_id: ProjectId,
+        response: Response,
+        user: HubUser = Depends(require_user),
+    ):
+        response.headers["Cache-Control"] = "private, no-store"
+        return test_executor().receipt(project_id, work_id, run_id, user)
+
     @router.post(group + "/test-runs", status_code=202)
     def start_test_run(
         project_id: ProjectId, work_id: ProjectId, body: TestRunRequest,

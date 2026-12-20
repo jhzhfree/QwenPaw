@@ -54,6 +54,31 @@ class OARequestStore:
             raise OARequestDataError("OA request data unavailable") from error
         raise OARequestDataError("OA request data unavailable")
 
+    def _sealed(
+        self, db, owner: str, key: str, asset: str | None, version: int | None
+    ) -> bool:
+        return (
+            db.execute(
+                "SELECT 1 FROM hub_oa_requests o JOIN hub_gateway_archive a "
+                "ON a.service = 'oa' AND a.service_scope = o.service_scope "
+                "AND a.owner_user_id = o.owner_user_id AND a.request_key = o.request_key "
+                "WHERE o.owner_user_id = ? AND o.service_scope = ? AND a.sealed_at IS NOT NULL "
+                "AND (o.request_key = ? OR (o.order_id = ? AND o.expected_version = ?)) LIMIT 1",
+                (*self._identity(owner, key), asset, version),
+            ).fetchone()
+            is not None
+        )
+
+    def sealed(
+        self,
+        owner: str,
+        key: str,
+        asset: str | None = None,
+        version: int | None = None,
+    ) -> bool:
+        with connect_hub_database(self.database) as db:
+            return self._sealed(db, owner, key, asset, version)
+
     def save(
         self,
         owner: str,
@@ -71,6 +96,16 @@ class OARequestStore:
         )
         with connect_hub_database(self.database) as db:
             db.execute("BEGIN IMMEDIATE")
+            if self._sealed(
+                db,
+                owner,
+                arguments["request_key"],
+                arguments["asset_id"],
+                arguments["expected_version"],
+            ):
+                raise OARequestConflict(
+                    "The original OA application is sealed in the archive"
+                )
             if archive is not None:
                 for row in archive._conflicts(db, owner, arguments):
                     if (

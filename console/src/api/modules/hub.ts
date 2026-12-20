@@ -268,6 +268,14 @@ export interface DeliveryTestRun {
   observe_only?: boolean;
   can_migrate?: boolean;
   can_reconcile?: boolean;
+  legacy_archive?: {
+    captured_at: string;
+    approval_id: string | null;
+    approval_state: string;
+    receipt: { branch: string; commit: string; pipeline_id?: string } | null;
+    outcome: ArchiveOutcome | null;
+    reviewed_at: string | null;
+  };
   reason: string | null;
   updated_at: string;
   evidence: {
@@ -276,6 +284,7 @@ export interface DeliveryTestRun {
     commit?: string;
     pipeline_id?: string;
     monitor_gateway?: "legacy" | "eac";
+    manual_outcome?: ArchiveOutcome;
     unit_state?: string;
     deploy_state?: string;
     environment?: string;
@@ -546,6 +555,26 @@ export type HubEmployeeEnterpriseService = Exclude<
 >;
 
 export type HubOAGateway = "legacy" | "eac";
+
+export type LegacyArchiveService = "oa" | "gitlab";
+export type ArchiveOutcome = "APPLIED" | "NOT_APPLIED";
+export interface LegacyArchivePage {
+  total: number;
+  captured: number;
+  sealed: number;
+  pending_review: number;
+  next_cursor: number | null;
+  items: {
+    sequence: number;
+    request_key: string;
+    asset: string;
+    approval?: { id?: string | null; state: string };
+    sealed_at: string | null;
+    needs_review: number | null;
+    outcome: ArchiveOutcome | null;
+    evidence_reference: string | null;
+  }[];
+}
 
 export interface HubEnterpriseCheck<
   Service extends HubEnterpriseService = HubEnterpriseService,
@@ -1145,6 +1174,8 @@ export const hubApi = {
       oa: boolean;
       oa_read_only?: boolean;
       oa_history_gateway?: HubOAGateway;
+      legacy_archive_services?: LegacyArchiveService[];
+      legacy_gateway_offline?: boolean;
       eac_oa_processing_enabled?: boolean;
       oa_submit_only_enabled?: boolean;
       oa_withdrawal_enabled?: boolean;
@@ -1161,6 +1192,24 @@ export const hubApi = {
       client_id: string;
       issuer: string;
     }>("/hub/enterprise"),
+  legacyArchive: (service: LegacyArchiveService, after = 0, reviewOnly = false) =>
+    request<LegacyArchivePage>(
+      `/hub/admin/enterprise/legacy-archive/${service}?after=${after}&review_only=${reviewOnly}`,
+    ),
+  collectLegacyArchive: (service: LegacyArchiveService, after: number) =>
+    request<{ processed: number; next_cursor: number | null }>(
+      `/hub/admin/enterprise/legacy-archive/${service}/collect?after=${after}`,
+      { method: "POST" },
+    ),
+  reconcileLegacyArchive: (
+    service: LegacyArchiveService,
+    sequence: number,
+    body: { outcome: ArchiveOutcome; evidence_reference: string },
+  ) =>
+    request<{ outcome: ArchiveOutcome; reviewed_at: string }>(
+      `/hub/admin/enterprise/legacy-archive/${service}/${sequence}/reconcile`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
   enterpriseProjects: () =>
     request<{ items: HubEnterpriseProject[] }>(projectPath),
   deliveryTeam: (project: string) =>
@@ -1213,6 +1262,10 @@ export const hubApi = {
     request<{ items: DeliverySubtask[] }>(`${deliveryWorkPath(project, work)}/group/subtasks`),
   deliveryTestRuns: (project: string, work: string, signal?: AbortSignal) =>
     request<{ items: DeliveryTestRun[] }>(`${deliveryWorkPath(project, work)}/group/test-runs`, { signal }),
+  deliveryTestReceipt: (project: string, work: string, runId: string) =>
+    request<DeliveryTestRun>(
+      `${deliveryWorkPath(project, work)}/group/test-runs/${encodeURIComponent(runId)}/receipt`,
+    ),
   startDeliveryTestRun: (project: string, work: string, input: DeliveryTestRunInput) =>
     request<DeliveryTestRun>(`${deliveryWorkPath(project, work)}/group/test-runs`, {
       method: "POST", body: JSON.stringify(input),

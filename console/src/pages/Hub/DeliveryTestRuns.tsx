@@ -28,6 +28,7 @@ const key = "hub.deliveryTestRuns";
 export function TestRunReceipt({ run }: { run: DeliveryTestRun }) {
   const { t } = useTranslation();
   const evidence = run.evidence;
+  const archive = run.legacy_archive;
   const color =
     run.state === "succeeded"
       ? "green"
@@ -43,12 +44,35 @@ export function TestRunReceipt({ run }: { run: DeliveryTestRun }) {
         </Typography.Text>
         <Tag color={color}>{t(`${key}.states.${run.state}`)}</Tag>
         {run.observe_only && <Tag>{t(`${key}.observationOnly`)}</Tag>}
+        {archive && <Tag>{t("hub.legacyArchive.sealed")}</Tag>}
+        {(archive?.outcome ?? evidence.manual_outcome) && (
+          <Tag color="blue">
+            {t(`hub.legacyArchive.outcomes.${archive?.outcome ?? evidence.manual_outcome}`)}
+          </Tag>
+        )}
         {approval && run.state === "approval" && (
           <Tag>
             {t(`${key}.approvals.${approval}`, { defaultValue: approval })}
           </Tag>
         )}
       </Space>
+      <Typography.Text type="secondary" copyable={{ text: run.run_id }}>
+        {t(`${key}.runId`)} · {run.run_id}
+      </Typography.Text>
+      {archive?.approval_id && archive.approval_id !== run.approval_id && (
+        <Typography.Text type="secondary" copyable={{ text: archive.approval_id }}>
+          {t(`${key}.priorApproval`)} · {archive.approval_id}
+        </Typography.Text>
+      )}
+      {archive?.receipt && !evidence.branch && (
+        <>
+          <Typography.Text copyable>{archive.receipt.branch}</Typography.Text>
+          <Typography.Text copyable>{archive.receipt.commit}</Typography.Text>
+          {archive.receipt.pipeline_id && (
+            <Typography.Text>{t(`${key}.pipeline`)} #{archive.receipt.pipeline_id}</Typography.Text>
+          )}
+        </>
+      )}
       {run.file_path && (
         <Typography.Text code>
           {run.file_path}:{run.first_line}
@@ -160,6 +184,9 @@ export default function DeliveryTestRuns({
   const [submitError, setSubmitError] = useState("");
   const [recovering, setRecovering] = useState<string>();
   const [recoveryError, setRecoveryError] = useState("");
+  const [receipt, setReceipt] = useState<DeliveryTestRun>();
+  const [receiptBusy, setReceiptBusy] = useState(false);
+  const [receiptError, setReceiptError] = useState("");
   const attempt = useRef<{ request: string; id: string }>();
   const submitting = useRef(false);
   const modes: DeliveryTestMode[] = [];
@@ -248,6 +275,25 @@ export default function DeliveryTestRuns({
       setRecoveryError(error instanceof Error ? error.message : String(error));
     } finally {
       setRecovering(undefined);
+    }
+  }
+
+  async function findReceipt(value: string) {
+    const runId = value.trim();
+    if (!/^[0-9a-f]{32}$/.test(runId)) {
+      setReceiptError(t(`${key}.invalidRunId`));
+      setReceipt(undefined);
+      return;
+    }
+    setReceiptBusy(true);
+    setReceiptError("");
+    setReceipt(undefined);
+    try {
+      setReceipt(await hubApi.deliveryTestReceipt(project, work, runId));
+    } catch (error) {
+      setReceiptError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setReceiptBusy(false);
     }
   }
 
@@ -353,6 +399,16 @@ export default function DeliveryTestRuns({
           </Form>
         )}
         {!assets.length && <Alert type="info" message={t(`${key}.noAsset`)} />}
+        <Input.Search
+          aria-label={t(`${key}.runId`)}
+          placeholder={t(`${key}.runId`)}
+          enterButton={t(`${key}.findReceipt`)}
+          loading={receiptBusy}
+          maxLength={32}
+          onSearch={(value) => void findReceipt(value)}
+        />
+        {receiptError && <Alert type="error" message={receiptError} />}
+        {receipt && <TestRunReceipt run={receipt} />}
         {loadError && <Alert type="error" message={loadError} />}
         {recoveryError && <Alert type="error" message={recoveryError} />}
         <List

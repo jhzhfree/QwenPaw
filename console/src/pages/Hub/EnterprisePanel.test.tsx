@@ -16,6 +16,8 @@ vi.mock("../../api/modules/agents", () => ({
 vi.mock("../../api/modules/hub", () => ({
   hubApi: {
     enterpriseSettings: vi.fn(),
+    legacyArchive: vi.fn(),
+    reconcileLegacyArchive: vi.fn(),
     enterpriseQuery: vi.fn(),
     enterpriseProjects: vi.fn(),
     enterpriseProjectSessions: vi.fn(),
@@ -67,6 +69,47 @@ vi.mock("../../api/modules/hub", () => ({
     enterpriseRequestOAReconciliation: vi.fn(),
   },
 }));
+
+it("records an administrator's manual outcome for an archived approval", async () => {
+  const key = "hub.legacyArchive";
+  vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({
+    knowledge: false, jira: false, oa: false,
+    client_id: "archive-fixture", issuer: "https://hub.example.test/identity",
+    legacy_archive_services: ["oa"], legacy_gateway_offline: true,
+  });
+  const entry = {
+    sequence: 71, request_key: "original-request", asset: "PLAT-43",
+    approval: { id: "original-approval", state: "UNKNOWN" },
+    sealed_at: "2026-12-22T08:00:00Z", needs_review: 1,
+    outcome: null, evidence_reference: null,
+  };
+  const page = { total: 1, captured: 1, sealed: 1, pending_review: 1, next_cursor: null };
+  vi.mocked(hubApi.legacyArchive)
+    .mockResolvedValueOnce({ ...page, items: [entry] })
+    .mockResolvedValue({
+      ...page, pending_review: 0,
+      items: [{ ...entry, outcome: "APPLIED", evidence_reference: "OA-audit-72" }],
+    });
+  vi.mocked(hubApi.reconcileLegacyArchive).mockResolvedValue({
+    outcome: "APPLIED", reviewed_at: "2026-12-22T09:00:00Z",
+  });
+
+  render(<EnterprisePanel revision={0} admin />);
+  fireEvent.click(await screen.findByRole("tab", { name: `${key}.title` }));
+  expect(await screen.findByText("original-approval")).toBeVisible();
+  expect(screen.queryByRole("button", { name: `${key}.collect` })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: `${key}.review` }));
+  fireEvent.mouseDown(screen.getByRole("combobox", { name: `${key}.outcome` }));
+  fireEvent.click(await screen.findByText(`${key}.outcomes.APPLIED`));
+  fireEvent.change(screen.getByRole("textbox", { name: `${key}.evidence` }), {
+    target: { value: "OA-audit-72" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: `${key}.confirm` }));
+  await waitFor(() => expect(hubApi.reconcileLegacyArchive).toHaveBeenCalledWith("oa", 71, {
+    outcome: "APPLIED", evidence_reference: "OA-audit-72",
+  }));
+  expect(await screen.findByText("OA-audit-72")).toBeVisible();
+});
 
 it("imports old Jira bookmarks when migration is enabled", async () => {
   vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({

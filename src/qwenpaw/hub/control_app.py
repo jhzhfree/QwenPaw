@@ -120,6 +120,7 @@ from .enterprise_projects import (
     ProjectStore,
     cutover_project_scope,
 )
+from .gateway_archive import ARCHIVE_CIPHER, LegacyArchives
 from .project_history import (
     PROJECT_HISTORY_CIPHER,
     ProjectHistoryStore,
@@ -351,15 +352,45 @@ def create_hub_app(  # pylint: disable=too-many-statements
     )
     projects = None
     delivery_groups = None
+    delivery_executions = None
     gitlab_run_policy = None
     skills = None
     history = None
     history_days = None
+    scope = (
+        cutover_project_scope(enterprise, operations.database_path)
+        if enterprise
+        and (
+            enterprise.settings.project_workspaces_enabled
+            or "gitlab" in enterprise.cutover_pairs
+        )
+        else None
+    )
+    archive_endpoints = {
+        service: pair[0]
+        for service, pair in (
+            enterprise.cutover_pairs.items() if enterprise else ()
+        )
+        if service in ("oa", "gitlab")
+    }
+    legacy_archives = None
+    if enterprise is not None and archive_endpoints:
+        archive_key = credential_vault.get_or_create_system_secret(
+            ARCHIVE_CIPHER
+        )
+        legacy_archives = LegacyArchives(
+            operations.database_path,
+            Fernet(archive_key.encode()),
+            enterprise.issuer,
+            enterprise.settings.instance,
+            archive_endpoints,
+            scope,
+        )
     if (
         enterprise is not None
         and enterprise.settings.project_workspaces_enabled
     ):
-        scope = cutover_project_scope(enterprise, operations.database_path)
+        assert scope is not None
         if enterprise.settings.project_skills_enabled:
             services = set(enterprise.endpoints)
             if enterprise.knowledge is not None:
@@ -382,9 +413,17 @@ def create_hub_app(  # pylint: disable=too-many-statements
             )
             subtasks = DeliverySubtasks(delivery, model_gateway, enterprise.settings.chat_model_id)
             if enterprise.settings.project_delivery_gitlab_execution_enabled:
-                execution_key = credential_vault.get_or_create_system_secret(DELIVERY_EXECUTION_CIPHER)
-                subtasks.executions = DeliveryExecutions(subtasks, enterprise, Fernet(execution_key.encode()))
-                gitlab_run_policy = subtasks.executions.workload_active
+                execution_key = credential_vault.get_or_create_system_secret(
+                    DELIVERY_EXECUTION_CIPHER
+                )
+                delivery_executions = DeliveryExecutions(
+                    subtasks,
+                    enterprise,
+                    Fernet(execution_key.encode()),
+                    legacy_archives,
+                )
+                subtasks.executions = delivery_executions
+                gitlab_run_policy = delivery_executions.workload_active
             delivery_groups = DeliveryGroups(delivery, subtasks)
         if enterprise.settings.project_history_enabled:
             history_days = enterprise.settings.project_history_retention_days
@@ -394,6 +433,12 @@ def create_hub_app(  # pylint: disable=too-many-statements
             history = ProjectHistoryStore(
                 projects, Fernet(history_key.encode()), history_days,
             )
+    if (
+        legacy_archives is not None
+        and enterprise is not None
+        and enterprise.legacy_offline
+    ):
+        legacy_archives.seal()
     if enterprise is not None and enterprise.settings.chat_tools_enabled:
         model_listener.app.include_router(
             enterprise_chat_router(
@@ -575,11 +620,27 @@ def create_hub_app(  # pylint: disable=too-many-statements
     def require_user(session: HubSession = Depends(require_session)) -> HubUser:
         return session.user
 
+    def require_admin(user: HubUser = Depends(require_user)) -> HubUser:
+        if not user.is_admin:
+            raise HTTPException(
+                status_code=403,
+                detail="Administrator permission required",
+            )
+        return user
+
     if enterprise is not None:
         app.include_router(
             enterprise_router(
                 enterprise, hub_auth, require_session, credential_vault, operations,
                 gitlab_run_policy=gitlab_run_policy,
+                legacy_archives=legacy_archives,
+                require_admin=require_admin,
+                capture_gitlab=delivery_executions.capture_legacy
+                if delivery_executions
+                else None,
+                publish_gitlab=delivery_executions.review_legacy
+                if delivery_executions
+                else None,
             )
         )
     app.include_router(employee_enterprise_router(enterprise, operations, require_session))
@@ -633,14 +694,6 @@ def create_hub_app(  # pylint: disable=too-many-statements
                 break
             current = refreshed
         return 4401
-
-    def require_admin(user: HubUser = Depends(require_user)) -> HubUser:
-        if not user.is_admin:
-            raise HTTPException(
-                status_code=403,
-                detail="Administrator permission required",
-            )
-        return user
 
     app.include_router(
         support_case_router(operations, require_user, require_admin)

@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import jwt
+import pytest
 
 from qwenpaw.hub import delivery_execution
 from tests.unit.hub.test_control_app import (
@@ -31,19 +32,23 @@ from tests.unit.hub.test_enterprise_projects import (
 
 EAC = "https://eac.example.test/mcp/qwenpaw"
 OA = "/api/hub/enterprise/oa/requests"
+ARCHIVE = "/api/hub/admin/enterprise/legacy-archive"
 
 
-def _settings(config, initial, *, use_eac):
+def _settings(config, initial, *, use_eac, legacy_offline=False):
     config.write_text(
         json.dumps(
             {
                 **initial,
                 "gateway_cutover": {
-                    service: {
-                        "legacy": initial[f"{service}_endpoint"],
-                        "eac": f"{EAC}/{service}",
-                    }
-                    for service in ("jira", "oa", "gitlab")
+                    **{
+                        service: {
+                            "legacy": initial[f"{service}_endpoint"],
+                            "eac": f"{EAC}/{service}",
+                        }
+                        for service in ("jira", "oa", "gitlab")
+                    },
+                    "legacy_offline": legacy_offline,
                 },
                 "oa_submit_only_enabled": True,
                 "oa_timeline_enabled": True,
@@ -102,6 +107,9 @@ def test_oa_history_and_duplicate_guard_survive_switch_and_rollback(
 ):
     config, initial = configuration
     legacy, eac, submissions = {}, {}, []
+    offline = False
+    timeline_available = True
+    unavailable_calls = []
     events = [{"event": "SUBMITTED", "at": "2026-10-01T09:00:00Z"}]
 
     def gateway(request):
@@ -110,6 +118,9 @@ def test_oa_history_and_duplicate_guard_survive_switch_and_rollback(
         call = json.loads(request.content)
         params = call["params"]
         if request.url.path == "/mcp/acme/oa/modern":
+            if offline:
+                unavailable_calls.append(call["method"])
+                return httpx.Response(503)
             if call["method"] == "resources/read":
                 resource, key = params["uri"].split("?key=")
                 entry = legacy.get(key)
@@ -118,6 +129,8 @@ def test_oa_history_and_duplicate_guard_survive_switch_and_rollback(
                 assert entry["subject"] == claims["sub"]
                 status = entry["status"]
                 if resource.endswith("/timeline"):
+                    if not timeline_available:
+                        return httpx.Response(503)
                     status = {**status, "events": events}
                 return _result(call, status, resource=True)
             assert call["method"] == "io.enterprisemcp/writeRequests/submit"
@@ -181,7 +194,7 @@ def test_oa_history_and_duplicate_guard_survive_switch_and_rollback(
     _settings(config, initial, use_eac=False)
     transport = httpx.MockTransport(gateway)
     with _client(tmp_path, enterprise_transport=transport) as hub:
-        _register(hub, "admin")
+        admin = _headers(_register(hub, "admin"))
         owner, token = _create_user(hub, "alice")
         alice = _headers(token)
         bob = _headers(_create_user(hub, "bob")[1])
@@ -192,12 +205,25 @@ def test_oa_history_and_duplicate_guard_survive_switch_and_rollback(
                 .json()["state"]
                 == "PENDING"
             )
+    receipt_id = str(uuid4())
     legacy[applied["request_key"]]["status"].update(
-        state="SUCCEEDED", receipt={"outcome": "APPLIED"}
+        state="SUCCEEDED",
+        receipt={
+            "asset_id": applied["order_id"],
+            "status": "COMPLETED",
+            "version": 4,
+            "outcome": "APPLIED",
+            "receipt_id": receipt_id,
+        },
     )
     legacy[ambiguous["request_key"]]["status"].update(state="UNKNOWN")
     legacy[withdrawn["request_key"]]["status"].update(state="WITHDRAWN")
+    with sqlite3.connect(tmp_path / "control.db") as db:
+        db.execute("DROP TABLE hub_gateway_archive")
 
+    _settings(config, initial, use_eac=True, legacy_offline=True)
+    with pytest.raises(RuntimeError, match="Collect the legacy oa archive"):
+        _client(tmp_path, enterprise_transport=transport)
     _settings(config, initial, use_eac=True)
     with _client(tmp_path, enterprise_transport=transport) as hub:
         assert _policy(
@@ -286,8 +312,122 @@ def test_oa_history_and_duplicate_guard_survive_switch_and_rollback(
             status="SUCCESS",
             receipt_id=27,
         )
+        assert (
+            hub.post(f"{ARCHIVE}/oa/collect", headers=alice).status_code == 403
+        )
+        for timeline_available in (True, False):
+            collected = (
+                hub.post(f"{ARCHIVE}/oa/collect", headers=admin)
+                .raise_for_status()
+                .json()
+            )
+            assert collected == {"processed": 3, "next_cursor": None}
+        inventory = (
+            hub.get(f"{ARCHIVE}/oa", headers=admin).raise_for_status().json()
+        )
+        assert (
+            inventory["captured"],
+            inventory["sealed"],
+            inventory["pending_review"],
+        ) == (3, 0, 1)
+        unresolved = next(
+            row
+            for row in inventory["items"]
+            if row["request_key"] == ambiguous["request_key"]
+        )
+        review_path = f"{ARCHIVE}/oa/{unresolved['sequence']}/reconcile"
+        review = {
+            "outcome": "NOT_APPLIED",
+            "evidence_reference": "OA-audit-203",
+        }
+        assert (
+            hub.post(review_path, headers=admin, json=review).status_code
+            == 409
+        )
+
+    _settings(config, initial, use_eac=True, legacy_offline=True)
+    offline = True
+    with _client(tmp_path, enterprise_transport=transport) as hub:
+        original = (
+            hub.get(
+                f"{OA}/{applied['request_key']}/status-receipt",
+                params={**archived, "include_timeline": True},
+                headers=alice,
+            )
+            .raise_for_status()
+            .json()
+        )
+        assert (
+            original["receipt_id"],
+            original["original_state"],
+            original["events"],
+        ) == (
+            receipt_id,
+            "SUCCEEDED",
+            events,
+        )
+        assert original["archived_at"]
+        assert (
+            hub.get(
+                f"{OA}/{applied['request_key']}/status-receipt",
+                params=archived,
+                headers=bob,
+            ).status_code
+            == 404
+        )
+        unknown_path = f"{OA}/{ambiguous['request_key']}"
+        assert (
+            hub.get(unknown_path, params=archived, headers=alice).json()[
+                "state"
+            ]
+            == "UNKNOWN"
+        )
+        assert (
+            hub.post(review_path, json=review, headers=bob).status_code == 403
+        )
+        first = (
+            hub.post(review_path, json=review, headers=admin)
+            .raise_for_status()
+            .json()
+        )
+        assert (
+            hub.post(review_path, json=review, headers=admin)
+            .raise_for_status()
+            .json()
+            == first
+        )
+        assert (
+            hub.post(
+                review_path,
+                headers=admin,
+                json={**review, "outcome": "APPLIED"},
+            ).status_code
+            == 409
+        )
+        checked = (
+            hub.get(unknown_path, params=archived, headers=alice)
+            .raise_for_status()
+            .json()
+        )
+        assert (
+            checked["state"],
+            checked["reconciliation"],
+            checked["reviewed_at"],
+        ) == (
+            "RECONCILED",
+            "NOT_APPLIED",
+            first["reviewed_at"],
+        )
+        assert (
+            hub.post(
+                OA, json=application("PLAT-43"), headers=alice
+            ).status_code
+            == 409
+        )
+    assert unavailable_calls == []
 
     _settings(config, initial, use_eac=False)
+    offline = False
     with _client(tmp_path, enterprise_transport=transport) as hub:
         assert not _policy(
             hub, initial, owner.user_id, oa_execution_endpoint=f"{EAC}/oa"
@@ -319,6 +459,28 @@ def test_oa_history_and_duplicate_guard_survive_switch_and_rollback(
             ).status_code
             == 409
         )
+        assert hub.get(f"{OA}/{applied['request_key']}", headers=alice).json()[
+            "archived_at"
+        ]
+        assert (
+            hub.post(
+                f"{OA}/{ambiguous['request_key']}/resume", headers=alice
+            ).status_code
+            == 409
+        )
+        assert (
+            hub.post(
+                OA, json=application("PLAT-43"), headers=alice
+            ).status_code
+            == 409
+        )
+        new_legacy_request = application("PLAT-51")
+        assert (
+            hub.post(OA, json=new_legacy_request, headers=alice)
+            .raise_for_status()
+            .json()["state"]
+            == "PENDING"
+        )
         assert (
             hub.post(
                 "/api/hub/enterprise/oa/work-orders/PLAT-45/decisions",
@@ -337,6 +499,7 @@ def test_oa_history_and_duplicate_guard_survive_switch_and_rollback(
         ("legacy", withdrawn["request_key"]),
         ("eac", "PLAT-44"),
         ("eac", "PLAT-45"),
+        ("legacy", new_legacy_request["request_key"]),
     ]
 
 
@@ -349,11 +512,17 @@ class CutoverGitLab(SimulatedGateway):
         self.eac_reads = []
         self.eac_success = False
         self.wrong_commit = True
+        self.pipeline_finished = False
+        self.offline = False
+        self.offline_calls = []
 
     def request(self, request):
         call = json.loads(request.content)
         params = call["params"]
         if request.url.path == "/mcp/acme/gitlab/modern":
+            if self.offline:
+                self.offline_calls.append(call["method"])
+                return httpx.Response(503)
             if call["method"].endswith("/submit"):
                 key = params["arguments"]["request_key"]
                 self.legacy_submits.append(key)
@@ -386,6 +555,12 @@ class CutoverGitLab(SimulatedGateway):
                 "reason": "",
                 "artifacts": [],
             }
+            if self.pipeline_finished:
+                data.update(
+                    state="success",
+                    unit_state="success",
+                    deploy_state="success",
+                )
             if self.wrong_commit:
                 data["commit"] = "d" * 40
         else:
@@ -436,6 +611,7 @@ def test_gitlab_handoff_pipeline_and_ambiguous_submit_survive_rollback(
         dev, dev_token = _create_user(hub, "dev")
         lead, lead_token = _create_user(hub, "lead")
         actor, leader = _headers(dev_token), _headers(lead_token)
+        outsider = _headers(_create_user(hub, "outsider")[1])
         project, _ = _project(
             hub, admin, dev, lead, resources={"gitlab": ["101"]}
         )
@@ -505,7 +681,7 @@ def test_gitlab_handoff_pipeline_and_ambiguous_submit_survive_rollback(
         for body in (
             verify,
             {**change, "request_id": handoff_id},
-            {**change, "request_id": unknown_id},
+            {**verify, "request_id": unknown_id},
         ):
             hub.post(path, json=body, headers=actor).raise_for_status()
         _wait(hub, path, actor, verify_id, "approval")
@@ -514,11 +690,14 @@ def test_gitlab_handoff_pipeline_and_ambiguous_submit_survive_rollback(
 
     # Older Hub rows lack an origin and an intent marker when a response is lost.
     with sqlite3.connect(tmp_path / "control.db") as db:
-        assert db.execute(
-            "UPDATE hub_delivery_test_runs SET legacy_endpoint = NULL, "
-            "submit_started = NULL WHERE run_id = ? AND state = 'submit'",
-            (unknown_id,),
-        ).rowcount == 1
+        assert (
+            db.execute(
+                "UPDATE hub_delivery_test_runs SET legacy_endpoint = NULL, "
+                "submit_started = NULL WHERE run_id = ? AND state = 'submit'",
+                (unknown_id,),
+            ).rowcount
+            == 1
+        )
 
     # The original gateway records its dispatch receipt after the Hub stops.
     receipt = {
@@ -603,8 +782,78 @@ def test_gitlab_handoff_pipeline_and_ambiguous_submit_survive_rollback(
             "gitlab_endpoint": f"{EAC}/gitlab-change",
         }
         assert _policy(hub, initial, dev.user_id, **policy)
+        assert (
+            hub.post(f"{ARCHIVE}/gitlab/collect", headers=admin)
+            .raise_for_status()
+            .json()["processed"]
+            == 4
+        )
+        inventory = (
+            hub.get(f"{ARCHIVE}/gitlab", headers=admin)
+            .raise_for_status()
+            .json()
+        )
+        assert (
+            inventory["captured"],
+            inventory["sealed"],
+            inventory["pending_review"],
+        ) == (4, 0, 1)
+        manual = next(
+            item
+            for item in inventory["items"]
+            if item["request_key"] == unknown_id
+        )
+        review_path = f"{ARCHIVE}/gitlab/{manual['sequence']}/reconcile"
+
+    _settings(config, initial, use_eac=True, legacy_offline=True)
+    mock.offline = True
+    with _client(tmp_path, enterprise_transport=transport) as hub:
+        mock.pipeline_finished = True
+        pipeline = _wait(hub, path, actor, verify_id, "succeeded")
+        assert pipeline["evidence"]["monitor_gateway"] == "eac"
+        read = (
+            hub.get(f"{path}/{verify_id}/receipt", headers=actor)
+            .raise_for_status()
+            .json()
+        )
+        assert read["legacy_archive"]["receipt"]["pipeline_id"] == "300"
+        assert hub.get(
+            f"{path}/{verify_id}/receipt", headers=outsider
+        ).status_code in (403, 404)
+        _wait_for_reason(
+            hub, path, actor, unknown_id, "legacy_reconciliation_required"
+        )
+        review = {
+            "outcome": "APPLIED",
+            "evidence_reference": "GitLab-incident-192",
+        }
+        assert (
+            hub.post(review_path, headers=actor, json=review).status_code
+            == 403
+        )
+        hub.post(review_path, headers=admin, json=review).raise_for_status()
+        checked = (
+            hub.get(f"{path}/{unknown_id}/receipt", headers=actor)
+            .raise_for_status()
+            .json()
+        )
+        assert checked["state"] == "blocked"
+        assert checked["legacy_archive"]["outcome"] == "APPLIED"
+        assert checked["legacy_archive"]["receipt"] is None
+        assert (
+            hub.post(f"{path}/{unknown_id}/migrate", headers=actor).status_code
+            == 409
+        )
+        assert (
+            hub.post(
+                path, json={**verify, "request_id": uuid4().hex}, headers=actor
+            ).status_code
+            == 409
+        )
+    assert mock.offline_calls == []
 
     _settings(config, initial, use_eac=False)
+    mock.offline = False
     with _client(tmp_path, enterprise_transport=transport) as hub:
         assert not _policy(hub, initial, dev.user_id, **policy)
         assert _policy(
@@ -616,8 +865,14 @@ def test_gitlab_handoff_pipeline_and_ambiguous_submit_survive_rollback(
         assert eac_finished["evidence"]["commit"] == COMMIT
         pipeline = _wait(hub, path, actor, verify_id, "succeeded")
         assert pipeline["evidence"]["pipeline_id"] == "300"
-        assert pipeline["evidence"]["monitor_gateway"] == "legacy"
-        _wait_for_reason(hub, path, actor, unknown_id, "origin_unavailable")
+        assert pipeline["evidence"]["monitor_gateway"] == "eac"
+        _wait_for_reason(hub, path, actor, unknown_id, "legacy_reconciled")
+        assert (
+            hub.post(
+                path, json={**verify, "request_id": uuid4().hex}, headers=actor
+            ).status_code
+            == 409
+        )
     assert mock.eac_reads and set(mock.eac_reads) == {verify_id}
     assert mock.eac_submits == [handoff_id]
     assert mock.lost_key in original_submissions

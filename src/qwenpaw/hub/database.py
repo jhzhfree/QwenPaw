@@ -464,6 +464,22 @@ CREATE TABLE IF NOT EXISTS hub_oa_requests (
     UNIQUE (owner_user_id, service_scope, request_key)
 );
 
+CREATE TABLE IF NOT EXISTS hub_gateway_archive (
+    service TEXT NOT NULL CHECK(service IN ('oa','gitlab')),
+    service_scope TEXT NOT NULL,
+    owner_user_id TEXT NOT NULL,
+    request_key TEXT NOT NULL,
+    snapshot BLOB NOT NULL,
+    captured_at TEXT NOT NULL,
+    needs_review INTEGER NOT NULL CHECK(needs_review IN (0,1)),
+    sealed_at TEXT,
+    outcome TEXT CHECK(outcome IN ('APPLIED','NOT_APPLIED')),
+    evidence_reference TEXT,
+    reviewed_by TEXT,
+    reviewed_at TEXT,
+    PRIMARY KEY(service, service_scope, owner_user_id, request_key)
+);
+
 CREATE TABLE IF NOT EXISTS hub_knowledge_presets (
     owner_user_id TEXT NOT NULL REFERENCES hub_users(user_id) ON DELETE CASCADE,
     service_scope TEXT NOT NULL,
@@ -1016,6 +1032,20 @@ _REQUIRED_COLUMNS = {
         "expected_version",
         "encrypted_payload",
         "created_at",
+    },
+    "hub_gateway_archive": {
+        "service",
+        "service_scope",
+        "owner_user_id",
+        "request_key",
+        "snapshot",
+        "captured_at",
+        "needs_review",
+        "sealed_at",
+        "outcome",
+        "evidence_reference",
+        "reviewed_by",
+        "reviewed_at",
     },
     "hub_enterprise_projects": {
         "project_id", "name", "active", "revision", "policy_epoch",
