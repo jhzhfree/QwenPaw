@@ -93,6 +93,8 @@ async def _service_check(
                 if service == "oa" and access.uses_eac("oa")
                 else _EXPECTED_TOOLS[service]
             )
+            if service == "jira" and access.uses_eac("jira"):
+                expected = (*expected, "search_jira_issues")
             found = set()
             async with aclosing(
                 access.listed_tools(session, service),

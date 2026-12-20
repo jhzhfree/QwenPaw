@@ -41,6 +41,7 @@ vi.mock("../../api/modules/hub", () => ({
     inspectKnowledgePresetScope: vi.fn(),
     replaceKnowledgePresetScope: vi.fn(),
     jiraBookmarks: vi.fn(),
+    importJiraBookmarks: vi.fn(),
     openJiraBookmark: vi.fn(),
     saveJiraBookmark: vi.fn(),
     checkJiraBookmarks: vi.fn(),
@@ -66,6 +67,41 @@ vi.mock("../../api/modules/hub", () => ({
     enterpriseRequestOAReconciliation: vi.fn(),
   },
 }));
+
+it("imports old Jira bookmarks when migration is enabled", async () => {
+  vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({
+    knowledge: false,
+    jira: true,
+    oa: false,
+    jira_bookmark_import_enabled: true,
+    client_id: "qwenpaw-fixture",
+    issuer: "https://hub.example.test/identity",
+  });
+  vi.mocked(hubApi.importJiraBookmarks).mockResolvedValue({
+    added: 1,
+    unconfirmed: 0,
+  });
+  vi.mocked(hubApi.jiraBookmarks).mockResolvedValue({
+    items: [
+      {
+        issue_key: "OPS-42",
+        created_at: "2026-12-12T09:00:00Z",
+        query_granted: true,
+      },
+    ],
+  });
+  render(<EnterprisePanel revision={0} />);
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "hub.enterprise.importJiraBookmarks",
+    }),
+  );
+  expect(
+    await screen.findByText("hub.enterprise.preferenceImportResult"),
+  ).toBeVisible();
+  expect(await screen.findByText("OPS-42")).toBeVisible();
+  expect(hubApi.importJiraBookmarks).toHaveBeenCalledOnce();
+});
 
 it("looks up EAC OA work orders without loading the processing queue", async () => {
   vi.mocked(hubApi.enterpriseOARequests).mockClear();
@@ -1109,11 +1145,12 @@ it("explains OA conflicts and prepares a fresh request only after a live eligibl
 }, 20000);
 
 it.each([
-  ["RECONCILED", "NOT_APPLIED", "oaPrepareReconciledReapplication"],
-  ["EXPIRED", undefined, "oaPrepareExpiredReapplication"],
+  ["RECONCILED", "NOT_APPLIED", "oaPrepareReconciledReapplication", false],
+  ["EXPIRED", undefined, "oaPrepareExpiredReapplication", true],
+  ["WITHDRAWN", undefined, "oaPrepareWithdrawnReapplication", true],
 ] as const)(
   "links a new OA application after %s with the refreshed order",
-  async (state, reconciliation, button) => {
+  async (state, reconciliation, button, eac) => {
     const requestKey = "33333333-3333-4333-8333-333333333333";
     const orderId = "OA-1003";
     vi.mocked(hubApi.enterpriseCreateOARequest).mockClear();
@@ -1122,6 +1159,7 @@ it.each([
       jira: false,
       oa: true,
       oa_submit_only_enabled: true,
+      eac_oa_processing_enabled: eac,
       client_id: "qwenpaw-fixture",
       issuer: "https://hub.example.test/identity",
     });

@@ -821,7 +821,13 @@ function JiraBrowseLink({
   );
 }
 
-function Jira({ browseUrl }: { browseUrl?: string }) {
+function Jira({
+  browseUrl,
+  canImport,
+}: {
+  browseUrl?: string;
+  canImport?: boolean;
+}) {
   const { t } = useTranslation();
   const { busy, error, run } = useAction();
   const [projects, setProjects] = useState<
@@ -835,6 +841,10 @@ function Jira({ browseUrl }: { browseUrl?: string }) {
   const [page, setPage] = useState<HubJiraPage>();
   const [preview, setPreview] = useState<HubJiraIssue>();
   const [bookmarks, setBookmarks] = useState<HubJiraBookmark[]>();
+  const [bookmarkImport, setBookmarkImport] = useState<{
+    added: number;
+    unconfirmed: number;
+  }>();
   const [bookmarkProject, setBookmarkProject] = useState<string>();
   const [selectedBookmarks, setSelectedBookmarks] = useState<string[]>([]);
   const [bookmarkChecks, setBookmarkChecks] = useState<
@@ -959,6 +969,20 @@ function Jira({ browseUrl }: { browseUrl?: string }) {
           >
             {t("hub.enterprise.loadJiraProjectBookmarks")}
           </Button>
+          {canImport && (
+            <Button
+              disabled={busy}
+              onClick={() =>
+                void run(async () => {
+                  setBookmarkImport(undefined);
+                  setBookmarkImport(await hubApi.importJiraBookmarks());
+                  await loadBookmarks();
+                })
+              }
+            >
+              {t("hub.enterprise.importJiraBookmarks")}
+            </Button>
+          )}
           {bookmarks && bookmarks.length > 0 && (
             <>
               <Button
@@ -1105,6 +1129,21 @@ function Jira({ browseUrl }: { browseUrl?: string }) {
                 </Space>
               </List.Item>
             )}
+          />
+        )}
+        {bookmarkImport && (
+          <Alert
+            type={bookmarkImport.unconfirmed ? "warning" : "success"}
+            message={t("hub.enterprise.preferenceImportResult", {
+              count: bookmarkImport.added,
+            })}
+            description={
+              bookmarkImport.unconfirmed
+                ? t("hub.enterprise.preferenceImportUnconfirmed", {
+                    count: bookmarkImport.unconfirmed,
+                  })
+                : undefined
+            }
           />
         )}
       </Card>
@@ -2067,10 +2106,10 @@ function OARequestHistory({
               {t("hub.enterprise.oaPrepareNewRequest")}
             </Button>
           )}
-          {!automaticExecution &&
-            canResubmit &&
+          {canResubmit &&
             !selection.successor_key &&
             (status?.state === "EXPIRED" ||
+              (automaticExecution && status?.state === "WITHDRAWN") ||
               (status?.state === "RECONCILED" &&
                 status.reconciliation === "NOT_APPLIED")) && (
               <Button
@@ -2082,6 +2121,8 @@ function OARequestHistory({
                 {t(
                   status.state === "EXPIRED"
                     ? "hub.enterprise.oaPrepareExpiredReapplication"
+                    : status.state === "WITHDRAWN"
+                    ? "hub.enterprise.oaPrepareWithdrawnReapplication"
                     : "hub.enterprise.oaPrepareReconciledReapplication",
                 )}
               </Button>
@@ -3110,10 +3151,23 @@ export default function EnterprisePanel({
     children: ReactNode;
   }[] = [
     { key: "knowledge", children: <Knowledge /> },
-    { key: "jira", children: <Jira browseUrl={settings.jira_browse_url} /> },
+    {
+      key: "jira",
+      children: (
+        <Jira
+          browseUrl={settings.jira_browse_url}
+          canImport={settings.jira_bookmark_import_enabled}
+        />
+      ),
+    },
     {
       key: "gitlab",
-      children: <EnterpriseGitLab browseUrl={settings.gitlab_browse_url} />,
+      children: (
+        <EnterpriseGitLab
+          browseUrl={settings.gitlab_browse_url}
+          canImport={settings.gitlab_favorite_import_enabled}
+        />
+      ),
     },
     {
       key: "oa",

@@ -1131,8 +1131,10 @@ export const hubApi = {
       knowledge: boolean;
       jira: boolean;
       jira_browse_url?: string;
+      jira_bookmark_import_enabled?: boolean;
       gitlab?: boolean;
       gitlab_browse_url?: string | null;
+      gitlab_favorite_import_enabled?: boolean;
       oa: boolean;
       oa_read_only?: boolean;
       eac_oa_processing_enabled?: boolean;
@@ -1558,10 +1560,19 @@ export const hubApi = {
     request<
       { key: string; query: boolean; recent: boolean; search?: boolean }[]
     >("/hub/enterprise/jira/projects"),
+  importJiraBookmarks: () =>
+    request<{ added: number; unconfirmed: number }>(
+      "/hub/enterprise/jira/bookmarks/import",
+      { method: "POST" },
+    ),
   enterpriseGitLabGrants: () =>
     request<HubGitLabGrant[]>("/hub/enterprise/gitlab/projects"),
   enterpriseGitLabFavorites: () =>
     request<{ items: HubGitLabFavorite[] }>("/hub/enterprise/gitlab/favorites"),
+  importGitLabFavorites: () =>
+    request<{ added: number }>("/hub/enterprise/gitlab/favorites/import", {
+      method: "POST",
+    }),
   enterpriseGitLabSaveFavorite: (id: string) =>
     request<void>(
       `/hub/enterprise/gitlab/favorites/${encodeURIComponent(id)}`,

@@ -45,8 +45,11 @@ from .eac_oa import (
     EACOAStatus,
     EACReceiptId,
     EAC_OA_APPROVAL_TOOLS,
+    EAC_OA_RECONCILE,
     EAC_OA_STATUS,
     EAC_OA_SUBMIT,
+    EAC_OA_TIMELINE,
+    EAC_OA_WITHDRAW,
     proof_thumbprint,
     sign_proof,
 )
@@ -162,11 +165,13 @@ class EnterpriseSettings(BaseModel):
     knowledge: KnowledgeSettings | None = None
     jira_endpoint: str | None = None
     jira_browse_url: str | None = None
+    jira_bookmark_import_from: str | None = None
     gitlab_endpoint: str | None = None
     gitlab_read_endpoint: str | None = None
     gitlab_test_endpoint: str | None = None
     gitlab_change_endpoint: str | None = None
     gitlab_browse_url: str | None = None
+    gitlab_favorite_import_from: str | None = None
     oa_endpoint: str | None = None
     eac_oa_processing_enabled: bool = Field(default=False, strict=True)
     oa_submit_only_enabled: bool = Field(default=False, strict=True)
@@ -609,6 +614,12 @@ class EnterpriseAccess:
             raise ValueError(
                 "EAC OA processing requires its OA endpoint and an RSA key up to 4096 bits"
             )
+        self.jira_bookmark_import_from = self._legacy_preference_source(
+            settings.jira_bookmark_import_from, "jira"
+        )
+        self.gitlab_favorite_import_from = self._legacy_preference_source(
+            settings.gitlab_favorite_import_from, "gitlab"
+        )
         self.jira_browse_url = (
             _https(settings.jira_browse_url, r"(?:/[A-Za-z0-9_-]+)*/?")
             if settings.jira_browse_url is not None
@@ -665,6 +676,17 @@ class EnterpriseAccess:
     def uses_eac(self, service: str) -> bool:
         suffix = f"/mcp/qwenpaw/{service}"
         return self.endpoints.get(service, "").endswith(suffix)
+
+    def _legacy_preference_source(
+        self, endpoint: str | None, service: str
+    ) -> str | None:
+        if endpoint is None:
+            return None
+        if not self.uses_eac(service):
+            raise ValueError(
+                f"{service} preference import requires an EAC endpoint"
+            )
+        return _https(endpoint, _MODERN_MCP_PATH)
 
     def gitlab_eac_endpoint(self, mode: GitLabDeliveryMode) -> str | None:
         return (
@@ -1161,6 +1183,8 @@ class EnterpriseAccess:
                 raise HTTPException(
                     409, "OA application conflicts with the original request"
                 )
+            if code == "OA_APPROVAL_STATE_CONFLICT":
+                raise HTTPException(409, "OA approval state has changed")
             if code == "OA_WORK_ORDER_VERSION_CHANGED":
                 raise HTTPException(
                     409, "Refresh the OA work order before applying"
@@ -1310,28 +1334,34 @@ class EnterpriseAccess:
             "version": version,
         }
 
-    async def eac_oa_application(
-        self,
-        session: HubSession,
-        arguments: dict,
-        *,
-        submit: bool = False,
+    async def eac_oa_tool(
+        self, session: HubSession, arguments: dict, tool: str
     ) -> dict:
         order = arguments["asset_id"]
-        result = await self.tool(
-            session,
-            "oa",
-            EAC_OA_SUBMIT if submit else EAC_OA_STATUS,
-            {
-                "asset_id": _oa_project(order),
-                "work_order_id": order,
-                "expected_version": arguments["expected_version"],
-                "action": arguments["action"],
-                "comment": arguments["comment"],
-            },
-        )
+        payload = {
+            "asset_id": _oa_project(order),
+            "work_order_id": order,
+            "expected_version": arguments["expected_version"],
+            "action": arguments["action"],
+            "comment": arguments["comment"],
+        }
+        previous = arguments.get("previous_invocation_id")
+        if previous:
+            payload["previous_invocation_id"] = previous
+            if tool == EAC_OA_SUBMIT:
+                payload["previous_application"] = arguments[
+                    "previous_application"
+                ]
+        return await self.tool(session, "oa", tool, payload)
+
+    async def eac_oa_application(
+        self, session: HubSession, arguments: dict, tool: str = EAC_OA_STATUS
+    ) -> dict:
+        result = await self.eac_oa_tool(session, arguments, tool)
         try:
-            return EACOAStatus.model_validate(result).application(order)
+            return EACOAStatus.model_validate(result).application(
+                arguments["asset_id"]
+            )
         except ValueError as error:
             raise HTTPException(
                 502, "Invalid EAC approval response"
@@ -1499,12 +1529,21 @@ def enterprise_router(
         else None
     )
     jira_endpoint = access.endpoints.get("jira")
+    preference_scope = f"{access.issuer}\n{access.settings.instance}\n"
     bookmarks = (
         JiraBookmarkStore(
             vault.database_path,
-            f"{access.issuer}\n{access.settings.instance}\n{jira_endpoint}",
+            preference_scope + jira_endpoint,
         )
         if jira_endpoint
+        else None
+    )
+    old_bookmarks = (
+        JiraBookmarkStore(
+            vault.database_path,
+            preference_scope + access.jira_bookmark_import_from,
+        )
+        if access.jira_bookmark_import_from
         else None
     )
     jira_bookmark_slots = asyncio.Semaphore(4)
@@ -1512,9 +1551,17 @@ def enterprise_router(
     favorites = (
         GitLabFavoriteStore(
             vault.database_path,
-            f"{access.issuer}\n{access.settings.instance}\n{gitlab}",
+            preference_scope + gitlab,
         )
         if gitlab
+        else None
+    )
+    old_favorites = (
+        GitLabFavoriteStore(
+            vault.database_path,
+            preference_scope + access.gitlab_favorite_import_from,
+        )
+        if access.gitlab_favorite_import_from
         else None
     )
     oa_status_slots = asyncio.Semaphore(4)
@@ -1525,6 +1572,15 @@ def enterprise_router(
     oa_submit_only = eac_processing or (
         legacy_oa and access.settings.oa_submit_only_enabled
     )
+    oa_withdrawal = (
+        legacy_oa or eac_processing
+    ) and access.settings.oa_withdrawal_enabled
+    oa_timeline = (
+        legacy_oa or eac_processing
+    ) and access.settings.oa_timeline_enabled
+    oa_reconciliation = (
+        legacy_oa or eac_processing
+    ) and access.settings.oa_reconciliation_request_enabled
     history = (
         OARequestStore(
             vault.database_path,
@@ -1724,6 +1780,49 @@ def enterprise_router(
         except ValidationError as error:
             raise HTTPException(502, "Invalid Jira issue response") from error
 
+    async def bookmark_access(
+        session: HubSession, keys: list[str]
+    ) -> dict[str, str]:
+        states = dict.fromkeys(keys, "unconfirmed")
+
+        async def check(key: str) -> None:
+            try:
+                async with jira_bookmark_slots:
+                    await authorized_jira_issue(session, key)
+            except HTTPException as error:
+                if error.status_code in (401, 403, 404):
+                    states[key] = "unavailable"
+            else:
+                states[key] = "readable"
+
+        try:
+            async with asyncio.timeout(12):
+                await asyncio.gather(*(check(key) for key in keys))
+        except TimeoutError:
+            pass
+        return states
+
+    @router.post(
+        "/api/hub/enterprise/jira/bookmarks/import",
+        dependencies=[Depends(private_response)],
+    )
+    async def import_jira_bookmarks(
+        session: HubSession = Depends(require_session),
+    ) -> dict:
+        if old_bookmarks is None:
+            raise HTTPException(404, "Jira bookmark import is not configured")
+        owner = session.user.user_id
+        rows = await run_in_threadpool(old_bookmarks.list, owner)
+        states = await bookmark_access(
+            session, [row["issue_key"] for row in rows]
+        )
+        valid = [row for row in rows if states[row["issue_key"]] == "readable"]
+        added = await run_in_threadpool(bookmark_store().copy, owner, valid)
+        return {
+            "added": added,
+            "unconfirmed": list(states.values()).count("unconfirmed"),
+        }
+
     @router.get(
         "/api/hub/enterprise/jira/bookmarks",
         dependencies=[Depends(private_response)],
@@ -1774,31 +1873,13 @@ def enterprise_router(
             session.user.user_id,
             keys,
         )
-        states = {
-            key: "unconfirmed" if key in owned else "unavailable"
-            for key in keys
-        }
-
-        async def check(key: str) -> None:
-            try:
-                async with jira_bookmark_slots:
-                    await authorized_jira_issue(session, key)
-            except HTTPException as error:
-                if error.status_code in (401, 403, 404):
-                    states[key] = "unavailable"
-            else:
-                states[key] = "readable"
-
-        try:
-            async with asyncio.timeout(12):
-                await asyncio.gather(
-                    *(check(key) for key in keys if key in owned),
-                )
-        except TimeoutError:
-            pass  # Keep finished checks and mark the rest as unconfirmed.
+        states = await bookmark_access(
+            session, [key for key in keys if key in owned]
+        )
         return {
             "items": [
-                {"issue_key": key, "state": states[key]} for key in keys
+                {"issue_key": key, "state": states.get(key, "unavailable")}
+                for key in keys
             ],
         }
 
@@ -1884,13 +1965,21 @@ def enterprise_router(
         order_id: str,
         session: HubSession,
     ) -> OATimeline:
-        if not legacy_oa or not access.settings.oa_timeline_enabled:
+        if not oa_timeline:
             raise HTTPException(404, "OA request timeline is not enabled")
-        data = await oa_resource(
-            f"emp://write-requests/timeline?key={key}",
-            session,
-        )
-        if not _matching_oa_status(data, order_id):
+        if eac_processing:
+            data = await access.eac_oa_tool(
+                session,
+                await stored_oa_arguments(key, session),
+                EAC_OA_TIMELINE,
+            )
+            matches = data.get("work_order_id") == order_id
+        else:
+            data = await oa_resource(
+                f"emp://write-requests/timeline?key={key}", session
+            )
+            matches = _matching_oa_status(data, order_id)
+        if not matches:
             raise HTTPException(
                 502,
                 "OA timeline does not match the original request",
@@ -1919,7 +2008,7 @@ def enterprise_router(
     async def submit_oa_approval(arguments: dict, session: HubSession) -> dict:
         if eac_processing:
             result = await access.eac_oa_application(
-                session, arguments, submit=True
+                session, arguments, EAC_OA_SUBMIT
             )
             if result["state"] == "PENDING":
                 result["code"] = "WRITE_APPROVAL_REQUIRED"
@@ -1962,6 +2051,9 @@ def enterprise_router(
             "knowledge": access.knowledge is not None,
             "jira": "jira" in access.endpoints,
             **(
+                {"jira_bookmark_import_enabled": True} if old_bookmarks else {}
+            ),
+            **(
                 {"jira_browse_url": access.jira_browse_url}
                 if "jira" in access.endpoints and access.jira_browse_url
                 else {}
@@ -1971,19 +2063,18 @@ def enterprise_router(
                 if "gitlab" in access.endpoints
                 else {}
             ),
+            **(
+                {"gitlab_favorite_import_enabled": True}
+                if old_favorites
+                else {}
+            ),
             "oa": "oa" in access.endpoints,
             **({"oa_read_only": True} if oa_read_only else {}),
             **({"eac_oa_processing_enabled": True} if eac_processing else {}),
             "oa_submit_only_enabled": oa_submit_only,
-            "oa_withdrawal_enabled": (
-                legacy_oa and access.settings.oa_withdrawal_enabled
-            ),
-            "oa_timeline_enabled": (
-                legacy_oa and access.settings.oa_timeline_enabled
-            ),
-            "oa_reconciliation_request_enabled": (
-                legacy_oa and access.settings.oa_reconciliation_request_enabled
-            ),
+            "oa_withdrawal_enabled": oa_withdrawal,
+            "oa_timeline_enabled": oa_timeline,
+            "oa_reconciliation_request_enabled": oa_reconciliation,
             "chat_tools_enabled": access.settings.chat_tools_enabled,
             "chat_model_managed": access.settings.chat_model_id is not None,
             "project_workspaces_enabled": access.settings.project_workspaces_enabled,
@@ -2254,6 +2345,32 @@ def enterprise_router(
                 return item
         raise HTTPException(403, "GitLab project unavailable")
 
+    @router.post(
+        "/api/hub/enterprise/gitlab/favorites/import",
+        dependencies=[Depends(private_response)],
+    )
+    async def import_gitlab_favorites(
+        session: HubSession = Depends(require_session),
+    ) -> dict:
+        if old_favorites is None:
+            raise HTTPException(
+                404, "GitLab favorite import is not configured"
+            )
+        owner = session.user.user_id
+        rows = await run_in_threadpool(old_favorites.list, owner)
+        if not rows:
+            return {"added": 0}
+        projects = {
+            item["project_id"]
+            for item in await access.gitlab_projects(session)
+        }
+        rows = [row for row in rows if row["project_id"] in projects]
+        return {
+            "added": await run_in_threadpool(
+                favorite_store().copy, owner, rows
+            )
+        }
+
     @router.put(
         "/api/hub/enterprise/gitlab/favorites/{project}",
         status_code=204,
@@ -2358,7 +2475,9 @@ def enterprise_router(
         }
         retry_of = str(body.retry_of) if body.retry_of else None
         if retry_of is not None:
-            await check_reapplication(body, session, retry_of)
+            arguments.update(
+                await check_reapplication(body, session, retry_of)
+            )
         try:
             inserted = await run_in_threadpool(
                 request_store().save,
@@ -2385,8 +2504,8 @@ def enterprise_router(
         body: OARequest,
         session: HubSession,
         retry_of: str,
-    ) -> None:
-        if not legacy_oa or not oa_submit_only:
+    ) -> dict:
+        if not oa_submit_only:
             raise HTTPException(404, "Linked OA reapplication is not enabled")
         new_key = str(body.request_key)
         if new_key == retry_of:
@@ -2406,16 +2525,27 @@ def enterprise_router(
             retry_of,
         )
         if successor == new_key:
-            return
+            if eac_processing:
+                stored = await stored_oa_arguments(new_key, session)
+                return {
+                    "previous_invocation_id": stored["previous_invocation_id"],
+                    "previous_application": stored["previous_application"],
+                }
+            return {}
         if successor is not None:
             raise HTTPException(
                 409,
                 "OA request already has a linked reapplication",
             )
         status = await oa_status(retry_of, session)
-        may_reapply = status.get("state") == "EXPIRED" or (
-            status.get("state") == "RECONCILED"
-            and status.get("reconciliation") == "NOT_APPLIED"
+        state = status.get("state")
+        may_reapply = (
+            state == "EXPIRED"
+            or (eac_processing and state == "WITHDRAWN")
+            or (
+                state == "RECONCILED"
+                and status.get("reconciliation") == "NOT_APPLIED"
+            )
         )
         if not _matching_oa_status(status, body.order_id) or not may_reapply:
             raise HTTPException(
@@ -2433,6 +2563,20 @@ def enterprise_router(
                 409,
                 "Refresh the OA work order before reapplying",
             )
+        if not eac_processing:
+            return {}
+        previous = {
+            "expected_version": prior["expected_version"],
+            "comment": prior["comment"],
+        }
+        if "previous_invocation_id" in prior:
+            previous["previous_invocation_id"] = prior[
+                "previous_invocation_id"
+            ]
+        return {
+            "previous_invocation_id": status["id"],
+            "previous_application": previous,
+        }
 
     @router.get(
         "/api/hub/enterprise/oa/requests/follow-up",
@@ -2562,7 +2706,7 @@ def enterprise_router(
         response: Response,
         session: HubSession = Depends(require_session),
     ) -> OATimeline:
-        if not legacy_oa or not access.settings.oa_timeline_enabled:
+        if not oa_timeline:
             raise HTTPException(404, "OA request timeline is not enabled")
         key = str(request_key)
         owned = await run_in_threadpool(
@@ -2692,11 +2836,20 @@ def enterprise_router(
         response: Response,
         session: HubSession = Depends(require_session),
     ):
-        if not legacy_oa or not access.settings.oa_withdrawal_enabled:
+        if not oa_withdrawal:
             raise HTTPException(404, "OA approval withdrawal is not enabled")
         response.headers["Cache-Control"] = "private, no-store"
         key = str(request_key)
         original = await stored_oa_arguments(key, session)
+        if eac_processing:
+            current = await access.eac_oa_application(
+                session, original, EAC_OA_WITHDRAW
+            )
+            if current["state"] != "WITHDRAWN":
+                raise HTTPException(
+                    502, "OA approval withdrawal could not be confirmed"
+                )
+            return current
         asset = original["asset_id"]
         reply = await access.rpc(
             session,
@@ -2739,10 +2892,7 @@ def enterprise_router(
         response: Response,
         session: HubSession = Depends(require_session),
     ) -> OAReconciliationRequestResult:
-        if (
-            not legacy_oa
-            or not access.settings.oa_reconciliation_request_enabled
-        ):
+        if not oa_reconciliation:
             raise HTTPException(
                 404,
                 "OA reconciliation requests are not enabled",
@@ -2750,36 +2900,47 @@ def enterprise_router(
         key = str(request_key)
         original = await stored_oa_arguments(key, session)
         asset = original["asset_id"]
-        reply = await access.rpc(
-            session,
-            "oa",
-            _MCP_WRITE_RECONCILIATION_REQUEST,
-            None,
-            {
-                "name": "process_oa_work_order",
-                "request_key": key,
-                "asset_id": asset,
-            },
-        )
-        data = reply.get("structuredContent")
-        if isinstance(data, dict) and reply.get("isError") is True:
-            code = data.get("code")
-            if code in ("CAPABILITY_UNAVAILABLE", "FORBIDDEN", "NOT_FOUND"):
-                raise HTTPException(403, "OA reconciliation request denied")
-            if code in (
-                "WRITE_RECONCILIATION_NOT_NEEDED",
-                "WRITE_REQUEST_STALE",
-                "STATE_CONFLICT",
-            ):
-                raise HTTPException(
-                    409,
-                    "OA request no longer needs reconciliation",
-                )
-        if _oa_write_summary(reply, asset) is None:
-            raise HTTPException(
-                502,
-                "OA reconciliation request could not be confirmed",
+        if eac_processing:
+            data = await access.eac_oa_application(
+                session, original, EAC_OA_RECONCILE
             )
+        else:
+            reply = await access.rpc(
+                session,
+                "oa",
+                _MCP_WRITE_RECONCILIATION_REQUEST,
+                None,
+                {
+                    "name": "process_oa_work_order",
+                    "request_key": key,
+                    "asset_id": asset,
+                },
+            )
+            data = reply.get("structuredContent")
+            if isinstance(data, dict) and reply.get("isError") is True:
+                code = data.get("code")
+                if code in (
+                    "CAPABILITY_UNAVAILABLE",
+                    "FORBIDDEN",
+                    "NOT_FOUND",
+                ):
+                    raise HTTPException(
+                        403, "OA reconciliation request denied"
+                    )
+                if code in (
+                    "WRITE_RECONCILIATION_NOT_NEEDED",
+                    "WRITE_REQUEST_STALE",
+                    "STATE_CONFLICT",
+                ):
+                    raise HTTPException(
+                        409,
+                        "OA request no longer needs reconciliation",
+                    )
+            if _oa_write_summary(reply, asset) is None:
+                raise HTTPException(
+                    502,
+                    "OA reconciliation request could not be confirmed",
+                )
         try:
             result = OAReconciliationRequestResult.model_validate(data)
         except ValidationError as error:

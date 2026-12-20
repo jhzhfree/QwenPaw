@@ -54,8 +54,10 @@ function projectLink(
 
 export default function EnterpriseGitLab({
   browseUrl,
+  canImport,
 }: {
   browseUrl?: string | null;
+  canImport?: boolean;
 }) {
   const { t } = useTranslation();
   const [grants, setGrants] = useState<HubGitLabGrant[]>();
@@ -69,6 +71,7 @@ export default function EnterpriseGitLab({
     useState<HubGitLabPipelineStatus>();
   const [ref, setRef] = useState("");
   const [favorites, setFavorites] = useState<HubGitLabFavorite[]>();
+  const [favoriteImport, setFavoriteImport] = useState<number>();
   const [state, setState] = useState<HubGitLabState>("opened");
   const [receipt, setReceipt] = useState("");
   const [error, setError] = useState("");
@@ -201,6 +204,21 @@ export default function EnterpriseGitLab({
         <Button disabled={busy} onClick={() => void run(loadFavorites)}>
           {t("hub.enterprise.gitlabUi.loadFavorites")}
         </Button>
+        {canImport && (
+          <Button
+            disabled={busy}
+            onClick={() =>
+              void run(async () => {
+                setFavoriteImport(undefined);
+                const { added } = await hubApi.importGitLabFavorites();
+                setFavoriteImport(added);
+                await loadFavorites();
+              })
+            }
+          >
+            {t("hub.enterprise.gitlabUi.importFavorites")}
+          </Button>
+        )}
         {selected &&
           !favorites?.some(
             (item) => item.project_id === selected.project_id,
@@ -282,6 +300,14 @@ export default function EnterpriseGitLab({
               </Space>
             </List.Item>
           )}
+        />
+      )}
+      {favoriteImport !== undefined && (
+        <Alert
+          type="success"
+          message={t("hub.enterprise.preferenceImportResult", {
+            count: favoriteImport,
+          })}
         />
       )}
       {grants?.length === 0 && (

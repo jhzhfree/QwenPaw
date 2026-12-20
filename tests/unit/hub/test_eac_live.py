@@ -31,6 +31,10 @@ from qwenpaw.enterprise_chat import (
 from qwenpaw.hub import delivery_execution
 from qwenpaw.hub.ad_auth import DirectoryIdentity
 from qwenpaw.hub.eac_oa import proof_thumbprint, sign_proof
+from qwenpaw.hub.employee_preferences import (
+    GitLabFavoriteStore,
+    JiraBookmarkStore,
+)
 from qwenpaw.hub.enterprise import EnterpriseAccess
 from tests.unit.hub.test_control_app import (
     _ProxyStream,
@@ -110,6 +114,8 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(
     status_path.write_text(os.environ["QWENPAW_EAC_TEST_STATUS_SECRET"])
     oa, jira = gateway + "/mcp/qwenpaw/oa", gateway + "/mcp/qwenpaw/jira"
     gitlab = gateway + "/mcp/qwenpaw/gitlab"
+    legacy_jira = "https://legacy.example.test/mcp/acme/jira/modern"
+    legacy_gitlab = "https://legacy.example.test/mcp/acme/gitlab/modern"
     gitlab_test = gateway + "/mcp/qwenpaw/gitlab-test"
     gitlab_change = gateway + "/mcp/qwenpaw/gitlab-change"
     config, defaults = configuration
@@ -134,10 +140,15 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(
                 "workload_status_secret_file": str(status_path),
                 "ca_file": cert,
                 "jira_endpoint": jira,
+                "jira_bookmark_import_from": legacy_jira,
                 "gitlab_read_endpoint": gitlab,
+                "gitlab_favorite_import_from": legacy_gitlab,
                 "oa_endpoint": oa,
                 "eac_oa_processing_enabled": processing,
                 "oa_submit_only_enabled": True,
+                "oa_withdrawal_enabled": processing,
+                "oa_timeline_enabled": processing,
+                "oa_reconciliation_request_enabled": processing,
                 "chat_tools_enabled": True,
                 **test_delivery,
             },
@@ -158,6 +169,7 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(
         return httpx.Response(200, stream=_ProxyStream())
 
     async def forward(request):
+        assert str(request.url).startswith(gateway + "/mcp/qwenpaw/")
         async with httpx.AsyncClient(
             verify=ssl.create_default_context(cafile=cert),
             trust_env=False,
@@ -422,6 +434,64 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(
             _check_gitlab_queries(hub, gitlab_root, headers, project)
 
         alice_headers = employees["PLAT"]
+        settings = (
+            hub.get(root, headers=alice_headers).raise_for_status().json()
+        )
+        assert settings["jira_bookmark_import_enabled"]
+        assert settings["gitlab_favorite_import_enabled"]
+        assert settings["oa_timeline_enabled"] is processing
+        assert settings["oa_withdrawal_enabled"] is processing
+        assert settings["oa_reconciliation_request_enabled"] is processing
+        scope = f"{origin}/identity\nqwenpaw-acceptance\n"
+        old_bookmarks = JiraBookmarkStore(
+            tmp_path / "control.db", scope + legacy_jira
+        )
+        old_favorites = GitLabFavoriteStore(
+            tmp_path / "control.db", scope + legacy_gitlab
+        )
+        for key in ("PLAT-42", "FIN-42"):
+            old_bookmarks.save(users["PLAT"]["user_id"], key)
+        for project in ("101", "202"):
+            old_favorites.save(users["PLAT"]["user_id"], project)
+        old_bookmarks.save(users["FIN"]["user_id"], "FIN-42")
+        old_favorites.save(users["FIN"]["user_id"], "202")
+        for project, issue, git in (
+            ("PLAT", "PLAT-42", "101"),
+            ("FIN", "FIN-42", "202"),
+        ):
+            headers = employees[project]
+            for added in (1, 0):
+                assert hub.post(
+                    root + "/jira/bookmarks/import",
+                    headers=headers,
+                ).raise_for_status().json() == {
+                    "added": added,
+                    "unconfirmed": 0,
+                }
+                assert hub.post(
+                    gitlab_root + "/favorites/import", headers=headers
+                ).raise_for_status().json() == {"added": added}
+            bookmarks = (
+                hub.get(
+                    root + "/jira/bookmarks",
+                    headers=headers,
+                )
+                .raise_for_status()
+                .json()
+            )
+            favorites = (
+                hub.get(gitlab_root + "/favorites", headers=headers)
+                .raise_for_status()
+                .json()
+            )
+            assert [row["issue_key"] for row in bookmarks["items"]] == [issue]
+            assert [row["project_id"] for row in favorites["items"]] == [git]
+            hub.post(
+                root + f"/jira/bookmarks/{issue}/open", headers=headers
+            ).raise_for_status()
+            hub.post(
+                gitlab_root + f"/favorites/{git}/open", headers=headers
+            ).raise_for_status()
         for values, status in (
             ({"project": "FIN", "updated_within_days": 30}, 403),
             (
@@ -729,6 +799,7 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(
             pending_oa = _check_approval(
                 hub, eac, employees, role, lost_submissions
             )
+            _check_oa_lifecycle(hub, eac, employees, role)
 
         command(
             "operator",
@@ -1276,3 +1347,129 @@ def _check_approval(hub, eac, employees, role, lost_submissions) -> str:
     )
 
     return submit(_application("PLAT-44")).raise_for_status().json()["id"]
+
+
+def _check_oa_lifecycle(hub, eac, employees, role):
+    root = "/api/hub/enterprise/oa/requests"
+    alice, bob = employees["PLAT"], employees["FIN"]
+
+    def submit(application):
+        return hub.post(root, headers=alice, json=application)
+
+    def request(application, suffix="", *, method="POST", headers=alice):
+        return hub.request(
+            method,
+            root + "/" + application["request_key"] + suffix,
+            headers=headers,
+        )
+
+    def timeline(application):
+        history = (
+            request(application, "/timeline", method="GET")
+            .raise_for_status()
+            .json()
+        )
+        assert all(set(row) == {"event", "at"} for row in history["events"])
+        return [row["event"] for row in history["events"]]
+
+    def linked(application):
+        return {
+            **_application(application["order_id"], application["action"]),
+            "retry_of": application["request_key"],
+            "comment": "Reviewed the original result",
+        }
+
+    application = _application("PLAT-46")
+    invocation = submit(application).raise_for_status().json()["id"]
+    assert timeline(application) == ["SUBMITTED"]
+    for path, method in (
+        ("/withdraw", "POST"),
+        ("/timeline", "GET"),
+        ("/request-reconciliation", "POST"),
+    ):
+        assert (
+            request(application, path, method=method, headers=bob).status_code
+            == 404
+        )
+    assert request(application, "/request-reconciliation").status_code == 409
+    for _ in range(2):
+        cancelled = request(application, "/withdraw").raise_for_status().json()
+        assert (cancelled["id"], cancelled["state"]) == (
+            invocation,
+            "WITHDRAWN",
+        )
+    assert timeline(application) == ["SUBMITTED", "WITHDRAWN"]
+    assert _decide_oa(eac, role, invocation).status_code == 409
+    assert (
+        submit(application).raise_for_status().json()["state"] == "WITHDRAWN"
+    )
+    renewed = linked(application)
+    second = submit(renewed).raise_for_status().json()["id"]
+    assert second != invocation
+    assert submit(renewed).raise_for_status().json()["id"] == second
+    assert submit(linked(application)).status_code == 409
+    _decide_oa(eac, role, second).raise_for_status()
+    _wait_job(eac, role, second, "SUCCESS")
+    assert request(renewed, "/withdraw").status_code == 409
+    assert timeline(renewed) == [
+        "SUBMITTED",
+        "APPROVED",
+        "EXECUTION_STARTED",
+        "RECEIPT_RECORDED",
+    ]
+    assert (
+        request(renewed, "/status-receipt?include_timeline=true", method="GET")
+        .raise_for_status()
+        .json()["approval_id"]
+        == second
+    )
+
+    missing = _application("PLAT-47")
+    uncertain = submit(missing).raise_for_status().json()["id"]
+    _decide_oa(eac, role, uncertain).raise_for_status()
+    _wait_job(eac, role, uncertain, "UNKNOWN")
+    assert request(missing, "/withdraw").status_code == 409
+    marker = (
+        request(missing, "/request-reconciliation").raise_for_status().json()
+    )
+    assert (
+        marker["state"] == "UNKNOWN" and marker["reconciliation_requested_at"]
+    )
+    assert (
+        request(missing, "/request-reconciliation").raise_for_status().json()
+        == marker
+    )
+    queue = (
+        eac.get(
+            "/admin/v1/jobs?oa_reconciliation=requested",
+            headers=role("operator"),
+        )
+        .raise_for_status()
+        .json()
+    )
+    assert [(row["id"], row["status"]) for row in queue] == [
+        (uncertain, "UNKNOWN")
+    ]
+    assert "RECONCILIATION_REQUESTED" in timeline(missing)
+    replacement = linked(missing)
+    assert submit(replacement).status_code == 409
+    assert _decide_oa(
+        eac, role, uncertain, "reconcile", "operator"
+    ).raise_for_status().json() == {"status": "UNKNOWN"}
+    assert _job(eac, role, uncertain)["receipt"] == 0
+    resolved = (
+        _decide_oa(eac, role, uncertain, "reconcile", "operator")
+        .raise_for_status()
+        .json()
+    )
+    assert resolved == {"status": "RECONCILED_NOT_APPLIED", "receipt": 0}
+    current = request(missing, method="GET").raise_for_status().json()
+    assert (current["state"], current["reconciliation"]) == (
+        "RECONCILED",
+        "NOT_APPLIED",
+    )
+    assert "RECONCILED_NOT_APPLIED" in timeline(missing)
+    fresh = submit(replacement).raise_for_status().json()["id"]
+    assert fresh != uncertain
+    _decide_oa(eac, role, fresh).raise_for_status()
+    _wait_job(eac, role, fresh, "SUCCESS")

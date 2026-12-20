@@ -137,6 +137,38 @@ class KnowledgePresetStore:
 
 
 _BOOKMARK_SCOPE = "owner_user_id = ? AND service_scope = ?"
+_REFERENCE_LIMIT = 50
+
+
+def _copy_refs(
+    database: Path,
+    table: str,
+    column: str,
+    scope: str,
+    owner: str,
+    rows: list[dict],
+) -> int:
+    with connect_hub_database(database) as db:
+        db.execute("BEGIN IMMEDIATE")
+        keys = {
+            row[0]
+            for row in db.execute(
+                f"SELECT {column} FROM {table} WHERE {_BOOKMARK_SCOPE}",
+                (owner, scope),
+            )
+        }
+        additions = [row for row in rows if row[column] not in keys][
+            : max(0, _REFERENCE_LIMIT - len(keys))
+        ]
+        db.executemany(
+            f"INSERT INTO {table} (owner_user_id, service_scope, {column}, created_at) "
+            "VALUES (?, ?, ?, ?)",
+            [
+                (owner, scope, row[column], row["created_at"])
+                for row in additions
+            ],
+        )
+    return len(additions)
 
 
 class JiraBookmarkStore:
@@ -184,13 +216,23 @@ class JiraBookmarkStore:
             ).fetchall()
             if any(row["issue_key"] == key for row in current):
                 return
-            if len(current) >= 50:
+            if len(current) >= _REFERENCE_LIMIT:
                 raise HTTPException(409, "Jira bookmark limit reached")
             db.execute(
                 "INSERT INTO hub_jira_bookmarks (owner_user_id, service_scope, issue_key, created_at) "
                 "VALUES (?, ?, ?, ?)",
                 (owner, self.scope, key, utc_now()),
             )
+
+    def copy(self, owner: str, rows: builtins.list[dict]) -> int:
+        return _copy_refs(
+            self.database,
+            "hub_jira_bookmarks",
+            "issue_key",
+            self.scope,
+            owner,
+            rows,
+        )
 
     def delete(self, owner: str, key: str) -> None:
         self.delete_many(owner, [key])
@@ -235,13 +277,23 @@ class GitLabFavoriteStore:
                 f"SELECT COUNT(*) FROM hub_gitlab_favorites WHERE {_BOOKMARK_SCOPE}",
                 (owner, self.scope),
             ).fetchone()[0]
-            if count >= 50:
+            if count >= _REFERENCE_LIMIT:
                 raise HTTPException(409, "GitLab favorite limit reached")
             db.execute(
                 "INSERT INTO hub_gitlab_favorites (owner_user_id, service_scope, project_id, created_at) "
                 "VALUES (?, ?, ?, ?)",
                 (owner, self.scope, project, utc_now()),
             )
+
+    def copy(self, owner: str, rows: builtins.list[dict]) -> int:
+        return _copy_refs(
+            self.database,
+            "hub_gitlab_favorites",
+            "project_id",
+            self.scope,
+            owner,
+            rows,
+        )
 
     def delete(self, owner: str, project: str) -> None:
         with connect_hub_database(self.database) as db:

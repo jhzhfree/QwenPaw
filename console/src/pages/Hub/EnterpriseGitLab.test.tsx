@@ -18,11 +18,35 @@ vi.mock(import("../../api/modules/hub"), async (importOriginal) => {
       enterpriseGitLabPipelines: vi.fn(),
       enterpriseGitLabMergeDetail: vi.fn(),
       enterpriseGitLabFavorites: vi.fn(),
+      importGitLabFavorites: vi.fn(),
       enterpriseGitLabSaveFavorite: vi.fn(),
       enterpriseGitLabOpenFavorite: vi.fn(),
       enterpriseGitLabDeleteFavorite: vi.fn(),
     },
   };
+});
+
+it("imports old GitLab favorites when migration is enabled", async () => {
+  vi.mocked(hubApi.importGitLabFavorites).mockResolvedValue({ added: 1 });
+  vi.mocked(hubApi.enterpriseGitLabFavorites).mockResolvedValue({
+    items: [
+      {
+        project_id: "101",
+        created_at: "2026-12-12T09:00:00Z",
+        status: "available",
+      },
+    ],
+  });
+  render(<EnterpriseGitLab canImport />);
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: "hub.enterprise.gitlabUi.importFavorites",
+    }),
+  );
+  expect(
+    await screen.findByText("hub.enterprise.preferenceImportResult"),
+  ).toBeVisible();
+  expect(await screen.findByText("101")).toBeVisible();
 });
 
 it("uses separate grants, follows the selected page and keeps browser links on the configured base", async () => {
