@@ -87,12 +87,7 @@ async def _read(
         return await access.query_jira(session, query)
     if isinstance(query, WorkOrderQuery):
         _require_resource(project, "oa", query.order_id)
-        return await access.tool(
-            session,
-            "oa",
-            "get_oa_work_order",
-            {"asset_id": query.order_id},
-        )
+        return await access.query_oa(session, query.order_id)
 
     _require_resource(project, "gitlab", query.project)
     if isinstance(query, GitLabMergeDetailQuery):

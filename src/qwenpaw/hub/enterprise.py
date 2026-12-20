@@ -72,6 +72,12 @@ from .operations import HubOperationsStore
 from .query_telemetry import record_console_read
 
 _MCP_VERSION = "2026-07-28"
+_EAC_MCP_VERSION = "2025-11-25"
+_MODERN_MCP_PATH = r"/mcp/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*/modern"
+_EAC_READ_TOOLS = {
+    "jira": frozenset({"get_jira_issue", "list_jira_issues"}),
+    "oa": frozenset({"get_oa_work_order"}),
+}
 _MCP_WRITE_SUBMIT = "io.enterprisemcp/writeRequests/submit"
 _MCP_WRITE_WITHDRAW = "io.enterprisemcp/writeRequests/withdraw"
 _MCP_WRITE_RECONCILIATION_REQUEST = (
@@ -81,7 +87,7 @@ _LIMIT = 1024 * 1024
 _BASE = r"^KB_[A-Za-z0-9_-]{1,124}$"
 _ID = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
 _JIRA_PROJECT = r"^[A-Z][A-Z0-9_]{0,31}$"
-_JIRA_ISSUE = r"^[A-Z][A-Z0-9_]{0,31}-[1-9][0-9]{0,17}$"
+_PROJECT_ITEM_ID = r"^[A-Z][A-Z0-9_]{0,31}-[1-9][0-9]{0,17}$"
 _JIRA_MAX_OFFSET = 990
 _KNOWLEDGE_BASE_LIMIT = 4
 _KNOWLEDGE_CHUNK_LIMIT = 5
@@ -109,7 +115,7 @@ _OA_DEADLINE = TypeAdapter(AwareDatetime)
 OrderId = Annotated[str, StringConstraints(pattern=_ID)]
 Project = Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]{0,49}$")]
 KnowledgeBaseId = Annotated[str, StringConstraints(pattern=_BASE)]
-JiraIssueId = Annotated[str, StringConstraints(pattern=_JIRA_ISSUE)]
+JiraIssueId = Annotated[str, StringConstraints(pattern=_PROJECT_ITEM_ID)]
 Comment = Annotated[
     str,
     StringConstraints(strip_whitespace=True, min_length=1, max_length=256),
@@ -320,7 +326,7 @@ class JiraSearch(BaseModel):
 
 
 class JiraIssueSummary(BaseModel):
-    issue_key: str = Field(pattern=_JIRA_ISSUE)
+    issue_key: str = Field(pattern=_PROJECT_ITEM_ID)
     summary: str = Field(min_length=1, max_length=256)
     status: str = Field(min_length=1, max_length=120)
     issue_type: str = Field(min_length=1, max_length=120)
@@ -505,7 +511,9 @@ class EnterpriseAccess:
         self.endpoints = {
             kind: _https(
                 endpoint,
-                r"/mcp/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*/modern",
+                rf"(?:{_MODERN_MCP_PATH}|/mcp/qwenpaw/{kind})"
+                if kind in _EAC_READ_TOOLS
+                else _MODERN_MCP_PATH,
             )
             for kind, endpoint in (
                 ("jira", settings.jira_endpoint),
@@ -514,6 +522,12 @@ class EnterpriseAccess:
             )
             if endpoint is not None
         }
+        if len(settings.instance) > 64 and any(
+            self.uses_eac(kind) for kind in self.endpoints
+        ):
+            raise ValueError(
+                "EAC requires a Hub instance ID of at most 64 characters"
+            )
         self.jira_browse_url = (
             _https(settings.jira_browse_url, r"(?:/[A-Za-z0-9_-]+)*/?")
             if settings.jira_browse_url is not None
@@ -567,12 +581,17 @@ class EnterpriseAccess:
             f"{self.issuer}:{user.user_id}:{user.auth_source}:{user.token_version}".encode(),
         ).hexdigest()
 
+    def uses_eac(self, service: str) -> bool:
+        suffix = f"/mcp/qwenpaw/{service}"
+        return self.endpoints.get(service, "").endswith(suffix)
+
     def _token(
         self,
         session: HubSession,
         audience: str,
         *,
         akb: bool = False,
+        eac: bool = False,
     ) -> str:
         now = int(time.time())
         expires = min(now + 60, session.expires_at)
@@ -593,6 +612,8 @@ class EnterpriseAccess:
                 scope="mcp:access",
                 workload_generation=self.generation(session.user),
             )
+            if eac:
+                identity["qwenpaw_instance_id"] = self.settings.instance
         return jwt.encode(
             dict(
                 iss=self.issuer,
@@ -902,14 +923,31 @@ class EnterpriseAccess:
                 detail="Enterprise application is not configured",
             )
         request_id = uuid4().hex
+        eac = self.uses_eac(service)
+        if eac and not (
+            method == "tools/list"
+            or (method == "tools/call" and name in _EAC_READ_TOOLS[service])
+        ):
+            raise HTTPException(403, "Enterprise operation unavailable")
+        protocol = _EAC_MCP_VERSION if eac else _MCP_VERSION
+        token = self._token(session, endpoint, eac=eac)
         headers = {
-            "Authorization": "Bearer " + self._token(session, endpoint),
+            "Authorization": "Bearer " + token,
             "Accept": "application/json, text/event-stream",
-            "MCP-Protocol-Version": _MCP_VERSION,
-            "Mcp-Method": method,
+            "MCP-Protocol-Version": protocol,
         }
-        if name is not None:
-            headers["Mcp-Name"] = name
+        if not eac:
+            headers["Mcp-Method"] = method
+            if name is not None:
+                headers["Mcp-Name"] = name
+            params = {
+                **params,
+                "_meta": {
+                    **params.get("_meta", {}),
+                    "io.modelcontextprotocol/protocolVersion": protocol,
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                },
+            }
         reply = await self._json(
             "POST",
             endpoint,
@@ -918,14 +956,7 @@ class EnterpriseAccess:
                 "jsonrpc": "2.0",
                 "id": request_id,
                 "method": method,
-                "params": {
-                    **params,
-                    "_meta": {
-                        **params.get("_meta", {}),
-                        "io.modelcontextprotocol/protocolVersion": _MCP_VERSION,
-                        "io.modelcontextprotocol/clientCapabilities": {},
-                    },
-                },
+                "params": params,
             },
         )
         if reply.get("jsonrpc") != "2.0" or reply.get("id") != request_id:
@@ -960,6 +991,10 @@ class EnterpriseAccess:
                 status_code=502,
                 detail="Invalid MCP tool result",
             )
+        if self.uses_eac(service) and reply.get("isError") is not False:
+            if data.get("code") in ("ASSET_UNAVAILABLE", "OA_ACCESS_DENIED"):
+                raise HTTPException(403, "Enterprise access denied")
+            raise HTTPException(502, "Enterprise service unavailable")
         return data
 
     async def listed_tools(
@@ -1004,6 +1039,41 @@ class EnterpriseAccess:
                 arguments,
             )
         return await self.tool(session, "jira", "list_jira_issues", arguments)
+
+    async def query_oa(self, session: HubSession, order_id: str) -> dict:
+        if not self.uses_eac("oa"):
+            return await self.tool(
+                session, "oa", "get_oa_work_order", {"asset_id": order_id}
+            )
+        if not re.fullmatch(_PROJECT_ITEM_ID, order_id):
+            raise HTTPException(
+                422, "Use a project-qualified OA work order ID"
+            )
+        project = order_id.rsplit("-", 1)[0]
+        result = await self.tool(
+            session,
+            "oa",
+            "get_oa_work_order",
+            {"asset_id": project, "work_order_id": order_id},
+        )
+        version = result.get("version")
+        summary, status = result.get("summary"), result.get("status")
+        if (
+            result.get("asset_id") != project
+            or result.get("work_order_id") != order_id
+            or not isinstance(summary, str)
+            or not isinstance(status, str)
+            or type(version) is not int
+            or not 1 <= version <= 9007199254740991
+        ):
+            raise HTTPException(502, "Invalid OA work order response")
+        return {
+            "asset_id": order_id,
+            "project": project,
+            "title": summary,
+            "status": status,
+            "version": version,
+        }
 
     async def gitlab_projects(self, session: HubSession) -> list[dict]:
         found: dict[str, set[str]] = {}
@@ -1179,17 +1249,22 @@ def enterprise_router(
     )
     oa_status_slots = asyncio.Semaphore(4)
     oa = access.endpoints.get("oa")
+    oa_read_only = access.uses_eac("oa")
     history = (
         OARequestStore(
             vault.database_path,
             Fernet(vault.get_or_create_system_secret(OA_REQUEST_CIPHER)),
             f"{access.issuer}\n{access.settings.instance}\n{oa}",
         )
-        if oa is not None
+        if oa is not None and not oa_read_only
         else None
     )
 
     def request_store() -> OARequestStore:
+        if oa_read_only:
+            raise HTTPException(
+                403, "OA processing is unavailable for this connection"
+            )
         if history is None:
             raise HTTPException(status_code=404, detail="OA is not configured")
         return history
@@ -1611,17 +1686,18 @@ def enterprise_router(
                 else {}
             ),
             "oa": "oa" in access.endpoints,
+            **({"oa_read_only": True} if oa_read_only else {}),
             "oa_submit_only_enabled": (
-                oa is not None and access.settings.oa_submit_only_enabled
+                history is not None and access.settings.oa_submit_only_enabled
             ),
             "oa_withdrawal_enabled": (
-                oa is not None and access.settings.oa_withdrawal_enabled
+                history is not None and access.settings.oa_withdrawal_enabled
             ),
             "oa_timeline_enabled": (
-                oa is not None and access.settings.oa_timeline_enabled
+                history is not None and access.settings.oa_timeline_enabled
             ),
             "oa_reconciliation_request_enabled": (
-                oa is not None
+                history is not None
                 and access.settings.oa_reconciliation_request_enabled
             ),
             "chat_tools_enabled": access.settings.chat_tools_enabled,
@@ -1984,14 +2060,6 @@ def enterprise_router(
             lambda: jira_search_page(body, session),
         )
 
-    async def read_work_order(order_id: str, session: HubSession) -> dict:
-        return await access.tool(
-            session,
-            "oa",
-            "get_oa_work_order",
-            {"asset_id": order_id},
-        )
-
     @router.get("/api/hub/enterprise/oa/work-orders/{order_id}")
     async def work_order(
         order_id: OrderId,
@@ -2003,7 +2071,7 @@ def enterprise_router(
             session.user,
             response,
             "oa",
-            lambda: read_work_order(order_id, session),
+            lambda: access.query_oa(session, order_id),
         )
 
     @router.post("/api/hub/enterprise/oa/work-orders/{order_id}/decisions")
@@ -2108,7 +2176,7 @@ def enterprise_router(
                 409,
                 "OA reapplication requires expiry or confirmed non-execution",
             )
-        current = await read_work_order(body.order_id, session)
+        current = await access.query_oa(session, body.order_id)
         if (
             current.get("asset_id") != body.order_id
             or current.get("status") != "PENDING"

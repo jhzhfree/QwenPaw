@@ -1131,6 +1131,7 @@ export const hubApi = {
       gitlab?: boolean;
       gitlab_browse_url?: string | null;
       oa: boolean;
+      oa_read_only?: boolean;
       oa_submit_only_enabled?: boolean;
       oa_withdrawal_enabled?: boolean;
       oa_timeline_enabled?: boolean;

@@ -67,6 +67,37 @@ vi.mock("../../api/modules/hub", () => ({
   },
 }));
 
+it("looks up EAC OA work orders without loading the processing queue", async () => {
+  vi.mocked(hubApi.enterpriseOARequests).mockClear();
+  vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({
+    knowledge: false,
+    jira: false,
+    oa: true,
+    oa_read_only: true,
+    client_id: "qwenpaw-fixture",
+    issuer: "https://hub.example.test/identity",
+  });
+  vi.mocked(hubApi.enterpriseWorkOrder).mockResolvedValueOnce({
+    asset_id: "PLAT-42",
+    title: "Approved project work order",
+    status: "PENDING",
+    version: 3,
+  });
+
+  render(<EnterprisePanel revision={0} />);
+  fireEvent.change(await screen.findByLabelText("hub.enterprise.orderId"), {
+    target: { value: "PLAT-42" },
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "hub.enterprise.search" }),
+  );
+  expect(await screen.findByText("Approved project work order")).toBeVisible();
+  expect(
+    screen.queryByRole("button", { name: "hub.enterprise.submit" }),
+  ).toBeNull();
+  expect(hubApi.enterpriseOARequests).not.toHaveBeenCalled();
+});
+
 it("opens a bound project session and hides its note when project access is revoked", async () => {
   vi.mocked(hubApi.enterpriseSettings).mockResolvedValue({
     knowledge: false, jira: false, oa: false,

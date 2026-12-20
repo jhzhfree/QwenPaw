@@ -2140,11 +2140,13 @@ function OARequestHistory({
 }
 
 function WorkOrders({
+  readOnly,
   canResubmit,
   canWithdraw,
   canViewTimeline,
   canRequestReconciliation,
 }: {
+  readOnly: boolean;
   canResubmit: boolean;
   canWithdraw: boolean;
   canViewTimeline: boolean;
@@ -2240,8 +2242,8 @@ function WorkOrders({
       }
     });
   }
-  return (
-    <Space direction="vertical" style={{ width: "100%" }}>
+  const lookup = (
+    <>
       <Form
         layout="vertical"
         disabled={preparing}
@@ -2254,7 +2256,7 @@ function WorkOrders({
               setReceiptId,
             );
             setResult(order);
-            if (typeof order.version === "number" && !key)
+            if (!readOnly && typeof order.version === "number" && !key)
               form.setFieldValue("expected_version", order.version);
           })
         }
@@ -2286,6 +2288,19 @@ function WorkOrders({
       </Form>
       <EnterpriseReceiptId id={receiptId} />
       <Result data={result} />
+    </>
+  );
+  if (readOnly) {
+    return (
+      <Space direction="vertical" style={{ width: "100%" }}>
+        {lookup}
+        {error && <Alert type="error" message={error} />}
+      </Space>
+    );
+  }
+  return (
+    <Space direction="vertical" style={{ width: "100%" }}>
+      {lookup}
       {retryOf && (
         <Space wrap>
           <Typography.Text>
@@ -3077,6 +3092,8 @@ export default function EnterprisePanel({
       key: "oa",
       children: (
         <WorkOrders
+          key={settings.oa_read_only ? "read" : "workflow"}
+          readOnly={settings.oa_read_only === true}
           canResubmit={settings.oa_submit_only_enabled === true}
           canWithdraw={settings.oa_withdrawal_enabled === true}
           canViewTimeline={settings.oa_timeline_enabled === true}

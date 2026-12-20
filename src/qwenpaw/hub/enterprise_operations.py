@@ -88,7 +88,11 @@ async def _service_check(
                     "visible_tools": visible,
                     "project_count": len(projects),
                 }
-            expected = _EXPECTED_TOOLS[service]
+            expected = (
+                ("get_oa_work_order",)
+                if service == "oa" and access.uses_eac("oa")
+                else _EXPECTED_TOOLS[service]
+            )
             found = set()
             async with aclosing(
                 access.listed_tools(session, service),
