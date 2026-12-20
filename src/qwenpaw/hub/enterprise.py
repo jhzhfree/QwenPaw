@@ -15,7 +15,7 @@ import time
 from collections.abc import AsyncGenerator
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Callable, Literal
 from uuid import UUID, uuid4
 
 import httpx
@@ -57,6 +57,7 @@ from .employee_preferences import (
 )
 from .gitlab import (
     GITLAB_TOOL_FLAGS,
+    TEST_PIPELINE_TOOLS,
     MERGE_DETAIL_TOOL,
     MERGE_REQUEST_TOOL,
     PIPELINE_TOOL,
@@ -158,6 +159,7 @@ class EnterpriseSettings(BaseModel):
     jira_browse_url: str | None = None
     gitlab_endpoint: str | None = None
     gitlab_read_endpoint: str | None = None
+    gitlab_test_endpoint: str | None = None
     gitlab_browse_url: str | None = None
     oa_endpoint: str | None = None
     eac_oa_processing_enabled: bool = Field(default=False, strict=True)
@@ -213,6 +215,13 @@ class EnterpriseSettings(BaseModel):
         ):
             raise ValueError(
                 "Test delivery requires project delivery and a GitLab MCP endpoint",
+            )
+        if (
+            self.gitlab_test_endpoint is not None
+            and not self.project_delivery_gitlab_execution_enabled
+        ):
+            raise ValueError(
+                "EAC test pipelines require GitLab test delivery",
             )
         return self
 
@@ -552,8 +561,18 @@ class EnterpriseAccess:
             )
         elif self.gitlab_delivery_endpoint is not None:
             self.endpoints["gitlab"] = self.gitlab_delivery_endpoint
-        if len(settings.instance) > 64 and any(
-            self.uses_eac(kind) for kind in self.endpoints
+        self.gitlab_test_endpoint = (
+            _https(settings.gitlab_test_endpoint, r"/mcp/qwenpaw/gitlab-test")
+            if settings.gitlab_test_endpoint is not None
+            else None
+        )
+        if self.gitlab_test_endpoint is not None and key.key_size > 4096:
+            raise ValueError(
+                "EAC test pipelines require an RSA key up to 4096 bits"
+            )
+        if len(settings.instance) > 64 and (
+            self.gitlab_test_endpoint is not None
+            or any(self.uses_eac(kind) for kind in self.endpoints)
         ):
             raise ValueError(
                 "EAC requires a Hub instance ID of at most 64 characters"
@@ -629,6 +648,7 @@ class EnterpriseAccess:
         akb: bool = False,
         eac: bool = False,
         confirmation: str | None = None,
+        gitlab_scope: tuple[str, str] | None = None,
     ) -> str:
         now = int(time.time())
         expires = min(now + (300 if confirmation else 60), session.expires_at)
@@ -653,6 +673,11 @@ class EnterpriseAccess:
                 identity["qwenpaw_instance_id"] = self.settings.instance
             if confirmation:
                 identity["cnf"] = {"jkt": confirmation}
+            if gitlab_scope is not None:
+                run, project = gitlab_scope
+                identity.update(
+                    qwenpaw_delivery_run=run, qwenpaw_delivery_project=project
+                )
         return jwt.encode(
             dict(
                 iss=self.issuer,
@@ -956,12 +981,15 @@ class EnterpriseAccess:
         params: dict,
         *,
         gitlab_delivery: bool = False,
+        gitlab_scope: tuple[str, str] | None = None,
     ):
         endpoint = (
             self.gitlab_delivery_endpoint
             if gitlab_delivery and service == "gitlab"
             else self.endpoints.get(service)
         )
+        if service == "gitlab-test":
+            endpoint = self.gitlab_test_endpoint
         if endpoint is None:
             raise HTTPException(
                 status_code=404,
@@ -969,16 +997,26 @@ class EnterpriseAccess:
             )
         request_id = uuid4().hex
         eac = endpoint.endswith(f"/mcp/qwenpaw/{service}")
+        if gitlab_scope is not None and not (
+            service == "gitlab-test"
+            and endpoint == self.gitlab_test_endpoint
+            and method == "tools/call"
+            and name in TEST_PIPELINE_TOOLS
+        ):
+            raise HTTPException(403, "GitLab test delivery unavailable")
         proof = (
             service == "oa"
             and eac
             and self.settings.eac_oa_processing_enabled
             and method == "tools/call"
             and name in EAC_OA_APPROVAL_TOOLS
-        )
+        ) or gitlab_scope is not None
         if eac and not (
             method == "tools/list"
-            or (method == "tools/call" and name in _EAC_READ_TOOLS[service])
+            or (
+                method == "tools/call"
+                and name in _EAC_READ_TOOLS.get(service, ())
+            )
             or proof
         ):
             raise HTTPException(403, "Enterprise operation unavailable")
@@ -988,6 +1026,7 @@ class EnterpriseAccess:
             endpoint,
             eac=eac,
             confirmation=proof_thumbprint(self.jwk) if proof else None,
+            gitlab_scope=gitlab_scope,
         )
         headers = {
             "Authorization": ("DPoP " if proof else "Bearer ") + token,
@@ -1039,6 +1078,7 @@ class EnterpriseAccess:
         arguments: dict,
         *,
         gitlab_delivery: bool = False,
+        gitlab_scope: tuple[str, str] | None = None,
     ):
         reply = await self.rpc(
             session,
@@ -1047,6 +1087,7 @@ class EnterpriseAccess:
             name,
             {"name": name, "arguments": arguments},
             gitlab_delivery=gitlab_delivery,
+            gitlab_scope=gitlab_scope,
         )
         data = reply.get("structuredContent")
         if not isinstance(data, dict):
@@ -1056,7 +1097,7 @@ class EnterpriseAccess:
             )
         if (
             not gitlab_delivery
-            and self.uses_eac(service)
+            and (gitlab_scope is not None or self.uses_eac(service))
             and reply.get("isError") is not False
         ):
             code = data.get("code")
@@ -1064,6 +1105,12 @@ class EnterpriseAccess:
                 raise HTTPException(403, "Enterprise access denied")
             if code == "OA_APPLICATION_NOT_FOUND":
                 raise HTTPException(404, "OA application unavailable")
+            if code == "GITLAB_APPROVAL_NOT_FOUND":
+                raise HTTPException(404, "GitLab test request unavailable")
+            if code == "GITLAB_APPROVAL_CONFLICT":
+                raise HTTPException(
+                    409, "GitLab test request conflicts with the approval"
+                )
             if code == "OA_APPLICATION_CONFLICT":
                 raise HTTPException(
                     409, "OA application conflicts with the original request"
@@ -1324,6 +1371,8 @@ def enterprise_router(
     require_session,
     vault: TenantCredentialVault,
     operations: HubOperationsStore,
+    *,
+    gitlab_run_policy: Callable[[HubUser, str, str], bool] | None = None,
 ) -> APIRouter:
     router = APIRouter()
     presets = (
@@ -1844,6 +1893,8 @@ def enterprise_router(
         client_id: str,
         operation: Literal["policy", "revocation-state"],
         authorization: str = Header(default=""),
+        delivery_run: str | None = None,
+        gitlab_project: str | None = None,
     ):
         if not access.status_secret or not hmac.compare_digest(
             authorization.encode(),
@@ -1862,6 +1913,20 @@ def enterprise_router(
             auth.current_workload_user,
             UUID(client_id[8:]).hex,
         )
+        if delivery_run is not None or gitlab_project is not None:
+            if (
+                operation != "policy"
+                or user is None
+                or gitlab_run_policy is None
+                or delivery_run is None
+                or gitlab_project is None
+                or not re.fullmatch(QUERY_ID_PATTERN, delivery_run)
+                or not re.fullmatch(PROJECT_ID_PATTERN, gitlab_project)
+                or not await run_in_threadpool(
+                    gitlab_run_policy, user, delivery_run, gitlab_project
+                )
+            ):
+                return {"active": False}
         return (
             {"active": True, "generation": access.generation(user)}
             if user

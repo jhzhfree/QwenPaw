@@ -20,7 +20,15 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
-from qwenpaw.enterprise_chat import QUERY_PATH, TOOL_PATH, TURN_HEADER
+from qwenpaw.enterprise_chat import (
+    MANAGED_QUERY_CONTRACT,
+    QUERY_CONTRACT_HEADER,
+    QUERY_CONTRACT_PATH,
+    QUERY_PATH,
+    TOOL_PATH,
+    TURN_HEADER,
+)
+from qwenpaw.hub import delivery_execution
 from qwenpaw.hub.ad_auth import DirectoryIdentity
 from qwenpaw.hub.eac_oa import proof_thumbprint, sign_proof
 from qwenpaw.hub.enterprise import EnterpriseAccess
@@ -30,6 +38,19 @@ from tests.unit.hub.test_control_app import (
     _ad_session_with_reader,
     _client,
     _headers,
+)
+from tests.unit.hub.test_delivery_execution import (
+    COMMIT,
+    FILE,
+    SimulatedGateway,
+    _wait,
+)
+from tests.unit.hub.test_delivery_subtasks import _answer
+from tests.unit.hub.test_enterprise_projects import (
+    ADMIN,
+    EMPLOYEE,
+    _project,
+    configuration as configuration,
 )
 
 pytestmark = pytest.mark.skipif(
@@ -68,7 +89,9 @@ def _issuer_listener(app, origin: str, cert: str):
         assert not thread.is_alive()
 
 
-def test_qwenpaw_employee_and_private_runtime_use_eac(tmp_path, monkeypatch):
+def test_qwenpaw_employee_and_private_runtime_use_eac(
+    tmp_path, monkeypatch, configuration
+):
     processing = os.environ.get("QWENPAW_EAC_TEST_PROCESSING") == "true"
     origin, gateway, cert = (
         os.environ[f"QWENPAW_EAC_TEST_{name}"]
@@ -88,7 +111,21 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(tmp_path, monkeypatch):
     status_path.write_text(os.environ["QWENPAW_EAC_TEST_STATUS_SECRET"])
     oa, jira = gateway + "/mcp/qwenpaw/oa", gateway + "/mcp/qwenpaw/jira"
     gitlab = gateway + "/mcp/qwenpaw/gitlab"
-    config = tmp_path / "enterprise.json"
+    gitlab_test = gateway + "/mcp/qwenpaw/gitlab-test"
+    config, defaults = configuration
+    legacy = SimulatedGateway()
+    test_delivery = {}
+    if processing:
+        monkeypatch.setattr(delivery_execution, "_POLL_SECONDS", 1)
+        test_delivery = {
+            "gitlab_endpoint": defaults["gitlab_endpoint"],
+            "gitlab_test_endpoint": gitlab_test,
+            "gitlab_browse_url": "https://git.example.test",
+            "chat_model_id": defaults["chat_model_id"],
+            "project_workspaces_enabled": True,
+            "project_delivery_enabled": True,
+            "project_delivery_gitlab_execution_enabled": True,
+        }
     config.write_text(
         json.dumps(
             {
@@ -103,6 +140,7 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(tmp_path, monkeypatch):
                 "eac_oa_processing_enabled": processing,
                 "oa_submit_only_enabled": True,
                 "chat_tools_enabled": True,
+                **test_delivery,
             },
         ),
     )
@@ -111,11 +149,18 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(tmp_path, monkeypatch):
     lost_submissions = []
 
     async def runtime(request):
+        if request.url.path == f"/api/{QUERY_CONTRACT_PATH}":
+            assert request.method == "GET"
+            return httpx.Response(
+                204, headers={QUERY_CONTRACT_HEADER: MANAGED_QUERY_CONTRACT}
+            )
         assert request.url.path == f"/api/{QUERY_PATH}"
         turns.append(request.headers[TURN_HEADER])
         return httpx.Response(200, stream=_ProxyStream())
 
     async def forward(request):
+        if request.url.path == "/mcp/acme/gitlab/modern":
+            return legacy.request(request)
         async with httpx.AsyncClient(
             verify=ssl.create_default_context(cafile=cert),
             trust_env=False,
@@ -163,6 +208,13 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(tmp_path, monkeypatch):
         }
         lookup.side_effect = identities.get
         bob = _ad_session(hub, monkeypatch, bob_identity)
+        admin = None
+        if processing:
+            admin_identity = DirectoryIdentity(
+                uuid4(), "admin@example.test", True
+            )
+            identities[admin_identity.object_guid] = admin_identity
+            admin = _headers(_ad_session(hub, monkeypatch, admin_identity))
         employees = {"PLAT": _headers(alice), "FIN": _headers(bob)}
         users = {
             project: hub.get("/api/hub/me", headers=headers)
@@ -219,11 +271,14 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(tmp_path, monkeypatch):
             )["id"]
             command("reviewer", "policyApprove", ID=policy)
             command("operator", "policyActivate", ID=policy)
-        for service, platform in (
-            ("jira", "octop"),
-            ("oa", "octop"),
-            ("gitlab", "qwenpaw"),
-        ):
+        systems = [
+            ("jira", "jira", "octop"),
+            ("oa", "oa", "octop"),
+            ("gitlab", "gitlab", "qwenpaw"),
+        ]
+        if processing:
+            systems.append(("gitlab-test", "gitlab", "qwenpaw-test"))
+        for service, directory, platform in systems:
             command(
                 "author",
                 "system",
@@ -237,7 +292,9 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(tmp_path, monkeypatch):
                 },
             )
             manifests = json.loads(
-                (examples / service / f"{platform}-manifests.json").read_text()
+                (
+                    examples / directory / f"{platform}-manifests.json"
+                ).read_text()
             )
             for manifest in manifests:
                 release = command("author", "candidate", Manifest=manifest)[
@@ -276,7 +333,14 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(tmp_path, monkeypatch):
                 },
             )
             for (service, name), release in releases.items():
-                suffix = {"jira": "-account", "oa": "-oa", "gitlab": "-gitlab"}
+                if service == "gitlab-test" and project != "PLAT":
+                    continue
+                suffix = {
+                    "jira": "-account",
+                    "oa": "-oa",
+                    "gitlab": "-gitlab",
+                    "gitlab-test": "-gitlab-test",
+                }
                 account = project.lower() + suffix[service]
                 grant = {
                     "Instance": instance,
@@ -542,6 +606,19 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(tmp_path, monkeypatch):
 
         revoked = None
         if processing:
+            assert (
+                eac.post(
+                    gitlab_test,
+                    headers=_headers(
+                        access._token(session, gitlab_test, eac=True)
+                    ),
+                    json=ping,
+                ).status_code
+                == 401
+            )
+            _check_gitlab_test_delivery(
+                hub, eac, role, admin, alice, bob, legacy
+            )
             thumb = proof_thumbprint(access.jwk)
             bound = access._token(session, oa, eac=True, confirmation=thumb)
             proof = {
@@ -630,6 +707,154 @@ def test_qwenpaw_employee_and_private_runtime_use_eac(tmp_path, monkeypatch):
         )
         if revoked:
             _wait_job(eac, role, revoked, "DENIED")
+
+
+def _check_gitlab_test_delivery(hub, eac, role, admin, alice, bob, legacy):
+    auth = hub.app.state.auth_service
+    qa = auth.verify_session(alice).user
+    dev = auth.verify_session(bob).user
+    qa_headers, lead_headers = _headers(alice), _headers(bob)
+    project, _ = _project(hub, admin, qa, dev, resources={"gitlab": ["101"]})
+    team = f"{ADMIN}/{project['id']}/delivery/team"
+
+    def assign_team(include_qa=True):
+        revision = (
+            hub.get(team, headers=admin).raise_for_status().json()["revision"]
+        )
+        members = [
+            {"user_id": dev.user_id, "roles": ["leader", "engineering"]}
+        ]
+        if include_qa:
+            members.append({"user_id": qa.user_id, "roles": ["qa"]})
+        hub.put(
+            team,
+            headers=admin,
+            json={"revision": revision, "members": members},
+        ).raise_for_status()
+
+    assign_team()
+    work = f"{EMPLOYEE}/{project['id']}/delivery/work"
+    item = (
+        hub.post(
+            work,
+            headers=lead_headers,
+            json={
+                "kind": "delivery",
+                "title": "Test the approved change",
+                "brief": "Run the registered test workflow",
+                "repository": "101",
+                "target": "production",
+            },
+        )
+        .raise_for_status()
+        .json()
+    )
+    path = f"{work}/{item['work_id']}/group/test-runs"
+
+    def model(request):
+        scope = json.loads(
+            json.loads(request.content)["messages"][1]["content"]
+        )
+        assert scope["path"] == FILE
+        return _answer(
+            {
+                "line": 3,
+                "line_count": 2,
+                "replacement": "DEFAULT_RATE = 2\nSURCHARGE = 1",
+            }
+        )
+
+    hub.app.state.model_gateway.transport = httpx.MockTransport(model)
+    source = uuid4().hex
+    hub.post(
+        path,
+        headers=lead_headers,
+        json={
+            "mode": "change",
+            "asset_id": "101",
+            "file_path": FILE,
+            "first_line": 3,
+            "request_id": source,
+            "instruction": "Update the defaults",
+        },
+    ).raise_for_status()
+    _wait(hub, path, lead_headers, source, "approval")
+    legacy.approve(source)
+    original = _wait(hub, path, lead_headers, source, "succeeded")
+    assert original["evidence"]["commit"] == COMMIT
+
+    verify = {
+        "mode": "verify",
+        "asset_id": "101",
+        "source_run": source,
+        "instruction": "Verify the test deployment",
+    }
+    assert (
+        hub.post(
+            path,
+            headers=qa_headers,
+            json={**verify, "asset_id": "202", "request_id": uuid4().hex},
+        ).status_code
+        == 403
+    )
+
+    def queue():
+        run = uuid4().hex
+        for _ in range(2):
+            response = hub.post(
+                path, headers=qa_headers, json={**verify, "request_id": run}
+            )
+            assert response.status_code == 202, response.text
+        item = _wait(hub, path, lead_headers, run, "approval")
+        identifier = item["approval_id"]
+        job = _job(eac, role, identifier)
+        assert job["status"] == "PENDING_APPROVAL"
+        assert job["project"] == "101" and job["owner"] == "plat"
+        assert job["arguments"]["run_id"] == run
+        assert job["arguments"]["commit"] == COMMIT
+        return run, job
+
+    def approve(job):
+        eac.post(
+            "/admin/v1/decisions",
+            headers=role("reviewer"),
+            json={
+                "ID": job["id"],
+                "Digest": job["digest"],
+                "Action": "approve",
+                "Reason": "Verify test delivery",
+            },
+        ).raise_for_status()
+
+    run, job = queue()
+    approve(job)
+    complete = _wait(hub, path, lead_headers, run, "succeeded")
+    assert complete["evidence"]["pipeline_id"] == "300"
+    assert complete["evidence"]["environment"] == "test"
+    assert complete["evidence"]["artifacts"] == [
+        {
+            "job_id": "88",
+            "name": "reports.zip",
+            "url": "https://git.example.test/acme/project-101/-/jobs/88/artifacts/download",
+        }
+    ]
+    assert _job(eac, role, job["id"])["receipt"] == 300
+
+    run, job = queue()
+    approve(job)
+    failed = _wait(hub, path, lead_headers, run, "failed")
+    assert failed["reason"] == "script_failure"
+    assert failed["evidence"]["deploy_state"] == "created"
+
+    run, job = queue()
+    assign_team(include_qa=False)
+    approve(job)
+    assert (
+        _wait(hub, path, lead_headers, run, "blocked")["reason"]
+        == "access_changed"
+    )
+    assert _wait_job(eac, role, job["id"], "DENIED")["receipt"] == 0
+    assert legacy.writes == ["commit_gitlab_test_change"]
 
 
 def _check_gitlab_queries(hub, root, headers, project):

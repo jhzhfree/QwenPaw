@@ -69,23 +69,29 @@ def sign_proof(
     )
 
 
-class EACOAStatus(BaseModel):
+class EACApprovalStatus(BaseModel):
     invocation_id: EACInvocationId
     status: str
     expires_at: AwareDatetime | None = None
     receipt_id: EACReceiptId | None = None
 
-    def application(self, order_id: str) -> dict[str, Any]:
+    @property
+    def state(self) -> str:
         state = _STATES.get(self.status)
         if state is None or (state == "SUCCEEDED") != (
             self.receipt_id is not None
         ):
             raise ValueError("Invalid EAC approval response")
+        return state
+
+
+class EACOAStatus(EACApprovalStatus):
+    def application(self, order_id: str) -> dict[str, Any]:
         status: dict[str, Any] = {
             "id": self.invocation_id,
             "tool": "process_oa_work_order",
             "asset": order_id,
-            "state": state,
+            "state": self.state,
         }
         if self.expires_at is not None:
             status["expires_at"] = self.expires_at.isoformat()

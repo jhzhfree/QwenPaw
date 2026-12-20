@@ -61,7 +61,7 @@ export function TestRunReceipt({ run }: { run: DeliveryTestRun }) {
       )}
       {run.approval_id && (
         <Typography.Text type="secondary" copyable={{ text: run.approval_id }}>
-          {t(`${key}.approval`)} · {run.approval_id}
+          {t(`${key}.${run.approval_gateway === "eac" ? "eacApproval" : "approval"}`)} · {run.approval_id}
         </Typography.Text>
       )}
       {evidence.pipeline_id && (

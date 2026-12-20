@@ -263,6 +263,7 @@ export interface DeliveryTestRun {
   first_line: number | null;
   state: "preparing" | "submit" | "approval" | "pipeline" | "succeeded" | "failed" | "blocked";
   approval_id: string | null;
+  approval_gateway?: "eac";
   reason: string | null;
   updated_at: string;
   evidence: {

@@ -4907,6 +4907,7 @@
       "noAsset": "当前项目还没有绑定可用的 GitLab 仓库",
       "empty": "本任务暂无测试交付记录",
       "approval": "网关审批",
+      "eacApproval": "EAC 审批",
       "pipeline": "流水线",
       "unit": "单测",
       "deploy": "测试部署",
@@ -4928,7 +4929,8 @@
       "approvals": {
         "PENDING": "待审核",
         "APPROVED": "已批准",
-        "EXECUTING": "执行中"
+        "EXECUTING": "执行中",
+        "UNKNOWN": "等待回执核对"
       },
       "jobs": {
         "created": "已创建",
@@ -4947,6 +4949,8 @@
         "script_failure": "作业脚本返回失败。请查看 GitLab 作业日志或报告。",
         "test_deployment_unconfirmed": "GitLab 未确认该提交已部署到登记的测试环境。",
         "gateway_unavailable": "企业网关暂不可用，系统会自动重试查询。",
+        "gateway_configuration_changed": "原 EAC 审批连接已变更，已停止推进。",
+        "invalid_gateway_request": "EAC 审批拒绝了与原申请不一致的请求。",
         "access_changed": "人员、岗位或仓库授权已变更，已停止推进。",
         "invalid_result": "无法在指定窗口生成有效变更，请检查仓库、文件、行范围和指令。",
         "model_unavailable": "当前人员没有可用的研发模型。",
@@ -4958,6 +4962,8 @@
         "approval_expired": "网关审批已到期。",
         "approval_stale": "网关授权或发布版本已变更。",
         "approval_withdrawn": "网关审批已撤回。",
+        "approval_cancelled": "网关审批已取消。",
+        "approval_failed": "网关未能执行审批请求。",
         "execution_timeout": "测试交付等待超时。",
         "interrupted": "服务中断，执行已停止。",
         "invalid_gateway_receipt": "企业网关回执与原请求不一致。"

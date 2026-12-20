@@ -22,8 +22,14 @@ from .database import utc_now
 from .delivery_authority import current_subtask_authority
 from .delivery_subtasks import DeliverySubtasks, SpecialistOutput
 from .delivery_workflow import Summary, UserId, WorkMessage
+from .eac_oa import EACApprovalStatus
 from .enterprise import EnterpriseAccess
-from .gitlab import GitLabProjectId
+from .gitlab import (
+    TEST_PIPELINE_APPROVAL,
+    TEST_PIPELINE_START,
+    TEST_PIPELINE_STATUS,
+    GitLabProjectId,
+)
 
 DELIVERY_EXECUTION_CIPHER = "QWENPAW_HUB_DELIVERY_EXECUTION_CIPHER"
 _FILE_PATTERN = (
@@ -33,7 +39,7 @@ _FILE_PATTERN = (
 _SHA = re.compile(r"[0-9a-f]{40}")
 _ID = re.compile(r"[1-9][0-9]{0,17}")
 _ROLE = {"change": "engineering", "verify": "qa"}
-_WRITE = {"change": "commit_gitlab_test_change", "verify": "start_gitlab_test_pipeline"}
+_WRITE = {"change": "commit_gitlab_test_change", "verify": TEST_PIPELINE_START}
 _WAITING = {
     "created",
     "waiting_for_resource",
@@ -146,6 +152,7 @@ class DeliveryExecutions:
         )
         return {
             **{key: run[key] for key in fields},
+            **({"approval_gateway": "eac"} if run["eac_endpoint"] else {}),
             "evidence": json.loads(run["evidence_json"]),
         }
 
@@ -245,8 +252,8 @@ class DeliveryExecutions:
             )
             run = db.execute(
                 "INSERT INTO hub_delivery_test_runs(run_id, subtask_id, mode, asset_id, request_hash, "
-                "source_run, file_path, first_line, state, deadline, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'preparing', ?, ?) RETURNING *",
+                "source_run, file_path, first_line, state, eac_endpoint, deadline, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'preparing', ?, ?, ?) RETURNING *",
                 (
                     body.request_id,
                     subtask_id,
@@ -256,6 +263,7 @@ class DeliveryExecutions:
                     body.source_run,
                     body.file_path,
                     body.first_line,
+                    self.access.gitlab_test_endpoint if body.mode == "verify" else None,
                     int(time.time()) + _TIMEOUT_SECONDS,
                     utc_now(),
                 ),
@@ -308,26 +316,47 @@ class DeliveryExecutions:
                 },
             )
 
+    def _can_execute(self, db, task, user: HubUser, asset: str) -> bool:
+        if user.token_version != task["token_version"] or not current_subtask_authority(db, task):
+            return False
+        grant = self.delivery.projects._grant(
+            self.delivery.projects._visible(db, user.user_id, task["project_id"]),
+        )
+        return grant.resources.allows("gitlab", asset)
+
     def _session(self, task, asset: str) -> HubSession:
         user = self.delivery.auth.current_workload_user(task["requested_by"])
-        if user is not None and user.token_version == task["token_version"]:
+        if user is not None:
             with self.delivery._connect() as db:
                 db.execute("BEGIN")
-                if current_subtask_authority(db, task):
-                    grant = self.delivery.projects._grant(
-                        self.delivery.projects._visible(
-                            db, user.user_id, task["project_id"]
-                        ),
-                    )
-                    if grant.resources.allows("gitlab", asset):
-                        return HubSession(user, int(time.time()) + 30)
+                if self._can_execute(db, task, user, asset):
+                    return HubSession(user, int(time.time()) + 30)
         raise HTTPException(403, "Project test delivery access changed")
+
+    def workload_active(self, user: HubUser, run_id: str, asset: str) -> bool:
+        endpoint = self.access.gitlab_test_endpoint
+        if endpoint is None:
+            return False
+        with self.delivery._connect() as db:
+            db.execute("BEGIN")
+            row = db.execute(
+                _RUN_FIELDS
+                + _RUN_CONTEXT
+                + "WHERE t.run_id = ? AND t.asset_id = ? AND t.eac_endpoint = ? "
+                "AND t.mode = 'verify' AND t.state IN ('submit','approval','pipeline') "
+                "AND t.deadline > ? AND s.requested_by = ? AND s.state = 'delivered'",
+                (run_id, asset, endpoint, int(time.time()), user.user_id),
+            ).fetchone()
+            return row is not None and self._can_execute(db, row, user, asset)
 
     async def prepare(self, task: dict, run) -> SpecialistOutput:
         asset = run["asset_id"]
         session = await run_in_threadpool(self._session, task, asset)
+        endpoint = run["eac_endpoint"]
+        if endpoint is not None and endpoint != self.access.gitlab_test_endpoint:
+            raise HTTPException(403, "GitLab test delivery connection changed")
         repository = await self.access.gitlab_project(
-            session, asset, gitlab_delivery=True
+            session, asset, gitlab_delivery=endpoint is None
         )
         declared = await run_in_threadpool(self._repository, task)
         if repository.archived or declared not in (repository.asset_id, repository.path):
@@ -600,6 +629,9 @@ class DeliveryExecutions:
                 )
                 return
             session = await run_in_threadpool(self._session, run, asset)
+            if run["eac_endpoint"] is not None:
+                await self._advance_eac(run, session, evidence)
+                return
             if state == "pipeline":
                 data = await self.access.tool(
                     session,
@@ -704,6 +736,10 @@ class DeliveryExecutions:
                 await run_in_threadpool(
                     self._update, run, "blocked", reason="access_changed"
                 )
+            elif run["eac_endpoint"] is not None and error.status_code in (409, 422):
+                await run_in_threadpool(
+                    self._update, run, "blocked", reason="invalid_gateway_request"
+                )
             else:
                 await run_in_threadpool(
                     self._update, run, state, reason="gateway_unavailable"
@@ -719,6 +755,61 @@ class DeliveryExecutions:
             await run_in_threadpool(
                 self._update, run, "blocked", reason="invalid_gateway_receipt"
             )
+
+    async def _advance_eac(self, run: dict, session: HubSession, evidence: dict) -> None:
+        if run["eac_endpoint"] != self.access.gitlab_test_endpoint:
+            await run_in_threadpool(
+                self._update, run, "blocked", reason="gateway_configuration_changed"
+            )
+            return
+        args = json.loads(self.cipher.decrypt(run["payload"]))
+        arguments = {
+            "asset_id": run["asset_id"],
+            "run_id": run["run_id"],
+            "branch": args["branch"],
+            "commit": args["commit"],
+        }
+        state = run["state"]
+        method = {
+            "submit": TEST_PIPELINE_START,
+            "approval": TEST_PIPELINE_APPROVAL,
+            "pipeline": TEST_PIPELINE_STATUS,
+        }[state]
+        session = HubSession(session.user, min(int(time.time()) + 300, run["deadline"]))
+        data = await self.access.tool(
+            session,
+            "gitlab-test",
+            method,
+            arguments,
+            gitlab_scope=(run["run_id"], run["asset_id"]),
+        )
+        if state == "pipeline":
+            state, evidence, reason = self._pipeline(run, data, evidence)
+            await run_in_threadpool(self._update, run, state, evidence=evidence, reason=reason)
+            return
+
+        application = EACApprovalStatus.model_validate(data)
+        approval = application.invocation_id
+        if run["approval_id"] not in (None, approval):
+            raise ValueError("Approval does not match the original test request")
+        observed = application.state
+        if observed == "SUCCEEDED":
+            state, evidence = self._receipt(
+                run, {**arguments, "pipeline_id": str(application.receipt_id)}, args, approval,
+            )
+            await run_in_threadpool(
+                self._update, run, state, approval=approval, evidence=evidence
+            )
+            return
+        waiting = observed in {"PENDING", "EXECUTING", "UNKNOWN"}
+        await run_in_threadpool(
+            self._update,
+            run,
+            "approval" if waiting else "blocked",
+            approval=approval,
+            evidence={"approval_state": observed},
+            reason=f"approval_{observed.lower()}" if not waiting or observed == "UNKNOWN" else None,
+        )
 
     async def watch(self) -> None:
         while True:

@@ -157,6 +157,8 @@ it("shows test receipts in the group and lets QA verify a recorded commit", asyn
   const result: DeliveryTestRun = {
     ...change, run_id: "b".repeat(32), mode: "verify", file_path: null, first_line: null,
     source_run: change.run_id,
+    approval_id: "d".repeat(48),
+    approval_gateway: "eac",
     evidence: {
       commit, pipeline_id: "300", unit_state: "success", deploy_state: "success",
       environment: "test", artifacts: [{
@@ -187,6 +189,7 @@ it("shows test receipts in the group and lets QA verify a recorded commit", asyn
   expect(await screen.findByRole("link", { name: "tests.zip · #88" })).toHaveAttribute(
     "href", result.evidence.artifacts?.[0].url,
   );
+  expect(screen.getByText(`hub.deliveryTestRuns.eacApproval · ${result.approval_id}`)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "hub.deliveryTestRuns.title" }));
   const dialog = within(await screen.findByRole("dialog"));
   expect(dialog.queryByRole("textbox", { name: "hub.deliveryTestRuns.file" })).not.toBeInTheDocument();

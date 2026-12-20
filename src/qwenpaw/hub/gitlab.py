@@ -21,6 +21,12 @@ PROJECT_TOOL = "get_gitlab_project"
 MERGE_REQUEST_TOOL = "list_gitlab_merge_requests"
 MERGE_DETAIL_TOOL = "get_gitlab_merge_request"
 PIPELINE_TOOL = "list_gitlab_pipelines"
+TEST_PIPELINE_START = "start_gitlab_test_pipeline"
+TEST_PIPELINE_APPROVAL = "get_gitlab_test_pipeline_approval"
+TEST_PIPELINE_STATUS = "get_gitlab_test_pipeline"
+TEST_PIPELINE_TOOLS = frozenset(
+    (TEST_PIPELINE_START, TEST_PIPELINE_APPROVAL, TEST_PIPELINE_STATUS)
+)
 GITLAB_TOOL_FLAGS = {
     "summary": PROJECT_TOOL,
     "merge_requests": MERGE_REQUEST_TOOL,

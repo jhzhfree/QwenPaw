@@ -5082,6 +5082,7 @@
       "noAsset": "This project has no linked GitLab repository",
       "empty": "This task has no test delivery runs",
       "approval": "Gateway approval",
+      "eacApproval": "EAC approval",
       "pipeline": "Pipeline",
       "unit": "Unit tests",
       "deploy": "Test deployment",
@@ -5103,7 +5104,8 @@
       "approvals": {
         "PENDING": "Awaiting review",
         "APPROVED": "Approved",
-        "EXECUTING": "Executing"
+        "EXECUTING": "Executing",
+        "UNKNOWN": "Waiting for receipt reconciliation"
       },
       "jobs": {
         "created": "Created",
@@ -5122,6 +5124,8 @@
         "script_failure": "The job script failed. See the GitLab job log or report.",
         "test_deployment_unconfirmed": "GitLab has no matching deployment in the registered test environment.",
         "gateway_unavailable": "The gateway is unavailable. Status checks will retry automatically.",
+        "gateway_configuration_changed": "The original EAC connection changed. Execution tracking stopped.",
+        "invalid_gateway_request": "EAC rejected a request that did not match the original approval.",
         "access_changed": "Employee, role or repository access changed. Execution tracking stopped.",
         "invalid_result": "No valid change could be prepared within the selected source window. Check the repository, file, lines and instruction.",
         "model_unavailable": "The employee has no available engineering model.",
@@ -5133,6 +5137,8 @@
         "approval_expired": "Gateway approval expired.",
         "approval_stale": "Gateway authorization or release changed.",
         "approval_withdrawn": "Gateway approval was withdrawn.",
+        "approval_cancelled": "Gateway approval was canceled.",
+        "approval_failed": "The gateway could not execute the approval.",
         "execution_timeout": "The test delivery run timed out.",
         "interrupted": "Execution stopped after a service interruption.",
         "invalid_gateway_receipt": "The gateway receipt did not match the original request."

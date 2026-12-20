@@ -347,6 +347,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
     )
     projects = None
     delivery_groups = None
+    gitlab_run_policy = None
     skills = None
     history = None
     history_days = None
@@ -376,6 +377,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
             if enterprise.settings.project_delivery_gitlab_execution_enabled:
                 execution_key = credential_vault.get_or_create_system_secret(DELIVERY_EXECUTION_CIPHER)
                 subtasks.executions = DeliveryExecutions(subtasks, enterprise, Fernet(execution_key.encode()))
+                gitlab_run_policy = subtasks.executions.workload_active
             delivery_groups = DeliveryGroups(delivery, subtasks)
         if enterprise.settings.project_history_enabled:
             history_days = enterprise.settings.project_history_retention_days
@@ -570,6 +572,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
         app.include_router(
             enterprise_router(
                 enterprise, hub_auth, require_session, credential_vault, operations,
+                gitlab_run_policy=gitlab_run_policy,
             )
         )
     app.include_router(employee_enterprise_router(enterprise, operations, require_session))
